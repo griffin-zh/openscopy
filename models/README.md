@@ -1,6 +1,6 @@
 # OpenScope Models Directory
 
-本目录用于本地开发与自动化验证期间存放模型包，**所有 ONNX 模型权重与金标产物均被 `.gitignore` 忽略，不随开源代码库直接提交**（CI 通过 GitHub Release 资产包按需拉取）。
+本目录用于本地开发与自动化验证期间存放模型包，**所有 ONNX 模型权重包均被 `.gitignore` 忽略，不随开源代码库直接提交**（CI 通过 GitHub Release 资产包按需拉取；测试金标图位于 `data/golden_v5/`）。
 
 ## 目录规范（V5 单阶段 14 类显微检测+分类，`schema_version = 2`）
 

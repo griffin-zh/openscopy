@@ -1049,7 +1049,8 @@ void TestOrtRecognizerEndToEndAndFallback() {
     return;
   }
   const std::string model_dir = (models_dir / "v5_acc_1024").string();
-  const auto gold_img = models_dir / "golden_v5" / "inputs" / "01_tardigrade.png";
+  const auto gold_img =
+      models_dir.parent_path() / "data" / "golden_v5" / "inputs" / "01_tardigrade.png";
   if (!std::filesystem::is_regular_file(gold_img)) {
     std::cout << "[SKIP] ORT golden test image not found: " << gold_img.string() << "\n";
     return;

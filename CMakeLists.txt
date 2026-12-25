@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-option(OPENSCOPE_WITH_ORT "Enable ONNX Runtime two-stage recognition module" OFF)
+option(OPENSCOPE_WITH_ORT "Enable ONNX Runtime V5 single-stage recognition module" OFF)
 option(OPENSCOPE_COMMERCIAL_BUILD "Enforce commercial license gate when loading model packages" OFF)
 set(OPENSCOPE_ORT_FLAVOR "directml" CACHE STRING "ONNX Runtime EP flavor: directml | cuda | cpu")
 set(OPENSCOPE_ORT_ROOT "" CACHE PATH "Root directory of prebuilt ONNX Runtime (contains include/ and lib/)")

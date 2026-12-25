@@ -2,11 +2,11 @@
 # OpenScope Open-Source Repository .gitignore
 # ============================================================
 
-# Curated sample videos & image sequences (keep manifest.json only)
+# Curated sample videos, image sequences & golden test fixtures (keep manifest.json only)
 /data/*
 !/data/manifest.json
 
-# Local ONNX model packages & golden dumps (keep schema README only)
+# Local ONNX model packages (keep schema README only)
 /models/*
 !/models/README.md
 
