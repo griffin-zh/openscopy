@@ -29,14 +29,14 @@ jobs:
           path: |
             C:\vcpkg\archives
             D:\a\_temp\ort-dml-cache
-          key: win64-opencv-ort-${{ env.ORT_DML_VERSION }}-v1
+          key: win64-opencv-ort-${{ env.ORT_DML_VERSION }}-v2
 
       - name: Install OpenCV via vcpkg
         shell: pwsh
         run: |
           $env:VCPKG_DEFAULT_BINARY_CACHE = "C:\vcpkg\archives"
           New-Item -ItemType Directory -Force -Path $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
-          vcpkg install "opencv4[core,jpeg,png,tiff]:x64-windows"
+          vcpkg install "opencv4[core,jpeg,png,tiff,msmf,thread]:x64-windows"
 
       - name: Provision ONNX Runtime DirectML SDK
         shell: pwsh
@@ -72,9 +72,19 @@ jobs:
         run: |
           $dlDir = Join-Path $env:RUNNER_TEMP "ci_release_assets"
           New-Item -ItemType Directory -Force -Path $dlDir | Out-Null
+          $prevPref = $ErrorActionPreference
+          $prevNative = $PSNativeCommandUseErrorActionPreference
           $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
           gh release download $env:CI_ASSETS_TAG --dir $dlDir --pattern "*.zip" 2>&1 | Write-Host
-          $ErrorActionPreference = 'Stop'
+          $ghExit = $LASTEXITCODE
+          # Reset LASTEXITCODE so missing optional release assets do not fail the pwsh step.
+          $global:LASTEXITCODE = 0
+          $ErrorActionPreference = $prevPref
+          $PSNativeCommandUseErrorActionPreference = $prevNative
+          if ($ghExit -ne 0) {
+            Write-Host "::notice::Release '$env:CI_ASSETS_TAG' not published yet (gh exit $ghExit); continuing with built-in synthetic fixtures."
+          }
 
           $modZip = Join-Path $dlDir "openscopy_v5_int8_model.zip"
           if (Test-Path $modZip) {
@@ -100,15 +110,31 @@ jobs:
 
           cmake -S . -B build-installed `
             -DCMAKE_TOOLCHAIN_FILE="$tc" -DOPENSCOPY_WITH_ORT=OFF -DCMAKE_BUILD_TYPE=Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build build-installed --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ctest --test-dir build-installed -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           cmake -S . -B build-ort-dml `
             -DCMAKE_TOOLCHAIN_FILE="$tc" -DOPENSCOPY_WITH_ORT=ON -DOPENSCOPY_ORT_FLAVOR=directml -DCMAKE_BUILD_TYPE=Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build build-ort-dml --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ctest --test-dir build-ort-dml -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+          # Flatten Visual Studio multi-config Release outputs into build-ort-dml/ for downstream bundling.
+          if (Test-Path "build-ort-dml/Release") {
+            Copy-Item "build-ort-dml/Release/*.dll" "build-ort-dml/" -Force
+            Copy-Item "build-ort-dml/Release/*.exe" "build-ort-dml/" -Force
+          }
           Copy-Item "C:/vcpkg/installed/x64-windows/bin/*.dll" "build-ort-dml/" -Force
+          foreach ($req in @("openscopy_c_api.dll", "openscopy_cli.exe", "onnxruntime.dll", "DirectML.dll")) {
+            if (-not (Test-Path "build-ort-dml/$req")) {
+              throw "Missing expected native runtime binary in build-ort-dml/: $req"
+            }
+          }
           "cpp_no_ort=completed`ncpp_ort_dml=completed`nAll tests completed" | Set-Content "test_results/test_result.txt" -Encoding UTF8
 
       - name: Upload C++ Native Runtime Bundle
@@ -147,9 +173,18 @@ jobs:
         run: |
           $dlDir = Join-Path $env:RUNNER_TEMP "ci_release_assets_ui"
           New-Item -ItemType Directory -Force -Path $dlDir | Out-Null
+          $prevPref = $ErrorActionPreference
+          $prevNative = $PSNativeCommandUseErrorActionPreference
           $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
           gh release download $env:CI_ASSETS_TAG --dir $dlDir --pattern "*.zip" 2>&1 | Write-Host
-          $ErrorActionPreference = 'Stop'
+          $ghExit = $LASTEXITCODE
+          $global:LASTEXITCODE = 0
+          $ErrorActionPreference = $prevPref
+          $PSNativeCommandUseErrorActionPreference = $prevNative
+          if ($ghExit -ne 0) {
+            Write-Host "::notice::Release '$env:CI_ASSETS_TAG' not published yet (gh exit $ghExit); UI stress will use synthetic fixtures."
+          }
 
           $modZip = Join-Path $dlDir "openscopy_v5_int8_model.zip"
           if (Test-Path $modZip) {

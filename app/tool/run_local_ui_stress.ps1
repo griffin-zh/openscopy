@@ -16,8 +16,10 @@ if (-not $ModelDir) { $ModelDir = Join-Path $openscopyDir 'models\v5_acc_1024' }
 if (Test-Path (Join-Path $FlutterRoot 'bin\flutter.bat')) {
   $env:PATH = "$FlutterRoot\bin;$env:PATH"
 }
-if (-not $env:PUB_HOSTED_URL) { $env:PUB_HOSTED_URL = 'https://pub.flutter-io.cn' }
-if (-not $env:FLUTTER_STORAGE_BASE_URL) { $env:FLUTTER_STORAGE_BASE_URL = 'https://storage.flutter-io.cn' }
+if (-not $env:GITHUB_ACTIONS) {
+  if (-not $env:PUB_HOSTED_URL) { $env:PUB_HOSTED_URL = 'https://pub.flutter-io.cn' }
+  if (-not $env:FLUTTER_STORAGE_BASE_URL) { $env:FLUTTER_STORAGE_BASE_URL = 'https://storage.flutter-io.cn' }
+}
 
 $resultsRoot = Join-Path $appDir 'test_results'
 $runsRoot = Join-Path $appDir 'build\stress_runs'
