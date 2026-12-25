@@ -254,6 +254,7 @@ class MediaBinPanel extends StatelessWidget {
     // Selectable mediaFile or aggregated imageSequence leaf node (NEVER disabled during background triage!).
     final activePath = controller.currentInputPath ?? '';
     final isActive = activePath.isNotEmpty && p.equals(activePath, node.path);
+    final isRendering = controller.isClipRendering(node.path);
     final cachedClip = controller.clipEntryForPath(node.path);
     final tr = cachedClip?.triage;
     final isSeq = node.kind == MediaNodeKind.imageSequence;
@@ -300,14 +301,32 @@ class MediaBinPanel extends StatelessWidget {
                         ),
                       ),
                     ),
+                    if (isRendering) ...[
+                      const SizedBox(width: 4),
+                      const SizedBox(
+                        width: 11,
+                        height: 11,
+                        child: CircularProgressIndicator(strokeWidth: 1.8),
+                      ),
+                    ],
                   ],
                 ),
-                if (tr != null || (isActive && controller.triageRunning)) ...[
+                if (isRendering || tr != null || (isActive && controller.triageRunning)) ...[
                   const SizedBox(height: 4),
                   Wrap(
                     spacing: 4,
                     runSpacing: 3,
                     children: [
+                      if (isRendering)
+                        _MiniBadge(
+                          controller.renderCancelling
+                              ? '取消中...'
+                              : (controller.renderProgress > 0
+                                  ? '出片中 ${(controller.renderProgress * 100).round()}%'
+                                  : '出片中...'),
+                          key: Key('tree_rendering_badge_${node.name}'),
+                          accent: true,
+                        ),
                       if (isActive && controller.triageRunning)
                         const _MiniBadge('后台诊断中...'),
                       if (tr != null && tr.diagnostics.eyepieceDetected)
@@ -335,6 +354,7 @@ class MediaBinPanel extends StatelessWidget {
   Widget _buildStandaloneCard(int index) {
     final item = controller.clips[index];
     final active = index == controller.activeClipIndex;
+    final isRendering = controller.isClipRendering(item.inputPath);
     final tr = item.triage;
     final thumb = (tr?.previewAnnotatedPath.isNotEmpty ?? false)
         ? tr!.previewAnnotatedPath
@@ -395,16 +415,26 @@ class MediaBinPanel extends StatelessWidget {
                 ),
               ],
             ),
-            if (tr != null) ...[
+            if (isRendering || tr != null) ...[
               const SizedBox(height: 6),
               Wrap(
                 spacing: 4,
                 runSpacing: 4,
                 children: [
-                  if (tr.diagnostics.eyepieceDetected) const _MiniBadge('目镜黑圈'),
-                  if (tr.diagnostics.zSweepGain >= 1.30)
+                  if (isRendering)
+                    _MiniBadge(
+                      controller.renderCancelling
+                          ? '取消中...'
+                          : (controller.renderProgress > 0
+                              ? '出片中 ${(controller.renderProgress * 100).round()}%'
+                              : '出片中...'),
+                      key: Key('clip_rendering_badge_$index'),
+                      accent: true,
+                    ),
+                  if (tr != null && tr.diagnostics.eyepieceDetected) const _MiniBadge('目镜黑圈'),
+                  if (tr != null && tr.diagnostics.zSweepGain >= 1.30)
                     _MiniBadge('扫焦 ${tr.diagnostics.zSweepGain.toStringAsFixed(2)}×'),
-                  if (tr.diagnostics.topClassesZh.isNotEmpty)
+                  if (tr != null && tr.diagnostics.topClassesZh.isNotEmpty)
                     _MiniBadge(tr.diagnostics.topClassesZh.first, accent: true),
                   if (item.pipelineOutput?.ok == true)
                     _MiniBadge(
@@ -422,7 +452,7 @@ class MediaBinPanel extends StatelessWidget {
 }
 
 class _MiniBadge extends StatelessWidget {
-  const _MiniBadge(this.text, {this.accent = false});
+  const _MiniBadge(this.text, {super.key, this.accent = false});
   final String text;
   final bool accent;
 

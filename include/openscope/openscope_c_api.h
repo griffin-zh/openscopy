@@ -27,7 +27,8 @@ typedef enum os_status_t {
   OS_ERR_MODEL_PACKAGE = 5,
   OS_ERR_LICENSE_BLOCKED = 6,
   OS_ERR_NOT_SUPPORTED = 7,
-  OS_ERR_BUFFER_TOO_SMALL = 8
+  OS_ERR_BUFFER_TOO_SMALL = 8,
+  OS_ERR_CANCELLED = 9
 } os_status_t;
 
 typedef struct os_stack_options_t {
@@ -221,6 +222,16 @@ OS_API os_status_t os_extract_video_frame_png(const char* video_path,
                                               int32_t* out_height,
                                               double* out_duration_sec);
 
+// Builds a cached playable preview MP4 and evenly sampled thumbnail PNGs for an image sequence dir.
+OS_API os_status_t os_prepare_sequence_preview(const char* seq_dir_utf8,
+                                               const char* out_dir_utf8,
+                                               double preview_fps,
+                                               int32_t max_thumbs,
+                                               int32_t thumb_max_dim,
+                                               char* out_json_utf8,
+                                               int32_t json_buf_cap,
+                                               int32_t* out_written_len);
+
 typedef void (*os_pipeline_progress_cb_t)(int32_t step_index,
                                           int32_t total_steps,
                                           double progress_01,
@@ -283,6 +294,12 @@ OS_API os_status_t os_run_pipeline(const char* input_path,
                                    char* out_json_utf8,
                                    int32_t json_buf_cap,
                                    int32_t* out_written_len);
+
+// Allocates a monotonic job ID before invoking os_run_pipeline so cancellation is race-free.
+OS_API int64_t os_pipeline_begin_job(void);
+
+// Requests cooperative cancellation of job_id (or the active job if job_id <= 0).
+OS_API void os_pipeline_cancel_job(int64_t job_id);
 
 // Renders an instant (<50ms) geometry-aligned before/after single-frame ISP preview.
 OS_API os_status_t os_preview_frame_isp(const char* input_path,

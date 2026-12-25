@@ -119,8 +119,11 @@ class MediaTreeNode {
     videoFiles.sort((a, b) => p.basename(a.path).toLowerCase().compareTo(p.basename(b.path).toLowerCase()));
     imageFiles.sort((a, b) => p.basename(a.path).toLowerCase().compareTo(p.basename(b.path).toLowerCase()));
 
-    // Smart aggregation: leaf folder with >= 8 sequence frames and no videos/subfolders.
-    if (subDirs.isEmpty && videoFiles.isEmpty && imageFiles.length >= minSequenceFrames) {
+    // Fold only true numbered sequences (e.g. t000.tif..t114.tif), not folders of unrelated photos.
+    if (subDirs.isEmpty &&
+        videoFiles.isEmpty &&
+        imageFiles.length >= minSequenceFrames &&
+        _looksLikeNumberedSequence(imageFiles)) {
       return MediaTreeNode(
         path: p.normalize(dir.path),
         name: base.isEmpty ? dir.path : base,
@@ -160,5 +163,24 @@ class MediaTreeNode {
       kind: MediaNodeKind.folder,
       children: children,
     );
+  }
+
+  static final RegExp _digitRunRe = RegExp(r'\d+');
+
+  // Checks that >= 80% of files share the same non-digit naming pattern and extension.
+  static bool _looksLikeNumberedSequence(List<File> files) {
+    if (files.isEmpty) return false;
+    final counts = <String, int>{};
+    var maxCount = 0;
+    for (final f in files) {
+      final base = p.basenameWithoutExtension(f.path).toLowerCase();
+      final ext = p.extension(f.path).toLowerCase();
+      if (!_digitRunRe.hasMatch(base)) continue;
+      final pattern = '${base.replaceAll(_digitRunRe, '#')}$ext';
+      final next = (counts[pattern] ?? 0) + 1;
+      counts[pattern] = next;
+      if (next > maxCount) maxCount = next;
+    }
+    return maxCount * 5 >= files.length * 4;
   }
 }

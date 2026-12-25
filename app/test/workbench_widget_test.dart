@@ -9,6 +9,7 @@ import 'package:openscope_studio/main.dart';
 import 'package:openscope_studio/models/calibration_profile.dart';
 import 'package:openscope_studio/models/media_tree_node.dart';
 import 'package:openscope_studio/models/triage_models.dart';
+import 'package:openscope_studio/state/live_color_matrix.dart';
 import 'package:openscope_studio/state/workbench_controller.dart';
 
 class _FakeLiveRecognizerSession implements LiveRecognizerSession {
@@ -64,7 +65,11 @@ class _FakeOpenScopeEngine implements OpenScopeEngine {
   int analyzeCalls = 0;
   int pipelineCalls = 0;
   int previewIspCalls = 0;
+  int cancelCalls = 0;
+  bool _cancelPending = false;
   Duration triageDelay = Duration.zero;
+  Completer<void>? pipelineHold;
+  void Function(PipelineProgress)? activeProgressSink;
   PipelineRunOptions? lastPipelineOpts;
   MicroIspParams? lastPreviewIspParams;
   final _FakeLiveRecognizerSession liveSession = _FakeLiveRecognizerSession();
@@ -96,16 +101,17 @@ class _FakeOpenScopeEngine implements OpenScopeEngine {
     }
     final calibrated = umPerPixel > 0.0;
     final isPollen = inputPath.contains('pollen');
+    final isSeq = Directory(inputPath).existsSync();
     return MediaTriageReport(
       ok: true,
       error: '',
       inputPath: inputPath,
-      mediaType: 'video',
+      mediaType: isSeq ? 'image_sequence' : 'video',
       width: 1280,
       height: 720,
-      fps: 30.0,
-      frameCount: 180,
-      durationSec: 6.0,
+      fps: isSeq ? 0.016 : 30.0,
+      frameCount: isSeq ? 10 : 180,
+      durationSec: isSeq ? 600.0 : 6.0,
       diagnostics: MediaDiagnostics(
         eyepieceDetected: true,
         isDarkfield: false,
@@ -160,14 +166,39 @@ class _FakeOpenScopeEngine implements OpenScopeEngine {
   }
 
   @override
+  void cancelActivePipeline() {
+    cancelCalls++;
+    _cancelPending = true;
+    if (pipelineHold != null && !pipelineHold!.isCompleted) {
+      pipelineHold!.complete();
+    }
+  }
+
+  @override
   Future<PipelineRunResult> runPipeline({
     required String inputPath,
     required String outputDir,
     required PipelineRunOptions options,
     double fallbackFps = 30.0,
+    void Function(PipelineProgress)? onProgress,
   }) async {
     pipelineCalls++;
     lastPipelineOpts = options;
+    _cancelPending = false;
+    activeProgressSink = onProgress;
+    onProgress?.call(const PipelineProgress(
+      stepIndex: 1,
+      totalSteps: 3,
+      progress01: 0.12,
+      stageLabel: '几何视野检测与对齐',
+    ));
+    if (pipelineHold != null && !pipelineHold!.isCompleted) {
+      await pipelineHold!.future;
+    }
+    activeProgressSink = null;
+    if (_cancelPending) {
+      return const PipelineRunResult(ok: false, cancelled: true, error: '已取消出片');
+    }
     final isVideoOut = options.reconMode != 2;
     final outFile = p.join(outputDir, isVideoOut ? 'clean_output.mp4' : 'clean_output.png');
     final beforeFile = p.join(outputDir, 'aligned_before.png');
@@ -231,6 +262,52 @@ class _FakeOpenScopeEngine implements OpenScopeEngine {
     previewIspCalls++;
     lastPreviewIspParams = ispParams;
     return FrameIspPreview(beforePngPath: outBeforePng, afterPngPath: outAfterPng);
+  }
+
+  @override
+  Future<SequencePreviewBundle?> prepareSequencePreview({
+    required String seqDir,
+    required String outDir,
+    double previewFps = 12.0,
+    int maxThumbs = 16,
+    int thumbMaxDim = 136,
+  }) async {
+    const png1x1 = <int>[
+      0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+      0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+      0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00,
+      0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+      0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+      0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    Directory(outDir).createSync(recursive: true);
+    final vidPath = p.join(outDir, 'seq_preview.mp4');
+    File(vidPath).writeAsStringSync('fake_seq_video');
+    final files = Directory(seqDir)
+        .listSync()
+        .whereType<File>()
+        .map((f) => p.basename(f.path))
+        .toList()
+      ..sort();
+    final n = files.isEmpty ? 10 : files.length;
+    final names = files.isEmpty ? List.generate(n, (i) => 't00$i.tif') : files;
+    final thumbs = <SequenceThumb>[];
+    for (var i = 0; i < n; i++) {
+      final tp = p.join(outDir, 'thumb_$i.png');
+      File(tp).writeAsBytesSync(png1x1);
+      thumbs.add(SequenceThumb(frameIndex: i, fileName: names[i], thumbPath: tp));
+    }
+    return SequencePreviewBundle(
+      ok: true,
+      videoPath: vidPath,
+      frameCount: n,
+      fps: previewFps,
+      width: 696,
+      height: 520,
+      durationSec: n / previewFps,
+      frameNames: names,
+      thumbs: thumbs,
+    );
   }
 
   @override
@@ -478,5 +555,405 @@ void main() {
     expect(controller.showStaticResultModal, isTrue);
     expect(p.equals(controller.workRootDir, p.join(blockedFileAsDir.path, 'openscope_studio_workspace')),
         isFalse);
+  });
+
+  testWidgets(
+      'Guided mode allows manual Focus Stack / Timelapse switch and Pro node strip auto-scrolls inspector',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1440, 820);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final tmpDir = Directory.systemTemp.createTempSync('openscope_ui_guided_scroll_');
+    addTearDown(() => tmpDir.deleteSync(recursive: true));
+
+    final clipPath = p.join(tmpDir.path, 'tardigrade_live.mp4');
+    File(clipPath).writeAsStringSync('vid');
+
+    final engine = _FakeOpenScopeEngine();
+    final controller = WorkbenchController(
+      engine: engine,
+      workRootDir: tmpDir.path,
+      defaultModelDir: tmpDir.path,
+      sampleDataDir: '',
+      calibrationStore: CalibrationStore(p.join(tmpDir.path, 'cal.json')),
+    );
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      OpenScopeStudioApp(controller: controller, enableEmbeddedVideoPlayer: false),
+    );
+    await controller.loadMedia(clipPath);
+    await tester.pumpAndSettle();
+
+    // Auto-recommended mode for tardigrade_live.mp4 is stabilize (1).
+    expect(controller.recommendedReconMode, 1);
+    expect(controller.stage2ReconMode, 1);
+
+    // Manually switch to Focus Stack directly from Guided panel.
+    await tester.tap(find.byKey(const Key('guided_mode_stack')));
+    await tester.pumpAndSettle();
+    expect(controller.stage2ReconMode, 2);
+    expect(find.byKey(const Key('guided_stack_fusion_dropdown')), findsOneWidget);
+    expect(find.textContaining('一键合成全焦面大图'), findsOneWidget);
+
+    // Manually switch to Timelapse directly from Guided panel.
+    await tester.tap(find.byKey(const Key('guided_mode_timelapse')));
+    await tester.pumpAndSettle();
+    expect(controller.stage2ReconMode, 3);
+    expect(find.byKey(const Key('guided_timelapse_sec_slider')), findsOneWidget);
+
+    // Restore auto-recommended mode.
+    await tester.tap(find.byKey(const Key('btn_guided_restore_rec')));
+    await tester.pumpAndSettle();
+    expect(controller.stage2ReconMode, 1);
+
+    // Switch to Pro Pipeline and verify node strip taps auto-scroll the right inspector.
+    await tester.tap(find.byKey(const Key('btn_switch_to_pro')));
+    await tester.pumpAndSettle();
+    final scrollFinder = find.byKey(const Key('pro_inspector_scroll'));
+    expect(scrollFinder, findsOneWidget);
+    final scrollCtrl = tester.widget<SingleChildScrollView>(scrollFinder).controller!;
+
+    // Tap node 04 -> inspector scrolls down to AI/Metrology section.
+    await tester.tap(find.byKey(const Key('pro_node_04')));
+    await tester.pumpAndSettle();
+    expect(controller.activeProNode, ProPipelineNode.aiMetrology);
+    expect(scrollCtrl.offset, greaterThan(150.0));
+
+    // Tap node 01 -> inspector scrolls back to top.
+    await tester.tap(find.byKey(const Key('pro_node_01')));
+    await tester.pumpAndSettle();
+    expect(controller.activeProNode, ProPipelineNode.cropTrim);
+    expect(scrollCtrl.offset, lessThan(20.0));
+
+    // Manual scroll away then re-tap already-selected node 01 -> still scrolls back to top.
+    scrollCtrl.jumpTo(300.0);
+    await tester.pump();
+    expect(scrollCtrl.offset, closeTo(300.0, 1.0));
+    await tester.tap(find.byKey(const Key('pro_node_01')));
+    await tester.pumpAndSettle();
+    expect(scrollCtrl.offset, lessThan(20.0));
+  });
+
+  testWidgets('Adjusting Light & WB during video playback keeps playback live and updates ColorFiltered matrix',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1440, 860);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    // Pure math checks matching C++ SimpleMicroIsp Stage 4 & Stage 6 sign conventions.
+    final mBrightWarm = buildLiveVideoColorMatrix(
+      enableIsp: true,
+      params: const MicroIspParams(exposureEv: 1.0, wbTemperature: 0.8, saturationGain: 1.0),
+    )!;
+    final mDarkCool = buildLiveVideoColorMatrix(
+      enableIsp: true,
+      params: const MicroIspParams(exposureEv: -1.0, wbTemperature: -0.8, saturationGain: 1.0),
+    )!;
+    // Diagonal R, G, B gains are at indices 0, 6, 12.
+    expect(mBrightWarm[0], greaterThan(mBrightWarm[12]));
+    expect(mDarkCool[12], greaterThan(mDarkCool[0]));
+    expect(mBrightWarm[6], greaterThan(mDarkCool[6] * 1.5));
+
+    // Post-render delta matrix is null when unchanged, non-null when EV changes.
+    const ren = MicroIspParams(exposureEv: 0.2, wbTemperature: 0.1);
+    expect(
+      buildLiveVideoColorMatrix(
+        enableIsp: true,
+        params: ren,
+        renderedEnableIsp: true,
+        renderedParams: ren,
+      ),
+      isNull,
+    );
+    final delta = buildLiveVideoColorMatrix(
+      enableIsp: true,
+      params: ren.copyWith(exposureEv: 1.0),
+      renderedEnableIsp: true,
+      renderedParams: ren,
+    );
+    expect(delta, isNotNull);
+    expect(delta![6], greaterThan(1.2));
+
+    // Widget integration: adjusting Exposure & WB in Pro Pipeline video playback keeps videoPlayer mode.
+    final tmpDir = Directory.systemTemp.createTempSync('openscope_ui_live_wb_');
+    addTearDown(() => tmpDir.deleteSync(recursive: true));
+    final clipPath = p.join(tmpDir.path, 'tardigrade_live.mp4');
+    File(clipPath).writeAsStringSync('vid');
+
+    final engine = _FakeOpenScopeEngine();
+    final controller = WorkbenchController(
+      engine: engine,
+      workRootDir: tmpDir.path,
+      defaultModelDir: tmpDir.path,
+      sampleDataDir: '',
+      calibrationStore: CalibrationStore(p.join(tmpDir.path, 'cal.json')),
+    );
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      OpenScopeStudioApp(controller: controller, enableEmbeddedVideoPlayer: false),
+    );
+    await controller.loadMedia(clipPath);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('btn_switch_to_pro')));
+    await tester.pumpAndSettle();
+    expect(controller.displayMode, ViewportDisplayMode.videoPlayer);
+
+    // Scroll to Micro-ISP section and adjust Exposure EV + WB Temperature sliders directly.
+    await tester.tap(find.byKey(const Key('pro_node_03')));
+    await tester.pumpAndSettle();
+    final evSliderFinder = find.byKey(const Key('slider_exposure_ev'));
+    await tester.ensureVisible(evSliderFinder);
+    await tester.pumpAndSettle();
+    tester.widget<Slider>(evSliderFinder).onChanged!(0.9);
+    await tester.pumpAndSettle();
+
+    final wbSliderFinder = find.byKey(const Key('slider_wb_temp'));
+    await tester.ensureVisible(wbSliderFinder);
+    await tester.pumpAndSettle();
+    tester.widget<Slider>(wbSliderFinder).onChanged!(0.7);
+    await tester.pumpAndSettle();
+
+    // Must remain in live videoPlayer mode (no forced jump to static frame) with live ColorFiltered active.
+    expect(controller.displayMode, ViewportDisplayMode.videoPlayer);
+    expect(find.text('视频实时调色预览（光影 / 白平衡生效中）'), findsOneWidget);
+    final liveMat = controller.liveRawVideoColorMatrix!;
+    expect(liveMat[0], greaterThan(liveMat[12]));
+    expect(liveMat[6], greaterThan(1.2));
+    final cf = tester.widget<ColorFiltered>(find.byKey(const Key('live_video_color_filter')));
+    expect(cf.colorFilter, ColorFilter.matrix(liveMat));
+
+    // Bypassing Node 03 immediately removes live color filter while staying in videoPlayer mode.
+    await tester.tap(find.byKey(const Key('btn_bypass_isp_node')));
+    await tester.pumpAndSettle();
+    expect(controller.displayMode, ViewportDisplayMode.videoPlayer);
+    expect(controller.liveRawVideoColorMatrix, isNull);
+    expect(find.text('原视频实时预览'), findsOneWidget);
+  });
+
+  testWidgets('Image sequence opens in playable sequence viewport with clickable thumbnail filmstrip',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1440, 860);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final tmpDir = Directory.systemTemp.createTempSync('openscope_ui_seq_filmstrip_');
+    addTearDown(() => tmpDir.deleteSync(recursive: true));
+    final seqDir = Directory(p.join(tmpDir.path, '04_ctc_seq'))..createSync();
+    for (var i = 0; i < 10; i++) {
+      File(p.join(seqDir.path, 't00$i.tif')).writeAsStringSync('frame_$i');
+    }
+
+    final engine = _FakeOpenScopeEngine();
+    final controller = WorkbenchController(
+      engine: engine,
+      workRootDir: tmpDir.path,
+      defaultModelDir: tmpDir.path,
+      sampleDataDir: '',
+      calibrationStore: CalibrationStore(p.join(tmpDir.path, 'cal.json')),
+    );
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      OpenScopeStudioApp(controller: controller, enableEmbeddedVideoPlayer: false),
+    );
+    await controller.loadMedia(seqDir.path);
+    await tester.pumpAndSettle();
+
+    expect(controller.isActiveImageSequence, isTrue);
+    expect(controller.activeSequencePreview, isNotNull);
+    expect(controller.displayMode, ViewportDisplayMode.videoPlayer);
+    expect(find.byKey(const Key('sequence_filmstrip')), findsOneWidget);
+    expect(find.textContaining('图像序列（共 10 帧'), findsOneWidget);
+    expect(find.byKey(const Key('shared_video_seek_slider')), findsOneWidget);
+
+    // Click thumbnail #6 (frameIndex = 5 -> t005.tif) and verify playback timeline seeks accurately.
+    await tester.tap(find.byKey(const Key('seq_thumb_5')));
+    await tester.pumpAndSettle();
+    expect(controller.playbackPositionSec, greaterThan(0.35));
+    expect(find.textContaining('t005.tif'), findsWidgets);
+  });
+
+  testWidgets(
+      'One-click pipeline runs non-blocking: right spinner, left tree echo, Pro strip echo, and live clip switching',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1480, 880);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final tmpDir = Directory.systemTemp.createTempSync('openscope_ui_nonblocking_');
+    addTearDown(() => tmpDir.deleteSync(recursive: true));
+    final rootMedia = Directory(p.join(tmpDir.path, 'media'))..createSync();
+    final pollenPath = p.join(rootMedia.path, 'pollen_sweep.mp4');
+    final tardigradePath = p.join(rootMedia.path, 'tardigrade_clip.mp4');
+    File(pollenPath).writeAsStringSync('vid_a');
+    File(tardigradePath).writeAsStringSync('vid_b');
+
+    final hold = Completer<void>();
+    final engine = _FakeOpenScopeEngine()..pipelineHold = hold;
+    final controller = WorkbenchController(
+      engine: engine,
+      workRootDir: tmpDir.path,
+      defaultModelDir: tmpDir.path,
+      sampleDataDir: '',
+      calibrationStore: CalibrationStore(p.join(tmpDir.path, 'cal.json')),
+    );
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      OpenScopeStudioApp(controller: controller, enableEmbeddedVideoPlayer: false),
+    );
+    await controller.importFolderTree(rootMedia.path, autoSelectFirst: true);
+    await tester.pumpAndSettle();
+    expect(controller.currentInputPath, p.normalize(pollenPath));
+
+    // Trigger 1-click export on pollen_sweep.mp4 while holding it mid-flight.
+    await tester.tap(find.byKey(const Key('btn_run_pipeline')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(controller.busy, isTrue);
+    expect(controller.isActiveClipRendering, isTrue);
+    expect(find.byKey(const Key('right_panel_render_spinner')), findsOneWidget);
+    expect(find.byKey(const Key('tree_rendering_badge_pollen_sweep.mp4')), findsOneWidget);
+
+    // While pollen_sweep.mp4 is still rendering, switch to tardigrade_clip.mp4 and use playback controls!
+    await tester.tap(find.byKey(const Key('tree_media_tardigrade_clip.mp4')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(controller.currentInputPath, p.normalize(tardigradePath));
+    expect(controller.isActiveClipRendering, isFalse);
+    // Left tree still echoes rendering badge on pollen_sweep.mp4.
+    expect(find.byKey(const Key('tree_rendering_badge_pollen_sweep.mp4')), findsOneWidget);
+    // Center playback button remains tappable and unblocked.
+    await tester.tap(find.byKey(const Key('btn_play_pause')));
+    await tester.pump();
+
+    // Switching to Pro Pipeline echoes rendering status in both top strip and right panel.
+    await tester.tap(find.byKey(const Key('btn_switch_to_pro')));
+    await tester.pump();
+    expect(find.byKey(const Key('pro_strip_rendering_badge')), findsOneWidget);
+    expect(find.byKey(const Key('right_panel_render_spinner')), findsOneWidget);
+
+    // Finish background render of pollen_sweep.mp4: must NOT hijack active tardigrade_clip.mp4 viewport!
+    hold.complete();
+    await tester.pumpAndSettle();
+    expect(controller.busy, isFalse);
+    expect(controller.currentInputPath, p.normalize(tardigradePath));
+    expect(controller.showStaticResultModal, isFalse);
+    expect(controller.clipEntryForPath(pollenPath)?.pipelineOutput?.ok, isTrue);
+  });
+
+  test('MediaTreeNode keeps unrelated specimen photo folder expanded while folding numbered sequences', () {
+    final tmpDir = Directory.systemTemp.createTempSync('openscope_tree_seq_guard_');
+    addTearDown(() => tmpDir.deleteSync(recursive: true));
+
+    final goldenInputs = Directory(p.join(tmpDir.path, 'golden_inputs'))..createSync();
+    const names = [
+      '01_tardigrade.png',
+      '02_diatom.png',
+      '03_spores.png',
+      '04_darkfield_daphnia.png',
+      '05_ciliate.png',
+      '06_rotifer.png',
+      '07_ciliate_divides.png',
+      '08_water_bear.png',
+      '09_neg_empty.png',
+    ];
+    for (final n in names) {
+      File(p.join(goldenInputs.path, n)).writeAsStringSync('img');
+    }
+    final realSeq = Directory(p.join(tmpDir.path, '04_ctc_seq'))..createSync();
+    for (var i = 0; i < 10; i++) {
+      File(p.join(realSeq.path, 't00$i.tif')).writeAsStringSync('seq');
+    }
+
+    final goldenNode = MediaTreeNode.scanDirectory(goldenInputs.path)!;
+    expect(goldenNode.kind, MediaNodeKind.folder);
+    expect(goldenNode.children.length, 9);
+    expect(goldenNode.children.every((c) => c.kind == MediaNodeKind.mediaFile && !c.isVideoFile), isTrue);
+
+    final seqNode = MediaTreeNode.scanDirectory(realSeq.path)!;
+    expect(seqNode.kind, MediaNodeKind.imageSequence);
+    expect(seqNode.sequenceFrameCount, 10);
+  });
+
+  testWidgets(
+      'Background render shows determinate progress bar and requires confirmation before force-cancelling',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1480, 880);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final tmpDir = Directory.systemTemp.createTempSync('openscope_ui_progress_cancel_');
+    addTearDown(() => tmpDir.deleteSync(recursive: true));
+    final rootMedia = Directory(p.join(tmpDir.path, 'media'))..createSync();
+    final clipPath = p.join(rootMedia.path, 'tardigrade_clip.mp4');
+    File(clipPath).writeAsStringSync('vid');
+
+    final hold = Completer<void>();
+    final engine = _FakeOpenScopeEngine()..pipelineHold = hold;
+    final controller = WorkbenchController(
+      engine: engine,
+      workRootDir: tmpDir.path,
+      defaultModelDir: tmpDir.path,
+      sampleDataDir: '',
+      calibrationStore: CalibrationStore(p.join(tmpDir.path, 'cal.json')),
+    );
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      OpenScopeStudioApp(controller: controller, enableEmbeddedVideoPlayer: false),
+    );
+    await controller.importFolderTree(rootMedia.path, autoSelectFirst: true);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('btn_run_pipeline')));
+    await tester.pump();
+
+    // Push real-time progress update and verify determinate bar + percentage in right & left panels.
+    engine.activeProgressSink?.call(const PipelineProgress(
+      stepIndex: 2,
+      totalSteps: 3,
+      progress01: 0.42,
+      stageLabel: '按序流式渲染视频',
+    ));
+    await tester.pump();
+    final bar = tester.widget<LinearProgressIndicator>(
+      find.byKey(const Key('right_panel_render_progress')),
+    );
+    expect(bar.value, closeTo(0.42, 1e-6));
+    expect(find.text('42%'), findsOneWidget);
+    expect(find.text('出片中 42%'), findsOneWidget);
+
+    // Tap force-cancel -> confirmation dialog MUST appear and NOT cancel yet.
+    await tester.tap(find.byKey(const Key('btn_force_cancel_pipeline')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.byKey(const Key('dialog_confirm_cancel_pipeline')), findsOneWidget);
+    expect(engine.cancelCalls, 0);
+    expect(controller.busy, isTrue);
+
+    // Dismissing dialog ("继续出片") keeps background export running.
+    await tester.tap(find.byKey(const Key('btn_cancel_dialog_keep')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.byKey(const Key('dialog_confirm_cancel_pipeline')), findsNothing);
+    expect(engine.cancelCalls, 0);
+    expect(controller.busy, isTrue);
+
+    // Confirming force-cancel ("确认强制取消") cancels cleanly with no error banner.
+    await tester.tap(find.byKey(const Key('btn_force_cancel_pipeline')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    await tester.tap(find.byKey(const Key('btn_cancel_dialog_confirm')));
+    await tester.pumpAndSettle();
+    expect(engine.cancelCalls, 1);
+    expect(controller.busy, isFalse);
+    expect(controller.errorMessage, isEmpty);
+    expect(controller.lastOutput, isNull);
   });
 }

@@ -9,6 +9,7 @@ import '../ffi/openscope_engine.dart';
 import '../models/calibration_profile.dart';
 import '../models/media_tree_node.dart';
 import '../models/triage_models.dart';
+import 'live_color_matrix.dart';
 
 enum WorkspaceTab { guided, proPipeline }
 
@@ -66,12 +67,18 @@ class MediaClipEntry {
     this.triage,
     this.pipelineOutput,
     this.instantPreview,
+    this.sequencePreview,
+    this.renderedIspParams,
+    this.renderedEnableIsp = true,
   });
 
   final String inputPath;
   MediaTriageReport? triage;
   PipelineRunResult? pipelineOutput;
   FrameIspPreview? instantPreview;
+  SequencePreviewBundle? sequencePreview;
+  MicroIspParams? renderedIspParams;
+  bool renderedEnableIsp;
 
   String get fileName => p.basename(inputPath);
 }
@@ -117,6 +124,7 @@ class WorkbenchController extends ChangeNotifier {
   bool showMediaBin = true;
   WorkspaceTab workspaceTab = WorkspaceTab.guided;
   ProPipelineNode activeProNode = ProPipelineNode.microIsp;
+  int _proNodeScrollSeq = 0;
   ViewportDisplayMode displayMode = ViewportDisplayMode.videoPlayer;
   VideoCompareLayout videoCompareLayout = VideoCompareLayout.sideBySide;
   bool showStaticResultModal = false;
@@ -136,15 +144,22 @@ class WorkbenchController extends ChangeNotifier {
   int _selectionToken = 0;
   bool _triageRunning = false;
   Future<void>? _triageInFlight;
+  bool _sequencePreviewLoading = false;
+  Future<void>? _sequencePreviewInFlight;
   Future<void>? _liveBindInFlight;
 
   bool rulerActive = false;
   Offset? rulerStartNorm;
   Offset? rulerEndNorm;
 
-  // _busy is ONLY used for heavy explicit pipeline export rendering, NEVER for media loading.
-  bool _busy = false;
+  // Non-blocking background pipeline render state scoped to the target clip path.
+  String? _renderingClipPath;
   String _busyMessage = '';
+  double _renderProgress = 0.0;
+  String _renderStageLabel = '';
+  int _renderStepIndex = 0;
+  int _renderTotalSteps = 0;
+  bool _renderCancelling = false;
   String _errorMessage = '';
 
   double trimStartSec = 0.0;
@@ -181,6 +196,7 @@ class WorkbenchController extends ChangeNotifier {
   int get activeClipIndex => _activeClipIndex;
   int get selectionToken => _selectionToken;
   bool get triageRunning => _triageRunning;
+  bool get sequencePreviewLoading => _sequencePreviewLoading;
   bool get hasActiveSelection => activeClip != null;
   MediaClipEntry? get activeClip =>
       (_activeClipIndex >= 0 && _activeClipIndex < _clips.length) ? _clips[_activeClipIndex] : null;
@@ -188,10 +204,54 @@ class WorkbenchController extends ChangeNotifier {
   MediaTriageReport? get triage => activeClip?.triage;
   PipelineRunResult? get lastOutput => activeClip?.pipelineOutput;
   FrameIspPreview? get instantPreview => activeClip?.instantPreview;
-  bool get busy => _busy;
+  SequencePreviewBundle? get activeSequencePreview => activeClip?.sequencePreview;
+  bool get isActiveImageSequence {
+    final raw = currentInputPath ?? '';
+    if (raw.isEmpty) return false;
+    if (triage != null) return triage!.mediaType == 'image_sequence';
+    return Directory(raw).existsSync();
+  }
+  bool get busy => _renderingClipPath != null;
+  String? get renderingClipPath => _renderingClipPath;
+  String? get renderingClipName =>
+      _renderingClipPath != null ? p.basename(_renderingClipPath!) : null;
+  bool isClipRendering(String path) =>
+      _renderingClipPath != null && p.equals(_renderingClipPath!, path);
+  bool get isActiveClipRendering =>
+      currentInputPath != null && isClipRendering(currentInputPath!);
   String get busyMessage => _busyMessage;
+  double get renderProgress => _renderProgress;
+  String get renderStageLabel => _renderStageLabel;
+  int get renderStepIndex => _renderStepIndex;
+  int get renderTotalSteps => _renderTotalSteps;
+  bool get renderCancelling => _renderCancelling;
   String get errorMessage => _errorMessage;
   bool get isProMode => workspaceTab == WorkspaceTab.proPipeline;
+  int get proNodeScrollSeq => _proNodeScrollSeq;
+  int get recommendedReconMode => _reconNameToInt(triage?.pipelinePlan.reconMode ?? 'none');
+
+  // Live GPU color filter for single-video playback (active in Pro Pipeline or after manual tuning).
+  List<double>? get liveRawVideoColorMatrix {
+    if (!isProMode && !ispParams.useCustomParams) return null;
+    return buildLiveVideoColorMatrix(
+      enableIsp: stage3aEnableIsp,
+      params: ispParams,
+      diagnostics: triage?.diagnostics,
+    );
+  }
+
+  // Delta color filter for already-rendered video when user adjusts sliders after rendering.
+  List<double>? get liveEnhancedVideoDeltaMatrix {
+    final clip = activeClip;
+    if (!canDualCompareVideos || clip == null || clip.renderedIspParams == null) return null;
+    return buildLiveVideoColorMatrix(
+      enableIsp: stage3aEnableIsp,
+      params: ispParams,
+      diagnostics: triage?.diagnostics,
+      renderedEnableIsp: clip.renderedEnableIsp,
+      renderedParams: clip.renderedIspParams,
+    );
+  }
 
   // Standalone clips that do not belong to any imported recursive folder tree.
   List<int> get standaloneClipIndices {
@@ -275,10 +335,12 @@ class WorkbenchController extends ChangeNotifier {
         File(out.primaryOutputPath).existsSync();
   }
 
-  // Checks path extension directly so raw video plays immediately BEFORE triage finishes!
+  // Checks path extension or cached sequence preview video so playback starts immediately.
   String get originalPlayableVideoPath {
     final raw = currentInputPath ?? '';
     if (raw.isEmpty) return '';
+    final seqVid = activeClip?.sequencePreview?.videoPath ?? '';
+    if (seqVid.isNotEmpty && File(seqVid).existsSync()) return seqVid;
     final isVid = triage != null ? (triage!.mediaType == 'video') : MediaTreeNode.isVideoPath(raw);
     if (isVid && File(raw).existsSync()) return raw;
     return '';
@@ -410,6 +472,7 @@ class WorkbenchController extends ChangeNotifier {
 
   void setActiveProNode(ProPipelineNode node) {
     activeProNode = node;
+    _proNodeScrollSeq++;
     notifyListeners();
   }
 
@@ -553,14 +616,21 @@ class WorkbenchController extends ChangeNotifier {
   }
 
   Future<void> selectClip(int index) async {
-    if (index < 0 || index >= _clips.length || _busy) return;
+    if (index < 0 || index >= _clips.length) return;
     await loadMedia(_clips[index].inputPath);
+  }
+
+  Future<void> focusRenderingClip() async {
+    final target = _renderingClipPath;
+    if (target != null && target.isNotEmpty) {
+      await loadMedia(target);
+    }
   }
 
   void selectCalibration(CalibrationProfile profile) {
     _activeProfile = profile;
     notifyListeners();
-    if (currentInputPath != null && !_busy) {
+    if (currentInputPath != null && !isActiveClipRendering) {
       unawaited(loadMedia(currentInputPath!, forceRetriage: true));
     }
   }
@@ -575,7 +645,7 @@ class WorkbenchController extends ChangeNotifier {
     _calStore.save(_profiles);
     _activeProfile = profile;
     notifyListeners();
-    if (currentInputPath != null && !_busy) {
+    if (currentInputPath != null && !isActiveClipRendering) {
       unawaited(loadMedia(currentInputPath!, forceRetriage: true));
     }
   }
@@ -640,10 +710,19 @@ class WorkbenchController extends ChangeNotifier {
     liveRoiNotifier.value = LiveRecognitionSnapshot.empty;
 
     final isDir = Directory(inputPath).existsSync();
-    final isVid = entry.triage != null
-        ? entry.triage!.mediaType == 'video'
-        : (!isDir && MediaTreeNode.isVideoPath(inputPath));
+    final hasCachedSeqVid = entry.sequencePreview != null &&
+        File(entry.sequencePreview!.videoPath).existsSync();
+    final isVid = hasCachedSeqVid ||
+        (entry.triage != null
+            ? entry.triage!.mediaType == 'video'
+            : (!isDir && MediaTreeNode.isVideoPath(inputPath)));
     displayMode = isVid ? ViewportDisplayMode.videoPlayer : ViewportDisplayMode.splitCompare;
+
+    if (isDir && !hasCachedSeqVid) {
+      unawaited(_prepareSequencePreviewForClip(myToken, entry));
+    } else {
+      _sequencePreviewLoading = false;
+    }
 
     // Kick off default real-time stabilized ML ROI stream immediately without waiting for triage.
     unawaited(_bindLiveRecognizerToClip(myToken, inputPath));
@@ -690,7 +769,7 @@ class WorkbenchController extends ChangeNotifier {
         _errorMessage = rep.error.isEmpty ? '素材体检失败' : rep.error;
       } else {
         _applyPlanFromReport(rep);
-        displayMode = rep.mediaType == 'video'
+        displayMode = originalPlayableVideoPath.isNotEmpty
             ? ViewportDisplayMode.videoPlayer
             : ViewportDisplayMode.splitCompare;
       }
@@ -703,6 +782,48 @@ class WorkbenchController extends ChangeNotifier {
       completer.complete();
       if (myToken == _selectionToken && !_disposed) {
         _triageRunning = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> _prepareSequencePreviewForClip(int token, MediaClipEntry entry) async {
+    if (_disposed) return;
+    _sequencePreviewLoading = true;
+    notifyListeners();
+
+    while (_sequencePreviewInFlight != null) {
+      try {
+        await _sequencePreviewInFlight;
+      } catch (_) {}
+      if (_disposed || token != _selectionToken) return;
+    }
+
+    final completer = Completer<void>();
+    _sequencePreviewInFlight = completer.future;
+    try {
+      final outDir = _ensureWorkSubdir([
+        'seq_previews',
+        '${DateTime.now().millisecondsSinceEpoch}_$token',
+      ]);
+      final bundle = await engine.prepareSequencePreview(
+        seqDir: entry.inputPath,
+        outDir: outDir,
+      );
+      if (_disposed) return;
+      if (bundle != null && bundle.ok) {
+        entry.sequencePreview = bundle;
+        if (token == _selectionToken) {
+          displayMode = ViewportDisplayMode.videoPlayer;
+        }
+      }
+    } catch (_) {
+      // Non-fatal: keep static keyframe fallback if sequence preview encoding fails.
+    } finally {
+      _sequencePreviewInFlight = null;
+      completer.complete();
+      if (token == _selectionToken && !_disposed) {
+        _sequencePreviewLoading = false;
         notifyListeners();
       }
     }
@@ -786,7 +907,9 @@ class WorkbenchController extends ChangeNotifier {
   void resetCameraRawToPresetDefaults() {
     ispParams = MicroIspParams.fromPreset(enhancePreset, global3aLock: enhanceGlobal3a);
     notifyListeners();
-    _scheduleThrottledPreview(switchToFrameCompare: true);
+    if (displayMode != ViewportDisplayMode.videoPlayer || originalPlayableVideoPath.isEmpty) {
+      _scheduleThrottledPreview(switchToFrameCompare: true);
+    }
   }
 
   void _applyPlanFromReport(MediaTriageReport rep) {
@@ -847,6 +970,11 @@ class WorkbenchController extends ChangeNotifier {
       displayMode = ViewportDisplayMode.splitCompare;
     }
     notifyListeners();
+    if (!switchToFrameCompare &&
+        displayMode == ViewportDisplayMode.videoPlayer &&
+        originalPlayableVideoPath.isNotEmpty) {
+      return;
+    }
     await _scheduleThrottledPreview(switchToFrameCompare: switchToFrameCompare);
   }
 
@@ -860,6 +988,11 @@ class WorkbenchController extends ChangeNotifier {
       displayMode = ViewportDisplayMode.splitCompare;
     }
     notifyListeners();
+    if (!switchToFrameCompare &&
+        displayMode == ViewportDisplayMode.videoPlayer &&
+        originalPlayableVideoPath.isNotEmpty) {
+      return;
+    }
     await _scheduleThrottledPreview(switchToFrameCompare: switchToFrameCompare);
   }
 
@@ -884,8 +1017,12 @@ class WorkbenchController extends ChangeNotifier {
     bool switchToFrameCompare = false,
   }) async {
     final clip = activeClip;
-    if (clip == null || _busy) return;
-    final durSec = clip.triage?.durationSec ?? liveRoiNotifier.value.videoDurationSec;
+    if (clip == null) return;
+    // Image sequences use preview playback duration rather than multi-hour physical capture span.
+    final seqDur = clip.sequencePreview?.durationSec ?? 0.0;
+    final durSec = seqDur > 0.05
+        ? seqDur
+        : (clip.triage?.durationSec ?? liveRoiNotifier.value.videoDurationSec);
     final norm = normalizedPos ??
         ((durSec > 0.1) ? (playbackPositionSec / durSec).clamp(0.0, 1.0) : 0.0);
     _previewSeq++;
@@ -915,15 +1052,23 @@ class WorkbenchController extends ChangeNotifier {
 
   Future<void> runOrderedPipeline() async {
     final clip = activeClip;
-    if (clip == null || _busy) return;
+    if (clip == null || _renderingClipPath != null) return;
     if (stage3bEnableAi && _effectiveModelDir.isEmpty) {
       _errorMessage = '已勾选 V5 物种识别，但未找到本地模型包目录（models/v5_acc_1024）';
       notifyListeners();
       return;
     }
 
-    _busy = true;
+    final targetPath = p.normalize(clip.inputPath);
+    final runEnableIsp = stage3aEnableIsp;
+    final runIspParams = ispParams;
+    _renderingClipPath = targetPath;
     _busyMessage = '正在按序运行管线：${activeOrderedStepLabels.join(" → ")}';
+    _renderProgress = 0.0;
+    _renderStepIndex = 0;
+    _renderTotalSteps = activeOrderedStepLabels.length;
+    _renderStageLabel = '正在启动管线...';
+    _renderCancelling = false;
     _errorMessage = '';
     notifyListeners();
 
@@ -940,6 +1085,14 @@ class WorkbenchController extends ChangeNotifier {
         inputPath: clip.inputPath,
         outputDir: outDir,
         fallbackFps: clip.triage?.fps ?? 30.0,
+        onProgress: (prog) {
+          if (_disposed || _renderCancelling) return;
+          _renderProgress = prog.progress01.clamp(0.0, 1.0);
+          _renderStepIndex = prog.stepIndex;
+          _renderTotalSteps = prog.totalSteps;
+          if (prog.stageLabel.isNotEmpty) _renderStageLabel = prog.stageLabel;
+          notifyListeners();
+        },
         options: PipelineRunOptions(
           trimStartSec: useTrim ? trimStartSec : 0.0,
           trimEndSec: useTrim ? trimEndSec : 0.0,
@@ -950,10 +1103,10 @@ class WorkbenchController extends ChangeNotifier {
           timelapseSampling: timelapseSamplingMode,
           timelapseStabMode: timelapseStabMode,
           timelapseTargetSec: timelapseTargetSec,
-          enableVisualIsp: stage3aEnableIsp,
+          enableVisualIsp: runEnableIsp,
           ispPreset: enhancePreset,
           enableGlobal3a: enhanceGlobal3a,
-          ispParams: ispParams,
+          ispParams: runIspParams,
           enableAiRecognize: stage3bEnableAi,
           recognizeStride: recognizeStride,
           devicePref: recognizeDevicePref,
@@ -964,16 +1117,25 @@ class WorkbenchController extends ChangeNotifier {
           illuminationLabel: _activeProfile.illuminationLabel,
         ),
       );
-      if (!res.ok) {
+      if (_disposed) return;
+      final stillViewingTarget =
+          currentInputPath != null && p.equals(currentInputPath!, targetPath);
+      if (res.cancelled) {
+        _errorMessage = '';
+      } else if (!res.ok) {
         _errorMessage = res.error.isEmpty ? '管线运行失败' : res.error;
       } else {
         clip.pipelineOutput = res;
         clip.instantPreview = null;
         if (res.isVideoOutput) {
-          showStaticResultModal = false;
-          displayMode = ViewportDisplayMode.videoPlayer;
-          videoCompareLayout = VideoCompareLayout.sideBySide;
-        } else {
+          clip.renderedEnableIsp = runEnableIsp;
+          clip.renderedIspParams = runIspParams;
+          if (stillViewingTarget) {
+            showStaticResultModal = false;
+            displayMode = ViewportDisplayMode.videoPlayer;
+            videoCompareLayout = VideoCompareLayout.sideBySide;
+          }
+        } else if (stillViewingTarget) {
           showStaticResultModal = true;
           if (originalPlayableVideoPath.isEmpty) {
             displayMode = ViewportDisplayMode.splitCompare;
@@ -981,12 +1143,25 @@ class WorkbenchController extends ChangeNotifier {
         }
       }
     } catch (e) {
-      _errorMessage = '管线执行异常：$e';
+      if (!_disposed && !_renderCancelling) _errorMessage = '管线执行异常：$e';
     } finally {
-      _busy = false;
+      _renderingClipPath = null;
       _busyMessage = '';
+      _renderProgress = 0.0;
+      _renderStageLabel = '';
+      _renderStepIndex = 0;
+      _renderTotalSteps = 0;
+      _renderCancelling = false;
       if (!_disposed) notifyListeners();
     }
+  }
+
+  void cancelRunningPipeline() {
+    if (_renderingClipPath == null || _renderCancelling) return;
+    _renderCancelling = true;
+    _renderStageLabel = '正在强制取消并清理临时文件...';
+    engine.cancelActivePipeline();
+    notifyListeners();
   }
 
   @override

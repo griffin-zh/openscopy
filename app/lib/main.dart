@@ -197,7 +197,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
                     ),
                     const SizedBox(width: 12),
                     OutlinedButton.icon(
-                      onPressed: c.busy ? null : _pickMediaFile,
+                      onPressed: _pickMediaFile,
                       style: OutlinedButton.styleFrom(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                         minimumSize: Size.zero,
@@ -208,7 +208,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
                     const SizedBox(width: 6),
                     OutlinedButton.icon(
                       key: const Key('btn_pick_folder_tree'),
-                      onPressed: c.busy ? null : _pickFolderTree,
+                      onPressed: _pickFolderTree,
                       style: OutlinedButton.styleFrom(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                         minimumSize: Size.zero,
@@ -339,33 +339,6 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
                           fontSize: 18,
                           fontWeight: FontWeight.w700,
                           color: Color(0xFF7DD3FC),
-                        ),
-                      ),
-                    ),
-                  ),
-                if (c.busy)
-                  Container(
-                    color: const Color(0xB3080B10),
-                    child: Center(
-                      child: Container(
-                        constraints: const BoxConstraints(maxWidth: 420),
-                        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF161B24),
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: const Color(0xFF2E3B4E)),
-                        ),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const CircularProgressIndicator(),
-                            const SizedBox(height: 14),
-                            Text(
-                              c.busyMessage.isEmpty ? '正在处理...' : c.busyMessage,
-                              textAlign: TextAlign.center,
-                              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-                            ),
-                          ],
                         ),
                       ),
                     ),

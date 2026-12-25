@@ -109,6 +109,9 @@ std::string MediaTriageReport::ToJson() const {
      << eyepiece_roi.width << ", " << eyepiece_roi.height << "],\n"
      << "    \"is_darkfield\": " << (is_darkfield ? "true" : "false") << ",\n"
      << "    \"is_low_contrast\": " << (is_low_contrast ? "true" : "false") << ",\n"
+     << "    \"g3a_ae_gain\": " << std::setprecision(4) << g3a_ae_gain << ",\n"
+     << "    \"g3a_awb_gains\": [" << g3a_awb_gains[0] << ", " << g3a_awb_gains[1] << ", "
+     << g3a_awb_gains[2] << "],\n"
      << "    \"color_cast_strength\": " << std::setprecision(3) << color_cast_strength << ",\n"
      << "    \"vignette_drop\": " << vignette_drop << ",\n"
      << "    \"flicker_dl\": " << flicker_dl << ",\n"
@@ -116,6 +119,8 @@ std::string MediaTriageReport::ToJson() const {
      << "    \"max_sharpness\": " << std::setprecision(1) << max_sharpness << ",\n"
      << "    \"mean_sharpness\": " << mean_sharpness << ",\n"
      << "    \"lp_drift\": " << std::setprecision(4) << lp_drift << ",\n"
+     << "    \"lp_struct_corr\": " << lp_struct_corr << ",\n"
+     << "    \"phase_resp_med\": " << phase_resp_med << ",\n"
      << "    \"z_sweep_gain\": " << std::setprecision(3) << z_sweep_gain << ",\n"
      << "    \"jitter_px\": " << std::setprecision(2) << jitter_px << ",\n"
      << "    \"max_drift_px\": " << max_drift_px << ",\n"
@@ -308,6 +313,8 @@ MediaTriageReport MediaAdvisor::Analyze(const std::string& input_path_utf8,
   SimpleIspConfig probe_cfg = SimpleIspConfig::FromPreset(IspPreset::kBrightfieldClean);
   const Global3AStats g3a = SimpleMicroIsp::EstimateGlobal3AFromFrames(roi_frames, probe_cfg);
   rep.is_darkfield = g3a.is_darkfield;
+  rep.g3a_ae_gain = g3a.ae_gain;
+  rep.g3a_awb_gains = {g3a.awb_gains[0], g3a.awb_gains[1], g3a.awb_gains[2]};
   rep.color_cast_strength = std::abs(g3a.awb_gains[0] - g3a.awb_gains[1]) +
                             std::abs(g3a.awb_gains[2] - g3a.awb_gains[1]);
 
@@ -351,8 +358,13 @@ MediaTriageReport MediaAdvisor::Analyze(const std::string& input_path_utf8,
     }
 
     cv::GaussianBlur(gray, lp, cv::Size(11, 11), 3.0);
-    lp_frames.push_back(std::move(lp));
     gray.convertTo(gray32, CV_32F);
+    // Normalize dimensions to frame 0 so mixed-resolution image folders never throw in absdiff/phaseCorrelate.
+    if (!lp_frames.empty() && lp.size() != lp_frames.front().size()) {
+      cv::resize(lp, lp, lp_frames.front().size(), 0.0, 0.0, cv::INTER_AREA);
+      cv::resize(gray32, gray32, gray_smalls.front().size(), 0.0, 0.0, cv::INTER_AREA);
+    }
+    lp_frames.push_back(std::move(lp));
     gray_smalls.push_back(gray32);
 
     cv::Laplacian(gray32, lap, CV_32F, 3);
@@ -389,10 +401,24 @@ MediaTriageReport MediaAdvisor::Analyze(const std::string& input_path_utf8,
     rep.flicker_dl = MedianOf(dls);
   }
 
+  double lp_struct_corr = 0.0;
+  double phase_resp_med = 0.0;
+  double sharpness_min = 1.0;
+  if (!rep.sharpness_curve.empty()) {
+    sharpness_min = *std::min_element(rep.sharpness_curve.begin(), rep.sharpness_curve.end());
+  }
+
   if (lp_frames.size() >= 4) {
     const cv::Mat& ref = lp_frames[lp_frames.size() / 2];
+    cv::Mat ref32;
+    ref.convertTo(ref32, CV_32F);
+    ref32 -= cv::mean(ref32)[0];
+    const double ref_norm = cv::norm(ref32);
+
     const int bw = std::max(8, ref.cols / 4);
     const int bh = std::max(8, ref.rows / 4);
+    std::vector<double> lp_nccs;
+    lp_nccs.reserve(lp_frames.size());
     for (const auto& f : lp_frames) {
       cv::Mat d;
       cv::absdiff(ref, f, d);
@@ -404,7 +430,16 @@ MediaTriageReport MediaAdvisor::Analyze(const std::string& input_path_utf8,
           rep.lp_drift = std::max(rep.lp_drift, cv::mean(d(cv::Rect(x0, y0, w, h)))[0] / 255.0);
         }
       }
+      cv::Mat f32;
+      f.convertTo(f32, CV_32F);
+      f32 -= cv::mean(f32)[0];
+      const double denom = ref_norm * cv::norm(f32) + 1e-6;
+      lp_nccs.push_back(ref32.dot(f32) / denom);
     }
+    // Zero-mean low-pass correlation stays near 1.0 across optical defocus even with dark 3D halos.
+    lp_struct_corr = MedianOf(lp_nccs);
+    rep.lp_struct_corr = lp_struct_corr;
+
     double best_global = 0.0;
     for (const auto& ts : tile_sharp) {
       double ssum = 0.0;
@@ -426,10 +461,12 @@ MediaTriageReport MediaAdvisor::Analyze(const std::string& input_path_utf8,
         static_cast<double>(std::max(roi_frames[0].cols, roi_frames[0].rows)) /
         static_cast<double>(std::max(gray_smalls[0].cols, gray_smalls[0].rows));
     std::vector<double> step_mags;
+    std::vector<double> phase_resps;
     cv::Point2d cum(0.0, 0.0);
     for (size_t i = 1; i < gray_smalls.size(); ++i) {
       double resp = 0.0;
       const cv::Point2d sh = cv::phaseCorrelate(gray_smalls[i - 1], gray_smalls[i], hann, &resp);
+      phase_resps.push_back(resp);
       if (resp > 0.15) {
         const cv::Point2d sh_orig = sh * inv_ds;
         step_mags.push_back(std::hypot(sh_orig.x, sh_orig.y));
@@ -438,6 +475,8 @@ MediaTriageReport MediaAdvisor::Analyze(const std::string& input_path_utf8,
       }
     }
     rep.jitter_px = MedianOf(step_mags);
+    phase_resp_med = MedianOf(phase_resps);
+    rep.phase_resp_med = phase_resp_med;
   }
 
   // 6. Optional V5 unified detect+classify ML content & activity probe (3 sampled frames).
@@ -563,6 +602,26 @@ MediaTriageReport MediaAdvisor::Analyze(const std::string& input_path_utf8,
   // Build ranked ActionRecipes (3 tiers: recommended / available / locked).
   const bool is_video = (rep.media_type == "video");
   const bool is_seq = (rep.media_type == "image_sequence");
+  const bool is_timelapse_candidate = is_seq || (is_video && rep.duration_sec >= 90.0);
+
+  // Single shared Focus Stack predicate so recipes and pipeline_plan never diverge.
+  const bool fs_eligible =
+      is_video && !is_timelapse_candidate && rep.sampled_frames >= 6 && !rep.fast_moving_bio;
+  const bool fs_classic_sweep = (rep.lp_drift < 0.065 && rep.z_sweep_gain >= 1.30);
+  const bool fs_deep_3d_sweep =
+      (rep.z_sweep_gain >= 1.45 && rep.lp_drift < 0.22 && lp_struct_corr >= 0.94 &&
+       phase_resp_med >= 0.70 && rep.jitter_px <= 4.0 && sharpness_min <= 0.50);
+  const bool fs_steady_thin_sweep =
+      (rep.lp_drift < 0.055 && lp_struct_corr >= 0.97 && phase_resp_med >= 0.75 &&
+       rep.jitter_px <= 1.2 && rep.max_drift_px <= 15.0 && sharpness_min <= 0.55);
+  const bool likely_focus_sweep =
+      fs_eligible && (fs_classic_sweep || fs_deep_3d_sweep || fs_steady_thin_sweep);
+  const bool possible_focus_sweep =
+      fs_eligible &&
+      ((rep.lp_drift < 0.12 && rep.z_sweep_gain >= 1.15 && rep.jitter_px <= 4.5 &&
+        lp_struct_corr >= 0.90) ||
+       (rep.lp_drift < 0.08 && sharpness_min <= 0.65 && rep.jitter_px <= 2.0 &&
+        lp_struct_corr >= 0.95));
 
   // Recipe 1: Quick Enhance (Micro ISP + auto-crop + stabilize).
   {
@@ -603,18 +662,18 @@ MediaTriageReport MediaAdvisor::Analyze(const std::string& input_path_utf8,
     r.action_id = "focus_stack";
     r.title_zh = "一键全焦面大图（焦点堆叠）";
     r.fusion_mode = 0;  // PMax default
-    const bool likely_sweep =
-        is_video && rep.sampled_frames >= 6 && rep.lp_drift < 0.065 && rep.z_sweep_gain >= 1.30 &&
-        !rep.fast_moving_bio;
-    if (likely_sweep) {
+    if (likely_focus_sweep) {
       r.tier = ActionTier::kRecommended;
       r.score = 98;
       std::ostringstream rs;
-      rs << std::fixed << std::setprecision(2) << "检测到清晰的 Z 轴扫焦过程（分区清晰度增益 "
-         << rep.z_sweep_gain << "×，画面平稳），可一键合成全焦面超清静态大图。";
+      if (rep.z_sweep_gain >= 1.30) {
+        rs << std::fixed << std::setprecision(2) << "检测到清晰的 Z 轴扫焦过程（分区清晰度增益 "
+           << rep.z_sweep_gain << "×，画面平稳），可一键合成全焦面超清静态大图。";
+      } else {
+        rs << "检测到平稳的 Z 轴对焦扫描过程（焦面清晰度跨度明显且载物台稳定），可一键合成全焦面静态大图。";
+      }
       r.reason_zh = rs.str();
-    } else if (is_video && rep.sampled_frames >= 6 && rep.lp_drift < 0.09 &&
-               rep.z_sweep_gain >= 1.15 && !rep.fast_moving_bio) {
+    } else if (possible_focus_sweep) {
       r.tier = ActionTier::kAvailable;
       r.score = 50;
       r.reason_zh = "存在轻度焦面变化，可手动尝试焦点堆叠（若主体在移动，系统会自动安全降级）。";
@@ -691,7 +750,7 @@ MediaTriageReport MediaAdvisor::Analyze(const std::string& input_path_utf8,
       r.tier = ActionTier::kLocked;
       r.score = 8;
       r.reason_zh = "当前未加载本地 ONNX 识别模型包。";
-      r.unlock_tip_zh = "解锁方法：在设置中指定或下载 OpenScope 可选识别模型包（microfg_locator_r3 + micro_recognizer_s_v1）。";
+      r.unlock_tip_zh = "解锁方法：在设置中指定或下载 OpenScope 本地 V5 识别模型包（models/v5_acc_1024）。";
     }
     rep.recipes.push_back(std::move(r));
   }
@@ -728,10 +787,8 @@ MediaTriageReport MediaAdvisor::Analyze(const std::string& input_path_utf8,
     plan.enable_visual_isp = true;
     plan.isp_preset = rep.recommended_isp_preset;
 
-    const bool do_stack =
-        is_video && rep.sampled_frames >= 6 && rep.lp_drift < 0.065 && rep.z_sweep_gain >= 1.30 &&
-        !rep.fast_moving_bio;
-    const bool do_tl = !do_stack && (is_seq || (is_video && rep.duration_sec >= 90.0));
+    const bool do_stack = likely_focus_sweep;
+    const bool do_tl = !do_stack && is_timelapse_candidate;
     const bool do_stab = !do_stack && !do_tl && is_video && (rep.jitter_px >= 2.0);
 
     if (do_stack) {

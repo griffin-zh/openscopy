@@ -1,6 +1,7 @@
 #include "openscope/openscope_c_api.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cstring>
@@ -13,6 +14,7 @@
 #include <vector>
 
 #include <opencv2/imgcodecs.hpp>
+#include <opencv2/imgproc.hpp>
 #include <opencv2/videoio.hpp>
 
 #include "openscope/focus_stacker.h"
@@ -450,26 +452,29 @@ os_status_t os_analyze_media(const char* input_path,
                              int32_t json_buf_cap,
                              int32_t* out_written_len) {
   if (!input_path || !out_json_utf8 || json_buf_cap <= 0) return OS_ERR_INVALID_ARG;
+  try {
+    openscope::MediaAdviseOptions opts;
+    if (options) {
+      if (options->model_dir) opts.model_dir = options->model_dir;
+      if (options->preview_dir) opts.preview_dir = options->preview_dir;
+      opts.um_per_pixel = options->um_per_pixel;
+      opts.device_pref = MapDevicePref(options->device_pref);
+    }
 
-  openscope::MediaAdviseOptions opts;
-  if (options) {
-    if (options->model_dir) opts.model_dir = options->model_dir;
-    if (options->preview_dir) opts.preview_dir = options->preview_dir;
-    opts.um_per_pixel = options->um_per_pixel;
-    opts.device_pref = MapDevicePref(options->device_pref);
+    std::unique_lock<std::mutex> pipe_lk;
+    opts.shared_pipeline = AcquireSharedPipelineLocked(opts.model_dir, opts.device_pref, pipe_lk);
+
+    const auto rep = openscope::MediaAdvisor::Analyze(input_path, opts);
+    const std::string json = rep.ToJson();
+    const int32_t needed = static_cast<int32_t>(json.size()) + 1;
+    if (out_written_len) *out_written_len = needed;
+    if (needed > json_buf_cap) return OS_ERR_BUFFER_TOO_SMALL;
+    std::memcpy(out_json_utf8, json.data(), json.size());
+    out_json_utf8[json.size()] = '\0';
+    return rep.ok ? OS_OK : OS_ERR_IO;
+  } catch (...) {
+    return OS_ERR_PROCESSING;
   }
-
-  std::unique_lock<std::mutex> pipe_lk;
-  opts.shared_pipeline = AcquireSharedPipelineLocked(opts.model_dir, opts.device_pref, pipe_lk);
-
-  const auto rep = openscope::MediaAdvisor::Analyze(input_path, opts);
-  const std::string json = rep.ToJson();
-  const int32_t needed = static_cast<int32_t>(json.size()) + 1;
-  if (out_written_len) *out_written_len = needed;
-  if (needed > json_buf_cap) return OS_ERR_BUFFER_TOO_SMALL;
-  std::memcpy(out_json_utf8, json.data(), json.size());
-  out_json_utf8[json.size()] = '\0';
-  return rep.ok ? OS_OK : OS_ERR_IO;
 }
 
 os_status_t os_extract_video_frame_png(const char* video_path,
@@ -607,6 +612,25 @@ openscope::SimpleIspConfig BuildSimpleIspConfig(int32_t fallback_preset,
   return cfg;
 }
 
+std::atomic<int64_t> g_pipeline_job_seq{0};
+std::atomic<int64_t> g_pipeline_cancelled_seq{0};
+
+struct PipelineCancelledSignal {};
+
+int64_t EstimateInputFrameCount(const fs::path& in_path) {
+  if (fs::is_directory(in_path)) {
+    int64_t n = 0;
+    for (const auto& entry : fs::directory_iterator(in_path)) {
+      if (entry.is_regular_file() && IsImageFileExt(entry.path())) ++n;
+    }
+    return std::max<int64_t>(1, n);
+  }
+  if (IsImageFileExt(in_path)) return 1;
+  cv::VideoCapture cap(PathToU8(in_path));
+  if (!cap.isOpened()) return 1;
+  return std::max<int64_t>(1, static_cast<int64_t>(cap.get(cv::CAP_PROP_FRAME_COUNT)));
+}
+
 }  // namespace
 
 extern "C" {
@@ -620,6 +644,7 @@ os_status_t os_preview_frame_isp_ex(const char* input_path,
                                     const char* out_before_png,
                                     const char* out_after_png) {
   if (!input_path || !out_before_png || !out_after_png) return OS_ERR_INVALID_ARG;
+  try {
   const fs::path fs_in = Utf8ToPath(input_path);
   if (!fs::exists(fs_in)) return OS_ERR_IO;
 
@@ -678,6 +703,165 @@ os_status_t os_preview_frame_isp_ex(const char* input_path,
   after = openscope::ScaleBar::DrawOverlay(after, cal);
   if (!cv::imwrite(out_after_png, after)) return OS_ERR_IO;
   return OS_OK;
+  } catch (...) {
+    return OS_ERR_PROCESSING;
+  }
+}
+
+os_status_t os_prepare_sequence_preview(const char* seq_dir_utf8,
+                                        const char* out_dir_utf8,
+                                        double preview_fps,
+                                        int32_t max_thumbs,
+                                        int32_t thumb_max_dim,
+                                        char* out_json_utf8,
+                                        int32_t json_buf_cap,
+                                        int32_t* out_written_len) {
+  if (!seq_dir_utf8 || !out_dir_utf8 || !out_json_utf8 || json_buf_cap <= 0) {
+    return OS_ERR_INVALID_ARG;
+  }
+  try {
+    const fs::path fs_in = Utf8ToPath(seq_dir_utf8);
+    const fs::path fs_out = Utf8ToPath(out_dir_utf8);
+    if (!fs::exists(fs_in) || !fs::is_directory(fs_in)) return OS_ERR_IO;
+
+    std::error_code ec;
+    fs::create_directories(fs_out, ec);
+
+    const double safe_fps = std::clamp(preview_fps > 0.1 ? preview_fps : 12.0, 1.0, 60.0);
+    openscope::ImageSequenceSource seq(seq_dir_utf8, 1.0 / safe_fps);
+    if (!seq.Open()) return OS_ERR_IO;
+
+    const auto meta = seq.Metadata();
+    const auto file_paths = seq.FilePaths();
+    const int64_t total_frames = static_cast<int64_t>(file_paths.size());
+    if (total_frames <= 0 || meta.width <= 0 || meta.height <= 0) {
+      seq.Close();
+      return OS_ERR_IO;
+    }
+
+    // Enforce even frame dimensions so H.264/MSMF writers never reject odd-sized microscopy TIFFs.
+    const int enc_w = std::max(2, meta.width & ~1);
+    const int enc_h = std::max(2, meta.height & ~1);
+    const std::string video_path = PathToU8(fs_out / "seq_preview.mp4");
+    cv::VideoWriter writer;
+    if (!OpenH264OrFallbackWriter(writer, video_path, safe_fps, cv::Size(enc_w, enc_h))) {
+      seq.Close();
+      return OS_ERR_IO;
+    }
+
+    const int32_t clamped_thumbs = std::clamp(max_thumbs > 0 ? max_thumbs : 16, 2, 32);
+    const int32_t thumb_count = static_cast<int32_t>(std::min<int64_t>(total_frames, clamped_thumbs));
+    const int32_t max_dim = std::clamp(thumb_max_dim > 0 ? thumb_max_dim : 136, 48, 320);
+
+    std::vector<int64_t> thumb_indices;
+    thumb_indices.reserve(static_cast<size_t>(thumb_count));
+    if (thumb_count == 1) {
+      thumb_indices.push_back(0);
+    } else {
+      for (int32_t ti = 0; ti < thumb_count; ++ti) {
+        const int64_t idx =
+            static_cast<int64_t>(std::llround(static_cast<double>(ti) * (total_frames - 1) /
+                                              static_cast<double>(thumb_count - 1)));
+        if (thumb_indices.empty() || thumb_indices.back() != idx) {
+          thumb_indices.push_back(idx);
+        }
+      }
+    }
+
+    struct ThumbItem {
+      int64_t index = 0;
+      std::string file_name;
+      std::string thumb_path;
+    };
+    std::vector<ThumbItem> thumbs;
+    thumbs.reserve(thumb_indices.size());
+    size_t next_thumb_pos = 0;
+
+    openscope::FramePacket pkt;
+    int64_t written_frames = 0;
+    while (seq.NextFrame(pkt)) {
+      cv::Mat raw_frame = pkt.bgr;
+      cv::Mat enc_frame;
+      if (raw_frame.cols == enc_w && raw_frame.rows == enc_h) {
+        enc_frame = raw_frame;
+      } else if (raw_frame.cols >= enc_w && raw_frame.rows >= enc_h &&
+                 (raw_frame.cols - enc_w) <= 1 && (raw_frame.rows - enc_h) <= 1) {
+        enc_frame = raw_frame(cv::Rect(0, 0, enc_w, enc_h));
+      } else {
+        // Aspect-preserving letterbox for folders containing mixed-resolution images.
+        enc_frame = cv::Mat::zeros(enc_h, enc_w, CV_8UC3);
+        const double sc = std::min(static_cast<double>(enc_w) / std::max(1, raw_frame.cols),
+                                   static_cast<double>(enc_h) / std::max(1, raw_frame.rows));
+        const int rw = std::clamp(static_cast<int>(std::lround(raw_frame.cols * sc)), 1, enc_w);
+        const int rh = std::clamp(static_cast<int>(std::lround(raw_frame.rows * sc)), 1, enc_h);
+        cv::Mat resized;
+        cv::resize(raw_frame, resized, cv::Size(rw, rh), 0.0, 0.0, cv::INTER_AREA);
+        resized.copyTo(enc_frame(cv::Rect((enc_w - rw) / 2, (enc_h - rh) / 2, rw, rh)));
+      }
+      writer.write(enc_frame);
+
+      if (next_thumb_pos < thumb_indices.size() && pkt.index == thumb_indices[next_thumb_pos]) {
+        const double scale =
+            std::min(1.0, static_cast<double>(max_dim) /
+                              static_cast<double>(std::max(raw_frame.cols, raw_frame.rows)));
+        cv::Mat small;
+        if (scale < 0.999) {
+          cv::resize(raw_frame, small, cv::Size(), scale, scale, cv::INTER_AREA);
+        } else {
+          small = raw_frame;
+        }
+        std::ostringstream tname;
+        tname << "thumb_" << std::setw(4) << std::setfill('0') << pkt.index << ".png";
+        const std::string tpath = PathToU8(fs_out / tname.str());
+        if (cv::imwrite(tpath, small)) {
+          const std::string fname =
+              (pkt.index >= 0 && static_cast<size_t>(pkt.index) < file_paths.size())
+                  ? PathToU8(Utf8ToPath(file_paths[static_cast<size_t>(pkt.index)]).filename())
+                  : tname.str();
+          thumbs.push_back({pkt.index, fname, tpath});
+        }
+        ++next_thumb_pos;
+      }
+      ++written_frames;
+    }
+    writer.release();
+    seq.Close();
+    if (written_frames <= 0) return OS_ERR_PROCESSING;
+
+    const double dur_sec = static_cast<double>(written_frames) / safe_fps;
+    std::ostringstream js;
+    js << std::fixed << std::setprecision(3) << "{\n"
+       << "  \"ok\": true,\n"
+       << "  \"video_path\": \"" << EscJsonStr(video_path) << "\",\n"
+       << "  \"frame_count\": " << written_frames << ",\n"
+       << "  \"fps\": " << std::setprecision(2) << safe_fps << ",\n"
+       << "  \"width\": " << enc_w << ",\n"
+       << "  \"height\": " << enc_h << ",\n"
+       << "  \"duration_sec\": " << std::setprecision(3) << dur_sec << ",\n"
+       << "  \"frame_names\": [";
+    for (size_t i = 0; i < static_cast<size_t>(written_frames) && i < file_paths.size(); ++i) {
+      if (i) js << ", ";
+      js << "\"" << EscJsonStr(PathToU8(Utf8ToPath(file_paths[i]).filename())) << "\"";
+    }
+    js << "],\n  \"thumbs\": [";
+    for (size_t i = 0; i < thumbs.size(); ++i) {
+      if (i) js << ", ";
+      js << "{\"frame_index\": " << thumbs[i].index << ", \"file_name\": \""
+         << EscJsonStr(thumbs[i].file_name) << "\", \"thumb_path\": \""
+         << EscJsonStr(thumbs[i].thumb_path) << "\"}";
+    }
+    js << "]\n}\n";
+
+    const std::string out_s = js.str();
+    const int32_t needed = static_cast<int32_t>(out_s.size()) + 1;
+    if (out_written_len) *out_written_len = needed;
+    if (needed > json_buf_cap) return OS_ERR_BUFFER_TOO_SMALL;
+    std::memcpy(out_json_utf8, out_s.data(), out_s.size());
+    out_json_utf8[out_s.size()] = '\0';
+    return OS_OK;
+  } catch (...) {
+    return OS_ERR_PROCESSING;
+  }
 }
 
 os_status_t os_preview_frame_isp(const char* input_path,
@@ -695,6 +879,19 @@ os_status_t os_preview_frame_isp(const char* input_path,
                                  out_after_png);
 }
 
+int64_t os_pipeline_begin_job(void) {
+  return g_pipeline_job_seq.fetch_add(1, std::memory_order_acq_rel) + 1;
+}
+
+void os_pipeline_cancel_job(int64_t job_id) {
+  const int64_t target =
+      job_id > 0 ? job_id : g_pipeline_job_seq.load(std::memory_order_acquire);
+  int64_t cur = g_pipeline_cancelled_seq.load(std::memory_order_acquire);
+  while (cur < target &&
+         !g_pipeline_cancelled_seq.compare_exchange_weak(cur, target, std::memory_order_acq_rel)) {
+  }
+}
+
 os_status_t os_run_pipeline(const char* input_path,
                             const char* output_dir,
                             const os_pipeline_options_t* options,
@@ -704,10 +901,19 @@ os_status_t os_run_pipeline(const char* input_path,
                             int32_t json_buf_cap,
                             int32_t* out_written_len) {
   if (!input_path || !output_dir || !out_json_utf8 || json_buf_cap <= 0) return OS_ERR_INVALID_ARG;
-  const auto t_start = std::chrono::steady_clock::now();
   const fs::path fs_in = Utf8ToPath(input_path);
   const fs::path fs_out = Utf8ToPath(output_dir);
   if (!fs::exists(fs_in)) return OS_ERR_IO;
+
+  const int64_t my_job = g_pipeline_job_seq.load(std::memory_order_acquire);
+  auto check_cancel = [&]() {
+    if (my_job > 0 && g_pipeline_cancelled_seq.load(std::memory_order_acquire) >= my_job) {
+      throw PipelineCancelledSignal{};
+    }
+  };
+
+  try {
+  const auto t_start = std::chrono::steady_clock::now();
   std::error_code ec;
   fs::create_directories(fs_out, ec);
 
@@ -731,7 +937,11 @@ os_status_t os_run_pipeline(const char* input_path,
                           (want_ai ? 1 : 0);
   int cur_step = 1;
   auto notify = [&](double p01, const char* label) {
-    if (progress_cb) progress_cb(std::min(cur_step, total_steps), total_steps, p01, label, user_data);
+    check_cancel();
+    if (progress_cb) {
+      progress_cb(std::min(cur_step, total_steps), total_steps, std::clamp(p01, 0.0, 1.0), label,
+                  user_data);
+    }
   };
 
   openscope::CalibrationProfile cal;
@@ -743,7 +953,19 @@ os_status_t os_run_pipeline(const char* input_path,
   notify(0.05, "几何视野检测与对齐");
   openscope::EyepieceCrop crop;
   if (opt.auto_crop_eyepiece != 0) crop = ProbeEyepieceCrop(fs_in);
-  const auto crop_fn = [crop](const cv::Mat& m, int64_t) -> cv::Mat {
+  const int64_t est_in_frames =
+      (opt.recon_mode == 2 || opt.recon_mode == 3) ? EstimateInputFrameCount(fs_in) : 1;
+  int64_t pre_frames_seen = 0;
+  const auto crop_fn = [&](const cv::Mat& m, int64_t) -> cv::Mat {
+    check_cancel();
+    ++pre_frames_seen;
+    if ((opt.recon_mode == 2 || opt.recon_mode == 3) && (pre_frames_seen % 8) == 0) {
+      const double frac =
+          std::clamp(static_cast<double>(pre_frames_seen) / static_cast<double>(est_in_frames),
+                     0.0, 1.0);
+      notify(0.10 + 0.35 * frac,
+             opt.recon_mode == 2 ? "多焦面配准与焦点堆叠" : "延时去闪烁与防漂移合成");
+    }
     return crop.valid ? openscope::MicroIsp::CropFrame(m, crop) : m;
   };
   if (opt.auto_crop_eyepiece != 0) ++cur_step;
@@ -888,7 +1110,9 @@ os_status_t os_run_pipeline(const char* input_path,
     openscope::FramePacket pkt;
     const int64_t mid_idx = std::max<int64_t>(0, tl_meta.frame_count / 2);
     int64_t fi = 0;
+    const int64_t tl_total = std::max<int64_t>(1, tl_meta.frame_count);
     while (tl_src.NextFrame(pkt)) {
+      check_cancel();
       const cv::Mat nat = pkt.bgr;
       cv::Mat disp = (opt.enable_visual_isp != 0) ? isp.ProcessFrame(nat, isp_cfg) : nat;
       disp = openscope::ScaleBar::DrawOverlay(disp, cal);
@@ -903,6 +1127,10 @@ os_status_t os_run_pipeline(const char* input_path,
       }
       writer.write(disp);
       ++fi;
+      if ((fi % 5) == 0) {
+        const double frac = std::clamp(static_cast<double>(fi) / static_cast<double>(tl_total), 0.0, 1.0);
+        notify(0.76 + 0.22 * frac, "显微画质显影封装");
+      }
     }
     tl_src.Close();
     if (writer.isOpened()) writer.release();
@@ -1001,6 +1229,7 @@ os_status_t os_run_pipeline(const char* input_path,
     openscope::FramePacket pkt;
     int64_t raw_i = 0;
     while (src.NextFrame(pkt)) {
+      check_cancel();
       const double ts_sec = pkt.timestamp_ms * 0.001;
       ++raw_i;
       if (use_trim && ts_sec < opt.trim_start_sec) continue;
@@ -1080,8 +1309,9 @@ os_status_t os_run_pipeline(const char* input_path,
         saved_preview = true;
       }
       ++frames_proc;
-      if ((frames_proc % 15) == 0) {
-        notify(std::clamp(static_cast<double>(raw_i) / std::max<int64_t>(1, est_total), 0.1, 0.95),
+      if ((frames_proc % 5) == 0) {
+        notify(std::clamp(0.10 + 0.85 * static_cast<double>(raw_i) / std::max<int64_t>(1, est_total),
+                          0.10, 0.96),
                "按序流式渲染视频");
       }
     }
@@ -1163,6 +1393,13 @@ os_status_t os_run_pipeline(const char* input_path,
   std::memcpy(out_json_utf8, out_s.data(), out_s.size());
   out_json_utf8[out_s.size()] = '\0';
   return OS_OK;
+  } catch (const PipelineCancelledSignal&) {
+    std::error_code cec;
+    fs::remove_all(fs_out, cec);
+    return OS_ERR_CANCELLED;
+  } catch (...) {
+    return OS_ERR_PROCESSING;
+  }
 }
 
 }  // extern "C"

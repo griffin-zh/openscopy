@@ -66,6 +66,7 @@ class ImageSequenceSource final : public IFrameSource {
   bool SkipFrame() override;
   VideoMetadata Metadata() const override;
   void Close() override;
+  const std::vector<std::string>& FilePaths() const { return files_; }
 
  private:
   cv::Mat ConvertToBgr8U(const cv::Mat& raw) const;

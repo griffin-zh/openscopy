@@ -1386,6 +1386,149 @@ void TestMediaAdvisorAndSharedCApi() {
               os_live_video_session_step(live_sess, 0.0, 0.4, rois, 32, &roi_cnt, &info3) == OS_OK,
           "os_live_video_session_step handles forward advance and loop seek wrap cleanly");
     os_live_video_session_destroy(live_sess);
+
+    // 7. MediaAdvisor focus-stack triage precision/recall regression:
+    //    (a) steady single-plane focus sweep -> recommends focus_stack;
+    //    (b) high-relief 3D multi-plane sweep with dark defocus halo -> recommends focus_stack;
+    //    (c) constant-focus static video -> does NOT recommend focus_stack;
+    //    (d) fast translating scene -> does NOT recommend focus_stack.
+    const fs::path thin_sweep_vid = tmp / "thin_sweep.avi";
+    const fs::path deep_3d_sweep_vid = tmp / "deep_3d_sweep.avi";
+    const fs::path flat_static_vid = tmp / "flat_static.avi";
+    const fs::path moving_scene_vid = tmp / "moving_scene.avi";
+    {
+      cv::Mat base(360, 480, CV_8UC3);
+      for (int y = 0; y < base.rows; ++y) {
+        for (int x = 0; x < base.cols; ++x) {
+          const double dx = (x - 240.0) / 240.0;
+          const double dy = (y - 180.0) / 180.0;
+          const int bg = static_cast<int>(215.0 - 28.0 * (dx * dx + dy * dy));
+          base.at<cv::Vec3b>(y, x) = cv::Vec3b(static_cast<uchar>(bg - 4),
+                                               static_cast<uchar>(bg),
+                                               static_cast<uchar>(bg + 3));
+        }
+      }
+      cv::Mat spores = base.clone();
+      for (int k = 0; k < 24; ++k) {
+        const cv::Point c(140 + (k % 6) * 38, 95 + (k / 6) * 48);
+        cv::circle(spores, c, 9, cv::Scalar(135, 145, 155), cv::FILLED);
+        cv::circle(spores, c, 9, cv::Scalar(70, 82, 92), 2);
+      }
+      cv::VideoWriter vw_sweep(thin_sweep_vid.string(), cv::VideoWriter::fourcc('M', 'J', 'P', 'G'),
+                               15.0, base.size());
+      cv::VideoWriter vw_deep(deep_3d_sweep_vid.string(),
+                              cv::VideoWriter::fourcc('M', 'J', 'P', 'G'), 15.0, base.size());
+      cv::VideoWriter vw_flat(flat_static_vid.string(), cv::VideoWriter::fourcc('M', 'J', 'P', 'G'),
+                              15.0, base.size());
+      cv::VideoWriter vw_move(moving_scene_vid.string(), cv::VideoWriter::fourcc('M', 'J', 'P', 'G'),
+                              15.0, base.size());
+      for (int i = 0; i < 12; ++i) {
+        cv::Mat fs = spores.clone();
+        const int sig = std::abs(i - 6);
+        if (sig > 0) cv::GaussianBlur(fs, fs, cv::Size(sig * 2 + 1, sig * 2 + 1), sig);
+        vw_sweep.write(fs);
+
+        // Two overlapping dark 3D planes focusing at i=3 and i=9 with 1px stage drift.
+        cv::Mat plane_a = cv::Mat::zeros(base.size(), CV_8UC3);
+        cv::Mat plane_b = cv::Mat::zeros(base.size(), CV_8UC3);
+        cv::circle(plane_a, cv::Point(150 + i / 4, 175), 48, cv::Scalar(115, 110, 105), 10);
+        cv::rectangle(plane_b, cv::Rect(255 + i / 4, 110, 95, 130), cv::Scalar(120, 115, 110), 10);
+        const int sa = std::abs(i - 3) * 2;
+        const int sb = std::abs(i - 9) * 2;
+        if (sa > 0) cv::GaussianBlur(plane_a, plane_a, cv::Size(sa * 2 + 1, sa * 2 + 1), sa);
+        if (sb > 0) cv::GaussianBlur(plane_b, plane_b, cv::Size(sb * 2 + 1, sb * 2 + 1), sb);
+        cv::Mat deep = base.clone();
+        cv::subtract(deep, plane_a, deep);
+        cv::subtract(deep, plane_b, deep);
+        vw_deep.write(deep);
+
+        vw_flat.write(spores);
+
+        cv::Mat mv = base.clone();
+        const int shift = i * 24;
+        cv::circle(mv, cv::Point(90 + shift, 180), 42, cv::Scalar(55, 70, 90), cv::FILLED);
+        cv::rectangle(mv, cv::Rect(40 + shift, 90, 60, 60), cv::Scalar(40, 80, 50), 4);
+        vw_move.write(mv);
+      }
+    }
+    const auto rep_thin = openscope::MediaAdvisor::Analyze(thin_sweep_vid.string());
+    const auto rep_deep = openscope::MediaAdvisor::Analyze(deep_3d_sweep_vid.string());
+    const auto rep_flat = openscope::MediaAdvisor::Analyze(flat_static_vid.string());
+    const auto rep_move = openscope::MediaAdvisor::Analyze(moving_scene_vid.string());
+    Check(rep_thin.ok && rep_thin.pipeline_plan.recon_mode == "focus_stack",
+          "MediaAdvisor detects steady thin-specimen Z-sweep as focus_stack",
+          rep_thin.pipeline_plan.recon_mode);
+    Check(rep_deep.ok && rep_deep.pipeline_plan.recon_mode == "focus_stack",
+          "MediaAdvisor detects high-relief 3D Z-sweep as focus_stack",
+          rep_deep.pipeline_plan.recon_mode);
+    Check(rep_flat.ok && rep_flat.pipeline_plan.recon_mode != "focus_stack",
+          "MediaAdvisor rejects constant-focus static video from focus_stack",
+          rep_flat.pipeline_plan.recon_mode);
+    Check(rep_move.ok && rep_move.pipeline_plan.recon_mode != "focus_stack",
+          "MediaAdvisor rejects fast translating scene from focus_stack",
+          rep_move.pipeline_plan.recon_mode);
+
+    // 8. C ABI os_prepare_sequence_preview generates playable MP4 + evenly sampled thumbnails.
+    const fs::path seq_dir = tmp / "synth_16bit_seq";
+    const fs::path seq_prev_dir = tmp / "synth_seq_preview";
+    fs::create_directories(seq_dir);
+    for (int i = 0; i < 12; ++i) {
+      cv::Mat g16(240, 320, CV_16U, cv::Scalar(12000));
+      cv::circle(g16, cv::Point(60 + i * 16, 120), 22, cv::Scalar(48000), cv::FILLED);
+      std::ostringstream fn;
+      fn << "t" << i << ".tif";
+      cv::imwrite((seq_dir / fn.str()).string(), g16);
+    }
+    std::vector<char> sjson(65536, 0);
+    int32_t swritten = 0;
+    const os_status_t sst =
+        os_prepare_sequence_preview(seq_dir.string().c_str(), seq_prev_dir.string().c_str(), 12.0,
+                                    6, 120, sjson.data(), static_cast<int32_t>(sjson.size()),
+                                    &swritten);
+    const std::string sj(sjson.data());
+    cv::VideoCapture seq_cap((seq_prev_dir / "seq_preview.mp4").string());
+    Check(sst == OS_OK && swritten > 100 && seq_cap.isOpened() &&
+              static_cast<int>(seq_cap.get(cv::CAP_PROP_FRAME_COUNT)) == 12,
+          "os_prepare_sequence_preview encodes 12-frame playable preview MP4 from 16-bit TIFF seq",
+          sj);
+    // Natural numeric sort must place t2.tif before t10.tif in frame_names.
+    const size_t pos_t2 = sj.find("\"t2.tif\"");
+    const size_t pos_t10 = sj.find("\"t10.tif\"");
+    Check(pos_t2 != std::string::npos && pos_t10 != std::string::npos && pos_t2 < pos_t10 &&
+              fs::is_regular_file(seq_prev_dir / "thumb_0000.png") &&
+              fs::is_regular_file(seq_prev_dir / "thumb_0011.png"),
+          "os_prepare_sequence_preview writes first/last thumbnails with natural frame ordering");
+
+    // 9. Mixed-resolution image folder (like golden_v5/inputs) must never throw in advisor or sequence preview.
+    const fs::path mixed_dir = tmp / "mixed_res_imgs";
+    const fs::path mixed_prev = tmp / "mixed_res_prev";
+    fs::create_directories(mixed_dir);
+    cv::imwrite((mixed_dir / "01_a.png").string(), cv::Mat(480, 854, CV_8UC3, cv::Scalar(120, 140, 160)));
+    cv::imwrite((mixed_dir / "02_b.png").string(), cv::Mat(1080, 608, CV_8UC3, cv::Scalar(110, 130, 150)));
+    cv::imwrite((mixed_dir / "03_c.png").string(), cv::Mat(720, 720, CV_8UC3, cv::Scalar(100, 120, 140)));
+    cv::imwrite((mixed_dir / "04_d.png").string(), cv::Mat(958, 720, CV_8UC3, cv::Scalar(90, 110, 130)));
+    const auto rep_mixed = openscope::MediaAdvisor::Analyze(mixed_dir.string());
+    Check(rep_mixed.ok && rep_mixed.frame_count == 4,
+          "MediaAdvisor handles mixed-resolution image folder without throwing");
+    int32_t mwritten = 0;
+    const os_status_t mst = os_prepare_sequence_preview(
+        mixed_dir.string().c_str(), mixed_prev.string().c_str(), 12.0, 4, 120, sjson.data(),
+        static_cast<int32_t>(sjson.size()), &mwritten);
+    Check(mst == OS_OK && mwritten > 50,
+          "os_prepare_sequence_preview letterboxes mixed-resolution image folder safely");
+
+    // 10. Pipeline cooperative cancellation via os_pipeline_begin_job + os_pipeline_cancel_job.
+    const int64_t cancel_job = os_pipeline_begin_job();
+    os_pipeline_cancel_job(cancel_job);
+    const fs::path cancel_out = tmp / "pipe_cancelled_out";
+    int32_t cwritten = 0;
+    const os_status_t cst =
+        os_run_pipeline(sweep_vid.string().c_str(), cancel_out.string().c_str(), &popts, nullptr,
+                        nullptr, pjson.data(), static_cast<int32_t>(pjson.size()), &cwritten);
+    Check(cst == OS_ERR_CANCELLED && !fs::exists(cancel_out / "clean_output.png"),
+          "os_run_pipeline aborts cleanly with OS_ERR_CANCELLED and removes partial output");
+    // Starting a new job ID clears the previous cancellation cleanly.
+    os_pipeline_begin_job();
   }
 
   fs::remove_all(tmp, ec);

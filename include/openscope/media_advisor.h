@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <map>
 #include <string>
@@ -85,6 +86,8 @@ struct MediaTriageReport {
   cv::Rect eyepiece_roi;
   bool is_darkfield = false;
   bool is_low_contrast = false;
+  double g3a_ae_gain = 1.0;
+  std::array<double, 3> g3a_awb_gains = {1.0, 1.0, 1.0};
   double color_cast_strength = 0.0;
   double vignette_drop = 0.0;
   double flicker_dl = 0.0;
@@ -92,6 +95,8 @@ struct MediaTriageReport {
   double max_sharpness = 0.0;
   double mean_sharpness = 0.0;
   double lp_drift = 0.0;
+  double lp_struct_corr = 0.0;
+  double phase_resp_med = 0.0;
   double z_sweep_gain = 1.0;
   double jitter_px = 0.0;
   double max_drift_px = 0.0;

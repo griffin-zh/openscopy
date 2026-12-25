@@ -307,9 +307,24 @@ class PipelineRunOptions {
   final String illuminationLabel;
 }
 
+class PipelineProgress {
+  const PipelineProgress({
+    required this.stepIndex,
+    required this.totalSteps,
+    required this.progress01,
+    required this.stageLabel,
+  });
+
+  final int stepIndex;
+  final int totalSteps;
+  final double progress01;
+  final String stageLabel;
+}
+
 class PipelineRunResult {
   const PipelineRunResult({
     required this.ok,
+    this.cancelled = false,
     this.isVideoOutput = false,
     this.primaryOutputPath = '',
     this.annotatedOutputPath = '',
@@ -330,6 +345,7 @@ class PipelineRunResult {
   });
 
   final bool ok;
+  final bool cancelled;
   final bool isVideoOutput;
   final String primaryOutputPath;
   final String annotatedOutputPath;
@@ -353,6 +369,81 @@ class FrameIspPreview {
   const FrameIspPreview({required this.beforePngPath, required this.afterPngPath});
   final String beforePngPath;
   final String afterPngPath;
+}
+
+class SequenceThumb {
+  const SequenceThumb({
+    required this.frameIndex,
+    required this.fileName,
+    required this.thumbPath,
+  });
+
+  final int frameIndex;
+  final String fileName;
+  final String thumbPath;
+
+  factory SequenceThumb.fromJson(Map<String, dynamic> j) => SequenceThumb(
+        frameIndex: (j['frame_index'] as num?)?.toInt() ?? 0,
+        fileName: j['file_name'] as String? ?? '',
+        thumbPath: j['thumb_path'] as String? ?? '',
+      );
+}
+
+class SequencePreviewBundle {
+  const SequencePreviewBundle({
+    required this.ok,
+    required this.videoPath,
+    required this.frameCount,
+    required this.fps,
+    required this.width,
+    required this.height,
+    required this.durationSec,
+    required this.frameNames,
+    required this.thumbs,
+  });
+
+  final bool ok;
+  final String videoPath;
+  final int frameCount;
+  final double fps;
+  final int width;
+  final int height;
+  final double durationSec;
+  final List<String> frameNames;
+  final List<SequenceThumb> thumbs;
+
+  int frameIndexForSec(double sec) {
+    if (frameCount <= 1) return 0;
+    final safeFps = fps > 0.1 ? fps : 12.0;
+    return (sec * safeFps).round().clamp(0, frameCount - 1);
+  }
+
+  double secForFrame(int index) {
+    if (frameCount <= 1) return 0.0;
+    final clamped = index.clamp(0, frameCount - 1);
+    final safeFps = fps > 0.1 ? fps : 12.0;
+    return clamped / safeFps;
+  }
+
+  String fileNameAt(int index) {
+    if (frameNames.isEmpty) return '#${index + 1}';
+    return frameNames[index.clamp(0, frameNames.length - 1)];
+  }
+
+  factory SequencePreviewBundle.fromJson(Map<String, dynamic> j) => SequencePreviewBundle(
+        ok: j['ok'] as bool? ?? false,
+        videoPath: j['video_path'] as String? ?? '',
+        frameCount: (j['frame_count'] as num?)?.toInt() ?? 0,
+        fps: (j['fps'] as num?)?.toDouble() ?? 12.0,
+        width: (j['width'] as num?)?.toInt() ?? 0,
+        height: (j['height'] as num?)?.toInt() ?? 0,
+        durationSec: (j['duration_sec'] as num?)?.toDouble() ?? 0.0,
+        frameNames:
+            ((j['frame_names'] as List<dynamic>?) ?? const []).map((e) => e.toString()).toList(),
+        thumbs: ((j['thumbs'] as List<dynamic>?) ?? const [])
+            .map((e) => SequenceThumb.fromJson(e as Map<String, dynamic>))
+            .toList(),
+      );
 }
 
 class LiveRecognitionSnapshot {
@@ -485,7 +576,10 @@ abstract class OpenScopeEngine {
     required String outputDir,
     required PipelineRunOptions options,
     double fallbackFps = 30.0,
+    void Function(PipelineProgress)? onProgress,
   });
+
+  void cancelActivePipeline();
 
   Future<FrameIspPreview?> previewFrameIsp({
     required String inputPath,
@@ -497,6 +591,14 @@ abstract class OpenScopeEngine {
     required double umPerPixel,
     required String outBeforePng,
     required String outAfterPng,
+  });
+
+  Future<SequencePreviewBundle?> prepareSequencePreview({
+    required String seqDir,
+    required String outDir,
+    double previewFps = 12.0,
+    int maxThumbs = 16,
+    int thumbMaxDim = 136,
   });
 
   ScaleBarCalc computeScaleBar({
@@ -524,6 +626,8 @@ String _statusMessage(int code) {
       return '模型授权被商业构建拦截';
     case 7:
       return '当前构建未启用 ONNX Runtime';
+    case 9:
+      return '已取消出片';
     default:
       return '内核错误 ($code)';
   }
@@ -589,9 +693,16 @@ class NativeOpenScopeEngine implements OpenScopeEngine {
 
   final String _libraryPath;
   OpenScopeBindings? _syncBindings;
+  int _activePipelineJobId = 0;
 
   OpenScopeBindings _openSync() {
     return _syncBindings ??= _openBindings(_libraryPath);
+  }
+
+  @override
+  void cancelActivePipeline() {
+    if (!isAvailable) return;
+    _openSync().pipelineCancelJob(_activePipelineJobId);
   }
 
   @override
@@ -916,109 +1027,48 @@ class NativeOpenScopeEngine implements OpenScopeEngine {
     required String outputDir,
     required PipelineRunOptions options,
     double fallbackFps = 30.0,
+    void Function(PipelineProgress)? onProgress,
   }) async {
     final libPath = _libraryPath;
-    return Isolate.run<PipelineRunResult>(() {
-      final b = _openBindings(libPath);
-      final inPtr = inputPath.toNativeUtf8();
-      final outPtr = outputDir.toNativeUtf8();
-      final modPtr = options.modelDir.isEmpty ? nullptr : options.modelDir.toNativeUtf8();
-      final objPtr = options.objectiveLabel.toNativeUtf8();
-      final illPtr = options.illuminationLabel.toNativeUtf8();
-      final copts = calloc<OsPipelineOptions>();
-      final written = calloc<Int32>();
-      var cap = 65536;
-      var buf = calloc<Uint8>(cap);
-      try {
-        copts.ref
-          ..trimStartSec = options.trimStartSec
-          ..trimEndSec = options.trimEndSec
-          ..autoCropEyepiece = options.autoCropEyepiece ? 1 : 0
-          ..reconMode = options.reconMode
-          ..stackMaxFrames = options.stackMaxFrames
-          ..stackFusionMode = options.stackFusionMode
-          ..timelapseSampling = options.timelapseSampling
-          ..timelapseStabMode = options.timelapseStabMode
-          ..timelapseTargetSec = options.timelapseTargetSec
-          ..enableVisualIsp = options.enableVisualIsp ? 1 : 0
-          ..ispPreset = options.ispPreset
-          ..enableGlobal3a = options.enableGlobal3a ? 1 : 0
-          ..enableAiRecognize = options.enableAiRecognize ? 1 : 0
-          ..recognizeStride = options.recognizeStride
-          ..devicePref = options.devicePref
-          ..burnAnnotations = options.burnAnnotations ? 1 : 0
-          ..umPerPixel = options.umPerPixel
-          ..modelDir = modPtr
-          ..objectiveLabel = objPtr
-          ..illuminationLabel = illPtr;
-        _writeOsIspParams(copts.ref.ispParams, options.ispParams);
-        var rc = b.runPipeline(
-          inPtr,
-          outPtr,
-          copts,
-          nullptr,
-          nullptr,
-          buf.cast<Utf8>(),
-          cap,
-          written,
-        );
-        if (rc == 8 && written.value > cap) {
-          calloc.free(buf);
-          cap = written.value + 16;
-          buf = calloc<Uint8>(cap);
-          rc = b.runPipeline(
-            inPtr,
-            outPtr,
-            copts,
-            nullptr,
-            nullptr,
-            buf.cast<Utf8>(),
-            cap,
-            written,
-          );
+    // Register job ID on the UI isolate first so immediate cancellation never races with worker startup.
+    _activePipelineJobId = _openSync().pipelineBeginJob();
+    final rx = ReceivePort();
+    final done = Completer<PipelineRunResult>();
+    late final StreamSubscription<dynamic> sub;
+    sub = rx.listen((msg) {
+      if (msg is List && msg.isNotEmpty && msg[0] == 'progress') {
+        onProgress?.call(PipelineProgress(
+          stepIndex: msg[1] as int,
+          totalSteps: msg[2] as int,
+          progress01: msg[3] as double,
+          stageLabel: msg[4] as String,
+        ));
+      } else if (msg is PipelineRunResult) {
+        if (!done.isCompleted) done.complete(msg);
+      } else if (msg is List && msg.isNotEmpty && msg[0] == 'error') {
+        if (!done.isCompleted) {
+          done.complete(PipelineRunResult(ok: false, error: msg[1].toString()));
         }
-        if (rc != 0) {
-          return PipelineRunResult(ok: false, error: _statusMessage(rc));
-        }
-        final j = _decodeJsonMap(buf.cast<Utf8>().toDartString());
-        final rjPath = j['results_json_path'] as String? ?? '';
-        var aiRes = const AiRecognitionResults();
-        if (rjPath.isNotEmpty && File(rjPath).existsSync()) {
-          aiRes = AiRecognitionResults.fromJsonString(
-            File(rjPath).readAsStringSync(),
-            fallbackFps: fallbackFps,
-          );
-        }
-        return PipelineRunResult(
-          ok: j['ok'] as bool? ?? true,
-          isVideoOutput: j['is_video_output'] as bool? ?? false,
-          primaryOutputPath: j['primary_output_path'] as String? ?? '',
-          annotatedOutputPath: j['annotated_output_path'] as String? ?? '',
-          beforePreviewPath: j['before_preview_path'] as String? ?? '',
-          afterPreviewPath: j['after_preview_path'] as String? ?? '',
-          depthMapPath: j['depth_map_path'] as String? ?? '',
-          resultsJsonPath: rjPath,
-          outputWidth: (j['output_width'] as num?)?.toInt() ?? 0,
-          outputHeight: (j['output_height'] as num?)?.toInt() ?? 0,
-          framesProcessed: (j['frames_processed'] as num?)?.toInt() ?? 0,
-          uniqueTracks: (j['unique_tracks'] as num?)?.toInt() ?? 0,
-          sharpnessGain: (j['sharpness_gain'] as num?)?.toDouble() ?? 1.0,
-          eyepieceCropped: j['eyepiece_cropped'] as bool? ?? false,
-          elapsedMs: (j['elapsed_ms'] as num?)?.toDouble() ?? 0.0,
-          metricsSummaryZh: j['metrics_summary_zh'] as String? ?? '',
-          aiResults: aiRes,
-        );
-      } finally {
-        calloc.free(buf);
-        calloc.free(written);
-        calloc.free(copts);
-        calloc.free(illPtr);
-        calloc.free(objPtr);
-        if (modPtr != nullptr) calloc.free(modPtr);
-        calloc.free(outPtr);
-        calloc.free(inPtr);
       }
     });
+
+    try {
+      await Isolate.spawn<_PipelineWorkerArgs>(
+        _pipelineWorkerEntry,
+        _PipelineWorkerArgs(
+          replyPort: rx.sendPort,
+          libPath: libPath,
+          inputPath: inputPath,
+          outputDir: outputDir,
+          options: options,
+          fallbackFps: fallbackFps,
+        ),
+      );
+      return await done.future;
+    } finally {
+      await sub.cancel();
+      rx.close();
+    }
   }
 
   @override
@@ -1060,6 +1110,61 @@ class NativeOpenScopeEngine implements OpenScopeEngine {
         calloc.free(cIsp);
         calloc.free(aPtr);
         calloc.free(bPtr);
+        calloc.free(inPtr);
+      }
+    });
+  }
+
+  @override
+  Future<SequencePreviewBundle?> prepareSequencePreview({
+    required String seqDir,
+    required String outDir,
+    double previewFps = 12.0,
+    int maxThumbs = 16,
+    int thumbMaxDim = 136,
+  }) async {
+    final libPath = _libraryPath;
+    return Isolate.run<SequencePreviewBundle?>(() {
+      final b = _openBindings(libPath);
+      final inPtr = seqDir.toNativeUtf8();
+      final outPtr = outDir.toNativeUtf8();
+      final written = calloc<Int32>();
+      var cap = 131072;
+      var buf = calloc<Uint8>(cap);
+      try {
+        var rc = b.prepareSequencePreview(
+          inPtr,
+          outPtr,
+          previewFps,
+          maxThumbs,
+          thumbMaxDim,
+          buf.cast<Utf8>(),
+          cap,
+          written,
+        );
+        if (rc == 8 && written.value > cap) {
+          calloc.free(buf);
+          cap = written.value + 16;
+          buf = calloc<Uint8>(cap);
+          rc = b.prepareSequencePreview(
+            inPtr,
+            outPtr,
+            previewFps,
+            maxThumbs,
+            thumbMaxDim,
+            buf.cast<Utf8>(),
+            cap,
+            written,
+          );
+        }
+        if (rc != 0) return null;
+        final j = _decodeJsonMap(buf.cast<Utf8>().toDartString());
+        final bundle = SequencePreviewBundle.fromJson(j);
+        return bundle.ok ? bundle : null;
+      } finally {
+        calloc.free(buf);
+        calloc.free(written);
+        calloc.free(outPtr);
         calloc.free(inPtr);
       }
     });
@@ -1327,4 +1432,159 @@ void _liveWorkerMain(_LiveIsoInit init) {
       ]);
     }
   });
+}
+
+class _PipelineWorkerArgs {
+  const _PipelineWorkerArgs({
+    required this.replyPort,
+    required this.libPath,
+    required this.inputPath,
+    required this.outputDir,
+    required this.options,
+    required this.fallbackFps,
+  });
+
+  final SendPort replyPort;
+  final String libPath;
+  final String inputPath;
+  final String outputDir;
+  final PipelineRunOptions options;
+  final double fallbackFps;
+}
+
+SendPort? _workerProgressPort;
+
+void _nativePipelineProgressTrampoline(
+  int stepIdx,
+  int totalSteps,
+  double progress01,
+  Pointer<Utf8> labelPtr,
+  Pointer<Void> userData,
+) {
+  final label = labelPtr == nullptr ? '' : labelPtr.toDartString();
+  _workerProgressPort?.send(<Object>[
+    'progress',
+    stepIdx,
+    totalSteps,
+    progress01.clamp(0.0, 1.0),
+    label,
+  ]);
+}
+
+void _pipelineWorkerEntry(_PipelineWorkerArgs args) {
+  _workerProgressPort = args.replyPort;
+  try {
+    final b = _openBindings(args.libPath);
+    final inPtr = args.inputPath.toNativeUtf8();
+    final outPtr = args.outputDir.toNativeUtf8();
+    final modPtr =
+        args.options.modelDir.isEmpty ? nullptr : args.options.modelDir.toNativeUtf8();
+    final objPtr = args.options.objectiveLabel.toNativeUtf8();
+    final illPtr = args.options.illuminationLabel.toNativeUtf8();
+    final copts = calloc<OsPipelineOptions>();
+    final written = calloc<Int32>();
+    var cap = 65536;
+    var buf = calloc<Uint8>(cap);
+    final cbPtr = Pointer.fromFunction<OsPipelineProgressCbNative>(
+      _nativePipelineProgressTrampoline,
+    );
+    try {
+      copts.ref
+        ..trimStartSec = args.options.trimStartSec
+        ..trimEndSec = args.options.trimEndSec
+        ..autoCropEyepiece = args.options.autoCropEyepiece ? 1 : 0
+        ..reconMode = args.options.reconMode
+        ..stackMaxFrames = args.options.stackMaxFrames
+        ..stackFusionMode = args.options.stackFusionMode
+        ..timelapseSampling = args.options.timelapseSampling
+        ..timelapseStabMode = args.options.timelapseStabMode
+        ..timelapseTargetSec = args.options.timelapseTargetSec
+        ..enableVisualIsp = args.options.enableVisualIsp ? 1 : 0
+        ..ispPreset = args.options.ispPreset
+        ..enableGlobal3a = args.options.enableGlobal3a ? 1 : 0
+        ..enableAiRecognize = args.options.enableAiRecognize ? 1 : 0
+        ..recognizeStride = args.options.recognizeStride
+        ..devicePref = args.options.devicePref
+        ..burnAnnotations = args.options.burnAnnotations ? 1 : 0
+        ..umPerPixel = args.options.umPerPixel
+        ..modelDir = modPtr
+        ..objectiveLabel = objPtr
+        ..illuminationLabel = illPtr;
+      _writeOsIspParams(copts.ref.ispParams, args.options.ispParams);
+      var rc = b.runPipeline(
+        inPtr,
+        outPtr,
+        copts,
+        cbPtr.cast<Void>(),
+        nullptr,
+        buf.cast<Utf8>(),
+        cap,
+        written,
+      );
+      if (rc == 8 && written.value > cap) {
+        calloc.free(buf);
+        cap = written.value + 16;
+        buf = calloc<Uint8>(cap);
+        rc = b.runPipeline(
+          inPtr,
+          outPtr,
+          copts,
+          cbPtr.cast<Void>(),
+          nullptr,
+          buf.cast<Utf8>(),
+          cap,
+          written,
+        );
+      }
+      if (rc == 9) {
+        args.replyPort.send(const PipelineRunResult(ok: false, cancelled: true, error: '已取消出片'));
+        return;
+      }
+      if (rc != 0) {
+        args.replyPort.send(PipelineRunResult(ok: false, error: _statusMessage(rc)));
+        return;
+      }
+      final j = _decodeJsonMap(buf.cast<Utf8>().toDartString());
+      final rjPath = j['results_json_path'] as String? ?? '';
+      var aiRes = const AiRecognitionResults();
+      if (rjPath.isNotEmpty && File(rjPath).existsSync()) {
+        aiRes = AiRecognitionResults.fromJsonString(
+          File(rjPath).readAsStringSync(),
+          fallbackFps: args.fallbackFps,
+        );
+      }
+      args.replyPort.send(PipelineRunResult(
+        ok: j['ok'] as bool? ?? true,
+        isVideoOutput: j['is_video_output'] as bool? ?? false,
+        primaryOutputPath: j['primary_output_path'] as String? ?? '',
+        annotatedOutputPath: j['annotated_output_path'] as String? ?? '',
+        beforePreviewPath: j['before_preview_path'] as String? ?? '',
+        afterPreviewPath: j['after_preview_path'] as String? ?? '',
+        depthMapPath: j['depth_map_path'] as String? ?? '',
+        resultsJsonPath: rjPath,
+        outputWidth: (j['output_width'] as num?)?.toInt() ?? 0,
+        outputHeight: (j['output_height'] as num?)?.toInt() ?? 0,
+        framesProcessed: (j['frames_processed'] as num?)?.toInt() ?? 0,
+        uniqueTracks: (j['unique_tracks'] as num?)?.toInt() ?? 0,
+        sharpnessGain: (j['sharpness_gain'] as num?)?.toDouble() ?? 1.0,
+        eyepieceCropped: j['eyepiece_cropped'] as bool? ?? false,
+        elapsedMs: (j['elapsed_ms'] as num?)?.toDouble() ?? 0.0,
+        metricsSummaryZh: j['metrics_summary_zh'] as String? ?? '',
+        aiResults: aiRes,
+      ));
+    } finally {
+      calloc.free(buf);
+      calloc.free(written);
+      calloc.free(copts);
+      calloc.free(illPtr);
+      calloc.free(objPtr);
+      if (modPtr != nullptr) calloc.free(modPtr);
+      calloc.free(outPtr);
+      calloc.free(inPtr);
+    }
+  } catch (e) {
+    args.replyPort.send(<Object>['error', '$e']);
+  } finally {
+    _workerProgressPort = null;
+  }
 }

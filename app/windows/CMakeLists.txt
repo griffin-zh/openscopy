@@ -57,6 +57,20 @@ add_subdirectory("runner")
 # them to the application.
 include(flutter/generated_plugins.cmake)
 
+# Override media_kit_video Windows texture resize files to fix Resize() map/D3D races.
+if(TARGET media_kit_video_plugin)
+  get_target_property(_mkv_sources media_kit_video_plugin SOURCES)
+  if(_mkv_sources)
+    list(FILTER _mkv_sources EXCLUDE REGEX "(^|[\\\\/])(video_output|angle_surface_manager)\\.cc$")
+    list(APPEND _mkv_sources
+      "${CMAKE_CURRENT_SOURCE_DIR}/patches/media_kit_video/video_output.cc"
+      "${CMAKE_CURRENT_SOURCE_DIR}/patches/media_kit_video/angle_surface_manager.cc")
+    set_target_properties(media_kit_video_plugin PROPERTIES SOURCES "${_mkv_sources}")
+    target_include_directories(media_kit_video_plugin PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/flutter/ephemeral/.plugin_symlinks/media_kit_video/windows")
+  endif()
+endif()
+
 
 # === Installation ===
 # Support files are copied into place next to the executable, so that it can

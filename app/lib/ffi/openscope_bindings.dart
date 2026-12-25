@@ -432,6 +432,20 @@ typedef OsPreviewFrameIspDart = int Function(
   Pointer<Utf8>,
 );
 
+typedef OsPipelineProgressCbNative = Void Function(
+  Int32,
+  Int32,
+  Double,
+  Pointer<Utf8>,
+  Pointer<Void>,
+);
+
+typedef OsPipelineBeginJobNative = Int64 Function();
+typedef OsPipelineBeginJobDart = int Function();
+
+typedef OsPipelineCancelJobNative = Void Function(Int64);
+typedef OsPipelineCancelJobDart = void Function(int);
+
 typedef OsPreviewFrameIspExNative = Int32 Function(
   Pointer<Utf8>,
   Double,
@@ -451,6 +465,27 @@ typedef OsPreviewFrameIspExDart = int Function(
   double,
   Pointer<Utf8>,
   Pointer<Utf8>,
+);
+
+typedef OsPrepareSequencePreviewNative = Int32 Function(
+  Pointer<Utf8>,
+  Pointer<Utf8>,
+  Double,
+  Int32,
+  Int32,
+  Pointer<Utf8>,
+  Int32,
+  Pointer<Int32>,
+);
+typedef OsPrepareSequencePreviewDart = int Function(
+  Pointer<Utf8>,
+  Pointer<Utf8>,
+  double,
+  int,
+  int,
+  Pointer<Utf8>,
+  int,
+  Pointer<Int32>,
 );
 
 typedef OsLiveSessionCreateNative = Int32 Function(
@@ -519,11 +554,19 @@ class OpenScopeBindings {
             'os_extract_video_frame_png'),
         runPipeline =
             lib.lookupFunction<OsRunPipelineNative, OsRunPipelineDart>('os_run_pipeline'),
+        pipelineBeginJob = lib.lookupFunction<OsPipelineBeginJobNative, OsPipelineBeginJobDart>(
+            'os_pipeline_begin_job'),
+        pipelineCancelJob =
+            lib.lookupFunction<OsPipelineCancelJobNative, OsPipelineCancelJobDart>(
+                'os_pipeline_cancel_job'),
         previewFrameIsp = lib.lookupFunction<OsPreviewFrameIspNative, OsPreviewFrameIspDart>(
             'os_preview_frame_isp'),
         previewFrameIspEx =
             lib.lookupFunction<OsPreviewFrameIspExNative, OsPreviewFrameIspExDart>(
                 'os_preview_frame_isp_ex'),
+        prepareSequencePreview =
+            lib.lookupFunction<OsPrepareSequencePreviewNative, OsPrepareSequencePreviewDart>(
+                'os_prepare_sequence_preview'),
         liveSessionCreate =
             lib.lookupFunction<OsLiveSessionCreateNative, OsLiveSessionCreateDart>(
                 'os_live_video_session_create'),
@@ -549,8 +592,11 @@ class OpenScopeBindings {
   final OsAnalyzeMediaDart analyzeMedia;
   final OsExtractFrameDart extractVideoFramePng;
   final OsRunPipelineDart runPipeline;
+  final OsPipelineBeginJobDart pipelineBeginJob;
+  final OsPipelineCancelJobDart pipelineCancelJob;
   final OsPreviewFrameIspDart previewFrameIsp;
   final OsPreviewFrameIspExDart previewFrameIspEx;
+  final OsPrepareSequencePreviewDart prepareSequencePreview;
   final OsLiveSessionCreateDart liveSessionCreate;
   final OsLiveSessionOpenDart liveSessionOpen;
   final OsLiveSessionStepDart liveSessionStep;

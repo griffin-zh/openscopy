@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 
 import '../ffi/openscope_engine.dart';
 import '../models/triage_models.dart';
+import '../state/live_color_matrix.dart';
 import '../state/workbench_controller.dart';
 
 // Central workstation media stage:
@@ -44,6 +45,9 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
   String _loadedRawPath = '';
   String _loadedEnhPath = '';
   String _playerError = '';
+  bool _reopenInFlight = false;
+  bool _reopenPending = false;
+  bool _disposed = false;
 
   bool _playing = false;
   Duration _rawPos = Duration.zero;
@@ -137,17 +141,11 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
   }
 
   void _syncMediaSources() {
-    final rawPl = _rawPlayer;
-    final enhPl = _enhPlayer;
-    if (rawPl == null || enhPl == null) return;
+    if (_disposed || _rawPlayer == null || _enhPlayer == null) return;
 
     final rawTarget = widget.controller.originalPlayableVideoPath;
     final enhTarget = widget.controller.enhancedPlayableVideoPath;
-    final dual = rawTarget.isNotEmpty && enhTarget.isNotEmpty;
-
-    final rawChanged = rawTarget != _loadedRawPath;
-    final enhChanged = enhTarget != _loadedEnhPath;
-    if (!rawChanged && !enhChanged) return;
+    if (rawTarget == _loadedRawPath && enhTarget == _loadedEnhPath) return;
 
     if (_playerError.isNotEmpty && mounted) {
       setState(() => _playerError = '');
@@ -155,7 +153,32 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
 
     _loadedRawPath = rawTarget;
     _loadedEnhPath = enhTarget;
-    unawaited(_reopenPlayers(rawPl, enhPl, rawTarget, enhTarget, dual));
+    // Serialize libmpv open/stop/play calls so rapid clip switching never races on native players.
+    _reopenPending = true;
+    if (!_reopenInFlight) {
+      unawaited(_drainReopenQueue());
+    }
+  }
+
+  Future<void> _drainReopenQueue() async {
+    _reopenInFlight = true;
+    try {
+      while (_reopenPending && !_disposed) {
+        _reopenPending = false;
+        final rawPl = _rawPlayer;
+        final enhPl = _enhPlayer;
+        if (rawPl == null || enhPl == null) break;
+        final rawTarget = _loadedRawPath;
+        final enhTarget = _loadedEnhPath;
+        final dual = rawTarget.isNotEmpty && enhTarget.isNotEmpty;
+        await _reopenPlayers(rawPl, enhPl, rawTarget, enhTarget, dual);
+      }
+    } finally {
+      _reopenInFlight = false;
+      if (_disposed) {
+        _disposePlayersNow();
+      }
+    }
   }
 
   Future<void> _reopenPlayers(
@@ -170,10 +193,12 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
         // Mute reference raw stream so dual playback never produces audio echo.
         await rawPl.setVolume(0.0);
         await enhPl.setVolume(100.0);
-        await Future.wait([
-          rawPl.open(Media(rawTarget), play: false),
-          enhPl.open(Media(enhTarget), play: false),
-        ]);
+        if (_disposed || _reopenPending) return;
+        // Open players sequentially so both VideoOutputs never race on D3D texture resize.
+        await rawPl.open(Media(rawTarget), play: false);
+        if (_disposed || _reopenPending) return;
+        await enhPl.open(Media(enhTarget), play: false);
+        if (_disposed || _reopenPending) return;
         final mode = _loop ? PlaylistMode.single : PlaylistMode.none;
         await Future.wait([
           rawPl.setPlaylistMode(mode),
@@ -181,11 +206,14 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
           rawPl.setRate(_speed),
           enhPl.setRate(_speed),
         ]);
+        if (_disposed || _reopenPending) return;
         await Future.wait([rawPl.play(), enhPl.play()]);
       } else if (rawTarget.isNotEmpty) {
         await enhPl.stop();
+        if (_disposed || _reopenPending) return;
         await rawPl.setVolume(100.0);
         await rawPl.open(Media(rawTarget), play: true);
+        if (_disposed || _reopenPending) return;
         await rawPl.setPlaylistMode(_loop ? PlaylistMode.single : PlaylistMode.none);
         await rawPl.setRate(_speed);
       } else {
@@ -193,22 +221,39 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
       }
     } catch (e) {
       stderr.writeln('media_kit reopen failed: $e');
-      if (mounted) setState(() => _playerError = '$e');
+      if (!_disposed && mounted) setState(() => _playerError = '$e');
     }
+  }
+
+  void _disposePlayersNow() {
+    final rawPl = _rawPlayer;
+    final enhPl = _enhPlayer;
+    _rawPlayer = null;
+    _enhPlayer = null;
+    _rawVideoCtrl = null;
+    _enhVideoCtrl = null;
+    rawPl?.dispose();
+    enhPl?.dispose();
   }
 
   @override
   void dispose() {
+    _disposed = true;
+    _reopenPending = false;
     widget.controller.removeListener(_syncMediaSources);
     for (final s in _subs) {
       s.cancel();
     }
-    _rawPlayer?.dispose();
-    _enhPlayer?.dispose();
+    _subs.clear();
+    // Defer disposal until any in-flight native libmpv call returns.
+    if (!_reopenInFlight) {
+      _disposePlayersNow();
+    }
     super.dispose();
   }
 
   Future<void> _pauseAll() async {
+    if (_disposed) return;
     await Future.wait([
       if (_rawPlayer != null) _rawPlayer!.pause(),
       if (_enhPlayer != null) _enhPlayer!.pause(),
@@ -216,6 +261,7 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
   }
 
   Future<void> _playAll() async {
+    if (_disposed) return;
     if (_isDualActive) {
       await Future.wait([
         if (_rawPlayer != null) _rawPlayer!.play(),
@@ -227,6 +273,7 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
   }
 
   Future<void> _togglePlayPause() async {
+    if (_disposed) return;
     final c = widget.controller;
     if (c.displayMode != ViewportDisplayMode.videoPlayer) {
       c.setDisplayMode(ViewportDisplayMode.videoPlayer);
@@ -246,6 +293,7 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
   }
 
   void _seekSharedProgress(double norm01) {
+    if (_disposed) return;
     final clamped = norm01.clamp(0.0, 1.0);
     final masterTotal = _masterDurationMs;
     final masterMs = (clamped * masterTotal).round();
@@ -267,9 +315,12 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
   }
 
   Future<void> _stepFrame(int deltaFrames) async {
-    final fps = (widget.controller.triage?.fps ?? 30.0) > 1.0
-        ? widget.controller.triage!.fps
-        : 30.0;
+    final seq = widget.controller.activeSequencePreview;
+    final fps = (!_isDualActive && seq != null && seq.fps > 0.1)
+        ? seq.fps
+        : ((widget.controller.triage?.fps ?? 30.0) > 1.0
+            ? widget.controller.triage!.fps
+            : 30.0);
     final totalMs = _masterDurationMs;
     if (totalMs <= 0) return;
     final curMs = _masterPositionMs;
@@ -279,9 +330,20 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
     _seekSharedProgress(nextMs / totalMs);
   }
 
+  void _seekToSequenceFrame(SequencePreviewBundle seq, int frameIndex) {
+    final c = widget.controller;
+    if (c.displayMode != ViewportDisplayMode.videoPlayer && c.originalPlayableVideoPath.isNotEmpty) {
+      c.setDisplayMode(ViewportDisplayMode.videoPlayer);
+    }
+    final norm = seq.frameCount > 1 ? frameIndex / (seq.frameCount - 1) : 0.0;
+    _seekSharedProgress(norm);
+  }
+
   int get _masterDurationMs {
     if (_isDualActive && _enhDur.inMilliseconds > 0) return _enhDur.inMilliseconds;
     if (_rawDur.inMilliseconds > 0) return _rawDur.inMilliseconds;
+    final seq = widget.controller.activeSequencePreview;
+    if (seq != null && seq.durationSec > 0.0) return (seq.durationSec * 1000).round();
     final d = widget.controller.triage?.durationSec ?? 0.0;
     return (d * 1000).round();
   }
@@ -366,21 +428,52 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                             onSelectionChanged: (s) => c.setVideoCompareLayout(s.first),
                           ),
                           const SizedBox(width: 8),
-                        ] else if (canPlayVideo) ...[
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF19212E),
-                              borderRadius: BorderRadius.circular(4),
-                              border: Border.all(color: const Color(0xFF2A3648)),
-                            ),
-                            child: Text(
-                              mode == ViewportDisplayMode.videoPlayer
-                                  ? '原视频实时预览'
-                                  : '单帧 Micro-ISP 调色对比预览',
-                              style: const TextStyle(fontSize: 12, color: Color(0xFFCBD5E1)),
-                            ),
-                          ),
+                        ] else if (canPlayVideo || c.isActiveImageSequence) ...[
+                          Builder(builder: (context) {
+                            final liveColorOn = mode == ViewportDisplayMode.videoPlayer &&
+                                c.liveRawVideoColorMatrix != null;
+                            final seq = c.activeSequencePreview;
+                            final curSeqFrame = seq?.frameIndexForSec(curPosMs * 0.001) ?? 0;
+                            final badgeText = seq != null
+                                ? (mode == ViewportDisplayMode.videoPlayer
+                                    ? (liveColorOn
+                                        ? '图像序列实时调色（共 ${seq.frameCount} 帧 · 第 ${curSeqFrame + 1} 帧 · ${seq.fileNameAt(curSeqFrame)}）'
+                                        : '图像序列（共 ${seq.frameCount} 帧 · 第 ${curSeqFrame + 1} 帧 · ${seq.fileNameAt(curSeqFrame)}）')
+                                    : '图像序列单帧 Micro-ISP 对比（第 ${curSeqFrame + 1} / ${seq.frameCount} 帧）')
+                                : (c.isActiveImageSequence
+                                    ? (c.sequencePreviewLoading
+                                        ? '图像序列（正在生成逐帧播放流与缩略图条...）'
+                                        : '图像序列预览')
+                                    : (mode == ViewportDisplayMode.videoPlayer
+                                        ? (liveColorOn
+                                            ? '视频实时调色预览（光影 / 白平衡生效中）'
+                                            : '原视频实时预览')
+                                        : '单帧 Micro-ISP 调色对比预览'));
+                            final accent = liveColorOn || seq != null;
+                            return Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: accent
+                                    ? const Color(0xFF102A3D)
+                                    : const Color(0xFF19212E),
+                                borderRadius: BorderRadius.circular(4),
+                                border: Border.all(
+                                  color: accent
+                                      ? const Color(0xFF0284C7)
+                                      : const Color(0xFF2A3648),
+                                ),
+                              ),
+                              child: Text(
+                                badgeText,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: accent
+                                      ? const Color(0xFFBAE6FD)
+                                      : const Color(0xFFCBD5E1),
+                                ),
+                              ),
+                            );
+                          }),
                           const SizedBox(width: 8),
                         ],
                         if (canPlayVideo)
@@ -494,6 +587,13 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
           ),
         ),
 
+        // 2.5 Clickable thumbnail filmstrip for multi-frame image sequences
+        if (c.activeSequencePreview != null && c.activeSequencePreview!.thumbs.isNotEmpty)
+          _buildSequenceFilmstrip(
+            c.activeSequencePreview!,
+            c.activeSequencePreview!.frameIndexForSec(curPosMs * 0.001),
+          ),
+
         // 3. Shared Video Transport Dock (controls single or synchronized dual video players)
         if (canPlayVideo) _buildSharedVideoTransportDock(c, tr, aiRes, dualVideoReady),
 
@@ -545,11 +645,18 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
       final label = dualVideoReady
           ? '双视频共享进度条同步对比就绪 (${c.videoCompareLayout.name})'
           : '视频源已就绪：${p.basename(c.originalPlayableVideoPath)}';
+      final testMatrix =
+          (dualVideoReady ? c.liveEnhancedVideoDeltaMatrix : c.liveRawVideoColorMatrix) ??
+              kIdentityColorMatrix;
       return Stack(
         fit: StackFit.expand,
         children: [
-          Center(
-            child: Text(label, style: const TextStyle(fontSize: 13, color: Color(0xFF9AA3B2))),
+          ColorFiltered(
+            key: const Key('live_video_color_filter'),
+            colorFilter: ColorFilter.matrix(testMatrix),
+            child: Center(
+              child: Text(label, style: const TextStyle(fontSize: 13, color: Color(0xFF9AA3B2))),
+            ),
           ),
           if (c.showAiOverlay)
             ValueListenableBuilder<LiveRecognitionSnapshot>(
@@ -633,14 +740,23 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
       );
     }
 
+    // Keep ColorFiltered mounted permanently so toggling grading never remounts Video textures.
+    final rawMatrix = (!dualVideoReady ? c.liveRawVideoColorMatrix : null) ?? kIdentityColorMatrix;
+    final enhMatrix = c.liveEnhancedVideoDeltaMatrix ?? kIdentityColorMatrix;
+
     Widget rawView({bool showLiveRoi = true}) => Stack(
           fit: StackFit.expand,
           children: [
-            Video(
-              controller: _rawVideoCtrl!,
-              controls: NoVideoControls,
-              wakelock: false,
-              pauseUponEnteringBackgroundMode: false,
+            ColorFiltered(
+              key: const Key('live_video_color_filter'),
+              colorFilter: ColorFilter.matrix(rawMatrix),
+              child: Video(
+                key: const ValueKey('raw_video_surface'),
+                controller: _rawVideoCtrl!,
+                controls: NoVideoControls,
+                wakelock: false,
+                pauseUponEnteringBackgroundMode: false,
+              ),
             ),
             if (showLiveRoi) rawLiveOverlay(),
           ],
@@ -649,11 +765,16 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
     Widget enhViewWithBoxes() => Stack(
           fit: StackFit.expand,
           children: [
-            Video(
-              controller: _enhVideoCtrl!,
-              controls: NoVideoControls,
-              wakelock: false,
-              pauseUponEnteringBackgroundMode: false,
+            ColorFiltered(
+              key: const Key('live_enh_video_color_filter'),
+              colorFilter: ColorFilter.matrix(enhMatrix),
+              child: Video(
+                key: const ValueKey('enh_video_surface'),
+                controller: _enhVideoCtrl!,
+                controls: NoVideoControls,
+                wakelock: false,
+                pauseUponEnteringBackgroundMode: false,
+              ),
             ),
             if (activeBoxes.isNotEmpty)
               IgnorePointer(
@@ -688,7 +809,11 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
           fit: StackFit.expand,
           children: [
             rawView(),
-            const Positioned(left: 12, top: 12, child: StageCornerTag('原始输入视频')),
+            Positioned(
+              left: 12,
+              top: 12,
+              child: StageCornerTag(c.isActiveImageSequence ? '原始图像序列' : '原始输入视频'),
+            ),
           ],
         );
       case VideoCompareLayout.splitWipe:
@@ -712,7 +837,13 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                     clipper: LeftFractionClipper(_split),
                     child: rawView(),
                   ),
-                  const Positioned(left: 12, top: 12, child: StageCornerTag('A · 原视频（同步播放）')),
+                  Positioned(
+                    left: 12,
+                    top: 12,
+                    child: StageCornerTag(
+                      c.isActiveImageSequence ? 'A · 原始图像序列（同步）' : 'A · 原视频（同步播放）',
+                    ),
+                  ),
                   const Positioned(
                     right: 12,
                     top: 12,
@@ -751,7 +882,11 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                 fit: StackFit.expand,
                 children: [
                   rawView(),
-                  const Positioned(left: 10, top: 10, child: StageCornerTag('A · 原视频')),
+                  Positioned(
+                    left: 10,
+                    top: 10,
+                    child: StageCornerTag(c.isActiveImageSequence ? 'A · 原始图像序列' : 'A · 原视频'),
+                  ),
                 ],
               ),
             ),
@@ -842,6 +977,135 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
     );
   }
 
+  Widget _buildSequenceFilmstrip(SequencePreviewBundle seq, int curFrame) {
+    // Highlight the sampled thumbnail nearest to the active playback frame.
+    var activeThumbIdx = 0;
+    var bestDist = 1 << 30;
+    for (var i = 0; i < seq.thumbs.length; i++) {
+      final d = (seq.thumbs[i].frameIndex - curFrame).abs();
+      if (d < bestDist) {
+        bestDist = d;
+        activeThumbIdx = i;
+      }
+    }
+
+    return Container(
+      key: const Key('sequence_filmstrip'),
+      height: 78,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: const BoxDecoration(
+        color: Color(0xFF10141B),
+        border: Border(top: BorderSide(color: Color(0xFF262C38))),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 96,
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+            decoration: BoxDecoration(
+              color: const Color(0xFF161D28),
+              borderRadius: BorderRadius.circular(5),
+              border: Border.all(color: const Color(0xFF283446)),
+            ),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Row(
+                  children: [
+                    Icon(Icons.burst_mode_outlined, size: 13, color: Color(0xFF38BDF8)),
+                    SizedBox(width: 4),
+                    Expanded(
+                      child: Text(
+                        '序列胶片',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  '${seq.frameCount}帧 · 点选跳帧',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 10.5, color: Color(0xFF94A3B8)),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: seq.thumbs.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 6),
+              itemBuilder: (context, i) {
+                final th = seq.thumbs[i];
+                final isSelected = i == activeThumbIdx;
+                final hasFile = th.thumbPath.isNotEmpty && File(th.thumbPath).existsSync();
+                return InkWell(
+                  key: Key('seq_thumb_${th.frameIndex}'),
+                  borderRadius: BorderRadius.circular(4),
+                  onTap: () => _seekToSequenceFrame(seq, th.frameIndex),
+                  child: Container(
+                    width: 86,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF181E29),
+                      borderRadius: BorderRadius.circular(4),
+                      border: Border.all(
+                        color: isSelected ? const Color(0xFF38BDF8) : const Color(0xFF2A3242),
+                        width: isSelected ? 1.8 : 1.0,
+                      ),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        if (hasFile)
+                          Image.file(
+                            File(th.thumbPath),
+                            fit: BoxFit.cover,
+                            gaplessPlayback: true,
+                          )
+                        else
+                          const Center(
+                            child: Icon(Icons.image_outlined, size: 18, color: Color(0xFF64748B)),
+                          ),
+                        Positioned(
+                          left: 0,
+                          right: 0,
+                          bottom: 0,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1.5),
+                            color: isSelected
+                                ? const Color(0xD90284C7)
+                                : const Color(0xBF0B0E14),
+                            child: Text(
+                              '#${th.frameIndex + 1} ${th.fileName}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 10,
+                                fontFamily: 'Consolas',
+                                color: Colors.white,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildSharedVideoTransportDock(
     WorkbenchController c,
     MediaTriageReport? tr,
@@ -894,10 +1158,16 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                           visualDensity: VisualDensity.compact,
                         ),
                         const SizedBox(width: 8),
-                        Text(
-                          '${_fmtMs(curMs)} / ${_fmtMs(totalMs)}',
-                          style: const TextStyle(fontSize: 12.5, fontFamily: 'Consolas'),
-                        ),
+                        Builder(builder: (_) {
+                          final seq = c.activeSequencePreview;
+                          final label = (!dualVideoReady && seq != null)
+                              ? '第 ${seq.frameIndexForSec(curMs * 0.001) + 1} / ${seq.frameCount} 帧 · ${seq.fileNameAt(seq.frameIndexForSec(curMs * 0.001))}'
+                              : '${_fmtMs(curMs)} / ${_fmtMs(totalMs)}';
+                          return Text(
+                            label,
+                            style: const TextStyle(fontSize: 12.5, fontFamily: 'Consolas'),
+                          );
+                        }),
                         if (dualVideoReady) ...[
                           const SizedBox(width: 10),
                           const Text(

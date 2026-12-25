@@ -256,6 +256,10 @@ class MediaDiagnostics {
     required this.eyepieceDetected,
     required this.isDarkfield,
     required this.isLowContrast,
+    this.g3aAeGain = 1.0,
+    this.g3aAwbB = 1.0,
+    this.g3aAwbG = 1.0,
+    this.g3aAwbR = 1.0,
     required this.colorCastStrength,
     required this.vignetteDrop,
     required this.flickerDl,
@@ -276,6 +280,10 @@ class MediaDiagnostics {
   final bool eyepieceDetected;
   final bool isDarkfield;
   final bool isLowContrast;
+  final double g3aAeGain;
+  final double g3aAwbB;
+  final double g3aAwbG;
+  final double g3aAwbR;
   final double colorCastStrength;
   final double vignetteDrop;
   final double flickerDl;
@@ -292,10 +300,16 @@ class MediaDiagnostics {
   final bool fastMovingBio;
   final List<String> topClassesZh;
 
-  factory MediaDiagnostics.fromJson(Map<String, dynamic> j) => MediaDiagnostics(
+  factory MediaDiagnostics.fromJson(Map<String, dynamic> j) {
+    final awb = (j['g3a_awb_gains'] as List<dynamic>?) ?? const [];
+    return MediaDiagnostics(
         eyepieceDetected: j['eyepiece_detected'] as bool? ?? false,
         isDarkfield: j['is_darkfield'] as bool? ?? false,
         isLowContrast: j['is_low_contrast'] as bool? ?? false,
+        g3aAeGain: (j['g3a_ae_gain'] as num?)?.toDouble() ?? 1.0,
+        g3aAwbB: awb.isNotEmpty ? (awb[0] as num).toDouble() : 1.0,
+        g3aAwbG: awb.length > 1 ? (awb[1] as num).toDouble() : 1.0,
+        g3aAwbR: awb.length > 2 ? (awb[2] as num).toDouble() : 1.0,
         colorCastStrength: (j['color_cast_strength'] as num?)?.toDouble() ?? 0.0,
         vignetteDrop: (j['vignette_drop'] as num?)?.toDouble() ?? 0.0,
         flickerDl: (j['flicker_dl'] as num?)?.toDouble() ?? 0.0,
@@ -314,6 +328,7 @@ class MediaDiagnostics {
             .map((e) => e.toString())
             .toList(),
       );
+  }
 }
 
 class MediaTriageReport {

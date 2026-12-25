@@ -31,7 +31,16 @@ void main() {
         ? (Directory(env['OPENSCOPE_STRESS_WORKDIR']!)..createSync(recursive: true))
         : Directory.systemTemp.createTempSync('openscope_ui_stress_round_');
     if (ownedTmp) {
-      addTearDown(() => workDir.deleteSync(recursive: true));
+      addTearDown(() async {
+        for (var i = 0; i < 10; i++) {
+          try {
+            if (workDir.existsSync()) workDir.deleteSync(recursive: true);
+            break;
+          } on FileSystemException {
+            await Future<void>.delayed(const Duration(milliseconds: 250));
+          }
+        }
+      });
     }
 
     // Use real openscope/data when videos exist; otherwise synthesize valid multi-folder fixtures for clean CI.
@@ -190,10 +199,14 @@ void main() {
       expect(controller.hasStaticResultOutput, isTrue);
       expect(controller.showStaticResultModal, isTrue);
     } finally {
+      // Let any active background triage/sequence isolate finish writing previews before teardown.
+      for (var k = 0; k < 160 && (controller.triageRunning || controller.sequencePreviewLoading); k++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+      }
       await tester.runAsync(() async {
         await live.dispose();
         controller.dispose();
-        await Future<void>.delayed(const Duration(milliseconds: 50));
+        await Future<void>.delayed(const Duration(milliseconds: 100));
       });
     }
 

@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../ffi/openscope_engine.dart';
 import '../state/workbench_controller.dart';
+import 'render_progress_card.dart';
 
 // Horizontal video post-processing pipeline node strip shown at the top of the Pro Pipeline page.
 class ProPipelineNodeStrip extends StatelessWidget {
@@ -60,7 +61,10 @@ class ProPipelineNodeStrip extends StatelessWidget {
               selected: c.activeProNode == ProPipelineNode.microIsp,
               enabled: c.stage3aEnableIsp,
               onTap: () => c.setActiveProNode(ProPipelineNode.microIsp),
-              onToggleBypass: () => c.updateInstantIspConfig(enableIsp: !c.stage3aEnableIsp),
+              onToggleBypass: () => c.updateInstantIspConfig(
+                enableIsp: !c.stage3aEnableIsp,
+                switchToFrameCompare: c.displayMode != ViewportDisplayMode.videoPlayer,
+              ),
             ),
             const _NodeArrow(),
             _NodeChip(
@@ -73,6 +77,60 @@ class ProPipelineNodeStrip extends StatelessWidget {
               enabled: c.stage3bEnableAi || c.activeProfile.isCalibrated,
               onTap: () => c.setActiveProNode(ProPipelineNode.aiMetrology),
             ),
+            if (c.busy) ...[
+              const SizedBox(width: 10),
+              Container(
+                key: const Key('pro_strip_rendering_badge'),
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                decoration: BoxDecoration(
+                  color: c.renderCancelling ? const Color(0xFF28171A) : const Color(0xFF102A3D),
+                  borderRadius: BorderRadius.circular(5),
+                  border: Border.all(
+                    color: c.renderCancelling ? const Color(0xFFB91C1C) : const Color(0xFF0284C7),
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SizedBox(
+                      width: 12,
+                      height: 12,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: c.renderCancelling ? const Color(0xFFF87171) : const Color(0xFF38BDF8),
+                      ),
+                    ),
+                    const SizedBox(width: 7),
+                    InkWell(
+                      onTap: c.isActiveClipRendering ? null : c.focusRenderingClip,
+                      child: Text(
+                        c.renderCancelling
+                            ? '正在取消...'
+                            : (c.isActiveClipRendering
+                                ? '管线出片中 ${(c.renderProgress * 100).round()}%'
+                                : '后台出片: ${c.renderingClipName ?? ""} ${(c.renderProgress * 100).round()}%'),
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: Color(0xFFBAE6FD),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    InkWell(
+                      key: const Key('btn_pro_strip_cancel_pipeline'),
+                      onTap: c.renderCancelling
+                          ? null
+                          : () => showConfirmCancelPipelineDialog(context, c),
+                      child: const Tooltip(
+                        message: '强制取消后台出片',
+                        child: Icon(Icons.close_rounded, size: 15, color: Color(0xFFFCA5A5)),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ],
         ),
       ),
@@ -169,7 +227,7 @@ class _NodeChip extends StatelessWidget {
 }
 
 // Right-hand Pro Pipeline & Camera-Raw Micro-ISP Parameter Inspector.
-class ProCameraRawPanel extends StatelessWidget {
+class ProCameraRawPanel extends StatefulWidget {
   const ProCameraRawPanel({
     super.key,
     required this.controller,
@@ -180,8 +238,70 @@ class ProCameraRawPanel extends StatelessWidget {
   final VoidCallback onOpenCalibration;
 
   @override
+  State<ProCameraRawPanel> createState() => _ProCameraRawPanelState();
+}
+
+class _ProCameraRawPanelState extends State<ProCameraRawPanel> {
+  final ScrollController _scrollController = ScrollController();
+  final GlobalKey _keyCropTrim = GlobalKey();
+  final GlobalKey _keySpatioTemporal = GlobalKey();
+  final GlobalKey _keyMicroIsp = GlobalKey();
+  final GlobalKey _keyAiMetrology = GlobalKey();
+  int _lastScrollSeq = -1;
+
+  @override
+  void initState() {
+    super.initState();
+    _lastScrollSeq = widget.controller.proNodeScrollSeq;
+    widget.controller.addListener(_onControllerChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant ProCameraRawPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_onControllerChanged);
+      _lastScrollSeq = widget.controller.proNodeScrollSeq;
+      widget.controller.addListener(_onControllerChanged);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onControllerChanged);
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _onControllerChanged() {
+    final seq = widget.controller.proNodeScrollSeq;
+    if (seq == _lastScrollSeq) return;
+    _lastScrollSeq = seq;
+    final targetNode = widget.controller.activeProNode;
+    WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToNode(targetNode));
+  }
+
+  void _scrollToNode(ProPipelineNode node) {
+    if (!mounted) return;
+    final key = switch (node) {
+      ProPipelineNode.cropTrim => _keyCropTrim,
+      ProPipelineNode.spatioTemporal => _keySpatioTemporal,
+      ProPipelineNode.microIsp => _keyMicroIsp,
+      ProPipelineNode.aiMetrology => _keyAiMetrology,
+    };
+    final ctx = key.currentContext;
+    if (ctx == null) return;
+    Scrollable.ensureVisible(
+      ctx,
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
+      alignment: 0.02,
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final c = controller;
+    final c = widget.controller;
     final rep = c.triage;
     final p = c.ispParams;
     final defaults = MicroIspParams.fromPreset(c.enhancePreset, global3aLock: c.enhanceGlobal3a);
@@ -189,6 +309,7 @@ class ProCameraRawPanel extends StatelessWidget {
     final isVidMedia = rep != null
         ? rep.mediaType == 'video'
         : c.originalPlayableVideoPath.isNotEmpty;
+    final liveColorSwitchToFrame = c.displayMode != ViewportDisplayMode.videoPlayer;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -213,7 +334,7 @@ class ProCameraRawPanel extends StatelessWidget {
               ),
               TextButton(
                 key: const Key('btn_reset_camera_raw'),
-                onPressed: c.busy ? null : c.resetCameraRawToPresetDefaults,
+                onPressed: c.isActiveClipRendering ? null : c.resetCameraRawToPresetDefaults,
                 style: TextButton.styleFrom(
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                   minimumSize: Size.zero,
@@ -223,136 +344,168 @@ class ProCameraRawPanel extends StatelessWidget {
             ],
           ),
         ),
+        if (c.busy)
+          RenderProgressCard(
+            controller: c,
+            margin: const EdgeInsets.fromLTRB(11, 9, 11, 0),
+          ),
 
         Expanded(
-          child: ListView(
+          // Keep all 4 section cards mounted so Scrollable.ensureVisible always resolves offscreen nodes.
+          child: SingleChildScrollView(
+            key: const Key('pro_inspector_scroll'),
+            controller: _scrollController,
             padding: const EdgeInsets.all(11),
-            children: [
-              // Node 01 & 02: Pipeline Geometry, Trim & Spatio-Temporal Mode
-              _ProSectionCard(
-                highlighted: c.activeProNode == ProPipelineNode.cropTrim ||
-                    c.activeProNode == ProPipelineNode.spatioTemporal,
-                title: '01–02 · 几何裁切与时空重建管线',
-                trailing: '需渲染成片',
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    SwitchListTile(
-                      dense: true,
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('自动裁去手机目镜圆黑边 [实时预览]', style: TextStyle(fontSize: 12)),
-                      value: c.stage1AutoCrop,
-                      onChanged: (v) => c.updateInstantIspConfig(autoCrop: v),
-                    ),
-                    if (isVidMedia && maxDur > 1.0) ...[
-                      Text(
-                        '片段入出点截取：${c.trimStartSec.toStringAsFixed(1)}s — ${(c.trimEndSec > 0 ? c.trimEndSec : maxDur).toStringAsFixed(1)}s',
-                        style: const TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
-                      ),
-                      RangeSlider(
-                        min: 0.0,
-                        max: maxDur,
-                        values: RangeValues(
-                          c.trimStartSec.clamp(0.0, maxDur),
-                          (c.trimEndSec > c.trimStartSec ? c.trimEndSec : maxDur)
-                              .clamp(0.0, maxDur),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // Node 01: Geometry Crop & Clip Trim
+                KeyedSubtree(
+                  key: _keyCropTrim,
+                  child: _ProSectionCard(
+                    key: const Key('pro_section_01'),
+                    highlighted: c.activeProNode == ProPipelineNode.cropTrim,
+                    title: '01 · 视野去黑圈与片段截取',
+                    trailing: '实时裁切 / 截取',
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        SwitchListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('自动裁去手机目镜圆黑边 [实时预览]', style: TextStyle(fontSize: 12)),
+                          value: c.stage1AutoCrop,
+                          onChanged: (v) => c.updateInstantIspConfig(autoCrop: v),
                         ),
-                        onChanged: (rv) => c.setTrimRange(rv.start, rv.end),
-                      ),
-                    ],
-                    const SizedBox(height: 4),
-                    DropdownButtonFormField<int>(
-                      key: const Key('pro_recon_dropdown'),
-                      isExpanded: true,
-                      initialValue: c.stage2ReconMode,
-                      decoration: const InputDecoration(
-                        labelText: '02 时空处理节点',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                      items: const [
-                        DropdownMenuItem(
-                          value: 0,
-                          child: Text('无时空重建（保持原帧率 / 单图直通）',
-                              style: TextStyle(fontSize: 12), overflow: TextOverflow.ellipsis),
-                        ),
-                        DropdownMenuItem(
-                          value: 1,
-                          child: Text('相位相关防抖稳像（手持活体视频）',
-                              style: TextStyle(fontSize: 12), overflow: TextOverflow.ellipsis),
-                        ),
-                        DropdownMenuItem(
-                          value: 2,
-                          child: Text('扫焦焦点堆叠（视频 → 直弹全焦面静帧）',
-                              style: TextStyle(fontSize: 12), overflow: TextOverflow.ellipsis),
-                        ),
-                        DropdownMenuItem(
-                          value: 3,
-                          child: Text('去闪烁防漂移延时浓缩（长视频 / 序列）',
-                              style: TextStyle(fontSize: 12), overflow: TextOverflow.ellipsis),
-                        ),
-                      ],
-                      onChanged: (v) => c.setStage2ReconMode(v ?? 0),
-                    ),
-                    if (c.stage2ReconMode == 2) ...[
-                      const SizedBox(height: 8),
-                      DropdownButtonFormField<int>(
-                        isExpanded: true,
-                        initialValue: c.stackFusionMode,
-                        decoration: const InputDecoration(
-                          labelText: '焦点堆叠融合算法',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                        ),
-                        items: const [
-                          DropdownMenuItem(
-                            value: 0,
-                            child: Text('多尺度极大值融合 (花粉刺 / 纤毛边缘更干净)',
-                                style: TextStyle(fontSize: 12), overflow: TextOverflow.ellipsis),
+                        if (isVidMedia && maxDur > 1.0) ...[
+                          Text(
+                            '片段入出点截取：${c.trimStartSec.toStringAsFixed(1)}s — ${(c.trimEndSec > 0 ? c.trimEndSec : maxDur).toStringAsFixed(1)}s',
+                            style: const TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
                           ),
-                          DropdownMenuItem(
-                            value: 1,
-                            child: Text('连续焦面引导融合 (叶片组织 / 平整晶体)',
-                                style: TextStyle(fontSize: 12), overflow: TextOverflow.ellipsis),
+                          RangeSlider(
+                            min: 0.0,
+                            max: maxDur,
+                            values: RangeValues(
+                              c.trimStartSec.clamp(0.0, maxDur),
+                              (c.trimEndSec > c.trimStartSec ? c.trimEndSec : maxDur)
+                                  .clamp(0.0, maxDur),
+                            ),
+                            onChanged: (rv) => c.setTrimRange(rv.start, rv.end),
                           ),
                         ],
-                        onChanged: (v) => c.setStackFusionMode(v ?? 0),
-                      ),
-                      const SizedBox(height: 6),
-                      _CameraRawSlider(
-                        label: '最大融合关键焦面帧数',
-                        valueText: '${c.stackMaxFrames} 帧',
-                        value: c.stackMaxFrames.toDouble(),
-                        min: 8,
-                        max: 40,
-                        divisions: 32,
-                        onDoubleTapReset: () => c.setStackMaxFrames(20),
-                        onChanged: (v) => c.setStackMaxFrames(v.round()),
-                      ),
-                    ],
-                    if (c.stage2ReconMode == 3) ...[
-                      const SizedBox(height: 6),
-                      _CameraRawSlider(
-                        label: '延时浓缩目标时长',
-                        valueText: '${c.timelapseTargetSec.toStringAsFixed(0)} 秒',
-                        value: c.timelapseTargetSec,
-                        min: 5,
-                        max: 30,
-                        divisions: 25,
-                        onDoubleTapReset: () => c.setTimelapseTargetSec(10.0),
-                        onChanged: c.setTimelapseTargetSec,
-                      ),
-                    ],
-                  ],
+                      ],
+                    ),
+                  ),
                 ),
-              ),
-              const SizedBox(height: 9),
+                const SizedBox(height: 9),
 
-              // Node 03: Camera-Raw Micro-ISP Base Preset + 4 Parameter Groups
-              _ProSectionCard(
-                highlighted: c.activeProNode == ProPipelineNode.microIsp,
-                title: '03 · Micro-ISP 显微调色（类 Camera Raw）',
-                trailing: '单帧实时预览',
+                // Node 02: Spatio-Temporal Reconstruction
+                KeyedSubtree(
+                  key: _keySpatioTemporal,
+                  child: _ProSectionCard(
+                    key: const Key('pro_section_02'),
+                    highlighted: c.activeProNode == ProPipelineNode.spatioTemporal,
+                    title: '02 · 时空重建管线',
+                    trailing: '需渲染成片',
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        DropdownButtonFormField<int>(
+                          key: const Key('pro_recon_dropdown'),
+                          isExpanded: true,
+                          initialValue: c.stage2ReconMode,
+                          decoration: const InputDecoration(
+                            labelText: '02 时空处理节点',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                          items: const [
+                            DropdownMenuItem(
+                              value: 0,
+                              child: Text('无时空重建（保持原帧率 / 单图直通）',
+                                  style: TextStyle(fontSize: 12), overflow: TextOverflow.ellipsis),
+                            ),
+                            DropdownMenuItem(
+                              value: 1,
+                              child: Text('相位相关防抖稳像（手持活体视频）',
+                                  style: TextStyle(fontSize: 12), overflow: TextOverflow.ellipsis),
+                            ),
+                            DropdownMenuItem(
+                              value: 2,
+                              child: Text('扫焦焦点堆叠（视频 → 直弹全焦面静帧）',
+                                  style: TextStyle(fontSize: 12), overflow: TextOverflow.ellipsis),
+                            ),
+                            DropdownMenuItem(
+                              value: 3,
+                              child: Text('去闪烁防漂移延时浓缩（长视频 / 序列）',
+                                  style: TextStyle(fontSize: 12), overflow: TextOverflow.ellipsis),
+                            ),
+                          ],
+                          onChanged: (v) => c.setStage2ReconMode(v ?? 0),
+                        ),
+                        if (c.stage2ReconMode == 2) ...[
+                          const SizedBox(height: 8),
+                          DropdownButtonFormField<int>(
+                            isExpanded: true,
+                            initialValue: c.stackFusionMode,
+                            decoration: const InputDecoration(
+                              labelText: '焦点堆叠融合算法',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                            items: const [
+                              DropdownMenuItem(
+                                value: 0,
+                                child: Text('多尺度极大值融合 (花粉刺 / 纤毛边缘更干净)',
+                                    style: TextStyle(fontSize: 12), overflow: TextOverflow.ellipsis),
+                              ),
+                              DropdownMenuItem(
+                                value: 1,
+                                child: Text('连续焦面引导融合 (叶片组织 / 平整晶体)',
+                                    style: TextStyle(fontSize: 12), overflow: TextOverflow.ellipsis),
+                              ),
+                            ],
+                            onChanged: (v) => c.setStackFusionMode(v ?? 0),
+                          ),
+                          const SizedBox(height: 6),
+                          _CameraRawSlider(
+                            label: '最大融合关键焦面帧数',
+                            valueText: '${c.stackMaxFrames} 帧',
+                            value: c.stackMaxFrames.toDouble(),
+                            min: 8,
+                            max: 40,
+                            divisions: 32,
+                            onDoubleTapReset: () => c.setStackMaxFrames(20),
+                            onChanged: (v) => c.setStackMaxFrames(v.round()),
+                          ),
+                        ],
+                        if (c.stage2ReconMode == 3) ...[
+                          const SizedBox(height: 6),
+                          _CameraRawSlider(
+                            label: '延时浓缩目标时长',
+                            valueText: '${c.timelapseTargetSec.toStringAsFixed(0)} 秒',
+                            value: c.timelapseTargetSec,
+                            min: 5,
+                            max: 30,
+                            divisions: 25,
+                            onDoubleTapReset: () => c.setTimelapseTargetSec(10.0),
+                            onChanged: c.setTimelapseTargetSec,
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 9),
+
+                // Node 03: Camera-Raw Micro-ISP Base Preset + 4 Parameter Groups
+                KeyedSubtree(
+                  key: _keyMicroIsp,
+                  child: _ProSectionCard(
+                    key: const Key('pro_section_03'),
+                    highlighted: c.activeProNode == ProPipelineNode.microIsp,
+                    title: '03 · Micro-ISP 显微调色（类 Camera Raw）',
+                    trailing: '播放实时预览',
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -361,7 +514,10 @@ class ProCameraRawPanel extends StatelessWidget {
                       contentPadding: EdgeInsets.zero,
                       title: const Text('启用 Micro-ISP 6 阶显影管线', style: TextStyle(fontSize: 12)),
                       value: c.stage3aEnableIsp,
-                      onChanged: (v) => c.updateInstantIspConfig(enableIsp: v),
+                      onChanged: (v) => c.updateInstantIspConfig(
+                        enableIsp: v,
+                        switchToFrameCompare: liveColorSwitchToFrame,
+                      ),
                     ),
                     if (c.stage3aEnableIsp) ...[
                       DropdownButtonFormField<int>(
@@ -439,14 +595,16 @@ class ProCameraRawPanel extends StatelessWidget {
                       const Divider(height: 14, color: Color(0xFF232B38)),
 
                       // Group 2: Light & White Balance
-                      const _GroupHeader('光影与白平衡 (曝光与冷暖微调)'),
+                      const _GroupHeader('光影与白平衡 (曝光与冷暖 · 播放实时生效)'),
                       SwitchListTile(
                         dense: true,
                         contentPadding: EdgeInsets.zero,
                         title: const Text('自动白平衡与全片防闪烁锁定', style: TextStyle(fontSize: 12)),
                         value: p.enableAwb,
                         onChanged: (v) => c.updateCameraRawParams(
-                            p.copyWith(enableAwb: v, global3aLock: true)),
+                          p.copyWith(enableAwb: v, global3aLock: true),
+                          switchToFrameCompare: liveColorSwitchToFrame,
+                        ),
                       ),
                       _CameraRawSlider(
                         sliderKey: const Key('slider_exposure_ev'),
@@ -456,9 +614,14 @@ class ProCameraRawPanel extends StatelessWidget {
                         value: p.exposureEv,
                         min: -1.5,
                         max: 1.5,
-                        onDoubleTapReset: () =>
-                            c.updateCameraRawParams(p.copyWith(exposureEv: 0.0)),
-                        onChanged: (v) => c.updateCameraRawParams(p.copyWith(exposureEv: v)),
+                        onDoubleTapReset: () => c.updateCameraRawParams(
+                          p.copyWith(exposureEv: 0.0),
+                          switchToFrameCompare: liveColorSwitchToFrame,
+                        ),
+                        onChanged: (v) => c.updateCameraRawParams(
+                          p.copyWith(exposureEv: v),
+                          switchToFrameCompare: liveColorSwitchToFrame,
+                        ),
                       ),
                       _CameraRawSlider(
                         sliderKey: const Key('slider_wb_temp'),
@@ -468,9 +631,14 @@ class ProCameraRawPanel extends StatelessWidget {
                         value: p.wbTemperature,
                         min: -1.0,
                         max: 1.0,
-                        onDoubleTapReset: () =>
-                            c.updateCameraRawParams(p.copyWith(wbTemperature: 0.0)),
-                        onChanged: (v) => c.updateCameraRawParams(p.copyWith(wbTemperature: v)),
+                        onDoubleTapReset: () => c.updateCameraRawParams(
+                          p.copyWith(wbTemperature: 0.0),
+                          switchToFrameCompare: liveColorSwitchToFrame,
+                        ),
+                        onChanged: (v) => c.updateCameraRawParams(
+                          p.copyWith(wbTemperature: v),
+                          switchToFrameCompare: liveColorSwitchToFrame,
+                        ),
                       ),
                       _CameraRawSlider(
                         sliderKey: const Key('slider_wb_tint'),
@@ -479,8 +647,14 @@ class ProCameraRawPanel extends StatelessWidget {
                         value: p.wbTint,
                         min: -1.0,
                         max: 1.0,
-                        onDoubleTapReset: () => c.updateCameraRawParams(p.copyWith(wbTint: 0.0)),
-                        onChanged: (v) => c.updateCameraRawParams(p.copyWith(wbTint: v)),
+                        onDoubleTapReset: () => c.updateCameraRawParams(
+                          p.copyWith(wbTint: 0.0),
+                          switchToFrameCompare: liveColorSwitchToFrame,
+                        ),
+                        onChanged: (v) => c.updateCameraRawParams(
+                          p.copyWith(wbTint: v),
+                          switchToFrameCompare: liveColorSwitchToFrame,
+                        ),
                       ),
                       const Divider(height: 14, color: Color(0xFF232B38)),
 
@@ -530,7 +704,7 @@ class ProCameraRawPanel extends StatelessWidget {
                       const Divider(height: 14, color: Color(0xFF232B38)),
 
                       // Group 4: Color & Darkfield
-                      const _GroupHeader('色彩与暗场黑位'),
+                      const _GroupHeader('色彩与暗场黑位 (播放实时生效)'),
                       _CameraRawSlider(
                         sliderKey: const Key('slider_saturation'),
                         label: '色彩饱和度',
@@ -540,8 +714,13 @@ class ProCameraRawPanel extends StatelessWidget {
                         min: 0.50,
                         max: 1.80,
                         onDoubleTapReset: () => c.updateCameraRawParams(
-                            p.copyWith(saturationGain: defaults.saturationGain)),
-                        onChanged: (v) => c.updateCameraRawParams(p.copyWith(saturationGain: v)),
+                          p.copyWith(saturationGain: defaults.saturationGain),
+                          switchToFrameCompare: liveColorSwitchToFrame,
+                        ),
+                        onChanged: (v) => c.updateCameraRawParams(
+                          p.copyWith(saturationGain: v),
+                          switchToFrameCompare: liveColorSwitchToFrame,
+                        ),
                       ),
                       _CameraRawSlider(
                         label: '彩噪抑制',
@@ -562,26 +741,36 @@ class ProCameraRawPanel extends StatelessWidget {
                         value: p.enableDarkfieldBlackFloor ? p.darkfieldBlackFloor : 0.0,
                         min: 0.0,
                         max: 0.20,
-                        onDoubleTapReset: () => c.updateCameraRawParams(p.copyWith(
-                          enableDarkfieldBlackFloor: defaults.enableDarkfieldBlackFloor,
-                          darkfieldBlackFloor: defaults.darkfieldBlackFloor,
-                        )),
-                        onChanged: (v) => c.updateCameraRawParams(p.copyWith(
-                          enableDarkfieldBlackFloor: v >= 0.005,
-                          darkfieldBlackFloor: v,
-                        )),
+                        onDoubleTapReset: () => c.updateCameraRawParams(
+                          p.copyWith(
+                            enableDarkfieldBlackFloor: defaults.enableDarkfieldBlackFloor,
+                            darkfieldBlackFloor: defaults.darkfieldBlackFloor,
+                          ),
+                          switchToFrameCompare: liveColorSwitchToFrame,
+                        ),
+                        onChanged: (v) => c.updateCameraRawParams(
+                          p.copyWith(
+                            enableDarkfieldBlackFloor: v >= 0.005,
+                            darkfieldBlackFloor: v,
+                          ),
+                          switchToFrameCompare: liveColorSwitchToFrame,
+                        ),
                       ),
                     ],
                   ],
                 ),
               ),
+              ),
               const SizedBox(height: 9),
 
               // Node 04: Natural-Color AI Recognition, Calibration & Telemetry
-              _ProSectionCard(
-                highlighted: c.activeProNode == ProPipelineNode.aiMetrology,
-                title: '04 · 原始色度 V5 识别、标定与遥测',
-                trailing: '不受调色偏移影响',
+              KeyedSubtree(
+                key: _keyAiMetrology,
+                child: _ProSectionCard(
+                  key: const Key('pro_section_04'),
+                  highlighted: c.activeProNode == ProPipelineNode.aiMetrology,
+                  title: '04 · 原始色度 V5 识别、标定与遥测',
+                  trailing: '不受调色偏移影响',
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -655,7 +844,7 @@ class ProCameraRawPanel extends StatelessWidget {
                       Align(
                         alignment: Alignment.centerRight,
                         child: OutlinedButton(
-                          onPressed: onOpenCalibration,
+                          onPressed: widget.onOpenCalibration,
                           style: OutlinedButton.styleFrom(
                             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                             minimumSize: Size.zero,
@@ -667,7 +856,9 @@ class ProCameraRawPanel extends StatelessWidget {
                   ],
                 ),
               ),
+              ),
             ],
+          ),
           ),
         ),
 
@@ -687,14 +878,24 @@ class ProCameraRawPanel extends StatelessWidget {
                 backgroundColor: const Color(0xFF0284C7),
                 foregroundColor: Colors.white,
               ),
-              icon: Icon(
-                c.currentPlanProducesStaticImage ? Icons.layers : Icons.play_arrow_rounded,
-                size: 19,
-              ),
+              icon: c.busy
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2.2, color: Colors.white),
+                    )
+                  : Icon(
+                      c.currentPlanProducesStaticImage ? Icons.layers : Icons.play_arrow_rounded,
+                      size: 19,
+                    ),
               label: Text(
-                c.currentPlanProducesStaticImage
-                    ? '合成全焦面静帧成片（直弹结果窗）'
-                    : '按当前管线渲染对比视频',
+                c.busy
+                    ? (c.isActiveClipRendering
+                        ? '后台渲染中（可继续播放与浏览）...'
+                        : '等待 ${c.renderingClipName ?? "后台任务"} 完成...')
+                    : (c.currentPlanProducesStaticImage
+                        ? '合成全焦面静帧成片（直弹结果窗）'
+                        : '按当前管线渲染对比视频'),
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
               ),
@@ -734,6 +935,7 @@ class ProCameraRawPanel extends StatelessWidget {
 
 class _ProSectionCard extends StatelessWidget {
   const _ProSectionCard({
+    super.key,
     required this.highlighted,
     required this.title,
     required this.trailing,
