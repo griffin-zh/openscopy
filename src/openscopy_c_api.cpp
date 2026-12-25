@@ -4,13 +4,16 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <condition_variable>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <opencv2/imgcodecs.hpp>
@@ -19,6 +22,7 @@
 
 #include "openscopy/focus_stacker.h"
 #include "openscopy/frame_source.h"
+#include "openscopy/gpu_accelerator.h"
 #include "openscopy/live_stabilizer.h"
 #include "openscopy/media_advisor.h"
 #include "openscopy/micro_isp.h"
@@ -36,6 +40,62 @@ double Percentile(std::vector<double>& vals, double p) {
       static_cast<size_t>(std::clamp(p, 0.0, 1.0) * static_cast<double>(vals.size() - 1));
   return vals[idx];
 }
+
+// Bounded FIFO queue for async video pipeline stages; Abort() immediately wakes blocked threads on cancel.
+template <typename T>
+class BoundedQueue {
+ public:
+  explicit BoundedQueue(size_t cap) : cap_(std::max<size_t>(1, cap)) {}
+
+  bool Push(T item) {
+    std::unique_lock<std::mutex> lk(mtx_);
+    cv_space_.wait(lk, [&]() { return q_.size() < cap_ || closed_ || aborted_; });
+    if (closed_ || aborted_) return false;
+    q_.push_back(std::move(item));
+    lk.unlock();
+    cv_data_.notify_one();
+    return true;
+  }
+
+  bool Pop(T& out) {
+    std::unique_lock<std::mutex> lk(mtx_);
+    cv_data_.wait(lk, [&]() { return !q_.empty() || closed_ || aborted_; });
+    if (aborted_ || (closed_ && q_.empty())) return false;
+    out = std::move(q_.front());
+    q_.pop_front();
+    lk.unlock();
+    cv_space_.notify_one();
+    return true;
+  }
+
+  void Close() {
+    {
+      std::lock_guard<std::mutex> lk(mtx_);
+      closed_ = true;
+    }
+    cv_data_.notify_all();
+    cv_space_.notify_all();
+  }
+
+  void Abort() {
+    {
+      std::lock_guard<std::mutex> lk(mtx_);
+      aborted_ = true;
+      q_.clear();
+    }
+    cv_data_.notify_all();
+    cv_space_.notify_all();
+  }
+
+ private:
+  size_t cap_;
+  std::mutex mtx_;
+  std::condition_variable cv_data_;
+  std::condition_variable cv_space_;
+  std::deque<T> q_;
+  bool closed_ = false;
+  bool aborted_ = false;
+};
 
 }  // namespace
 
@@ -1184,7 +1244,8 @@ os_status_t os_run_pipeline(const char* input_path,
     metrics_zh << out_w << "×" << out_h << " 静态显微成片";
     if (crop.valid) metrics_zh << " · 已去目镜黑圈";
   } else {
-    // Video (recon_mode == 0 None or 1 Stabilize): single streaming pass with dual branches in memory!
+    // Video (recon_mode == 0 None or 1 Stabilize): 4-stage async pipeline
+    // (HW Decode || Fused Stabilize+GPU-ISP || Async DirectML V5 AI || HW H.264 Encode).
     openscopy::VideoFileSource src(input_path);
     if (!src.Open()) return OS_ERR_IO;
     const auto meta = src.Metadata();
@@ -1192,132 +1253,330 @@ os_status_t os_run_pipeline(const char* input_path,
     const bool use_trim = (opt.trim_end_sec > opt.trim_start_sec && opt.trim_end_sec > 0.0);
 
     openscopy::SimpleMicroIsp isp;
-    if (opt.enable_visual_isp != 0 && isp_cfg.global_3a_lock) {
-      isp.SetGlobal3A(openscopy::SimpleMicroIsp::EstimateGlobal3A(
-          input_path, isp_cfg, 28, crop.valid ? crop.roi : cv::Rect{}));
-    }
-    openscopy::LiveStabilizer stab;
-
+    openscopy::Global3AStats global_3a_stats;
     std::unique_ptr<openscopy::MicroPipeline> ai_pipe;
     openscopy::IoUTracker tracker;
     std::vector<std::string> ai_frame_rows;
     std::map<std::string, int> cls_en_cnt, cls_zh_cnt;
     double ai_sum_ms = 0.0;
     int ai_frames = 0;
+
+    // Overlap ONNX DirectML session warm-up with Global 3A pre-scan and OpenCL cache init.
+    std::thread ai_loader;
     if (want_ai) {
-      auto p = std::make_unique<openscopy::MicroPipeline>();
-      if (p->Load(opt.model_dir, rec_opts) == openscopy::PackageStatus::kOk) {
-        tracker = p->MakeTracker();
-        ai_pipe = std::move(p);
-      }
+      ai_loader = std::thread([&]() {
+        auto p = std::make_unique<openscopy::MicroPipeline>();
+        if (p->Load(opt.model_dir, rec_opts) == openscopy::PackageStatus::kOk) {
+          tracker = p->MakeTracker();
+          ai_pipe = std::move(p);
+        }
+      });
     }
+    if (opt.enable_visual_isp != 0 && isp_cfg.global_3a_lock) {
+      global_3a_stats = openscopy::SimpleMicroIsp::EstimateGlobal3A(
+          input_path, isp_cfg, 8, crop.valid ? crop.roi : cv::Rect{});
+      isp.SetGlobal3A(global_3a_stats);
+    }
+    if (ai_loader.joinable()) ai_loader.join();
+    check_cancel();
 
     primary_out = PathToU8(fs_out / "clean_output.mp4");
-    cv::VideoWriter clean_writer;
-    cv::VideoWriter ann_writer;
-    if (ai_pipe && opt.burn_annotations != 0) {
+    const bool burn_ann = (ai_pipe != nullptr && opt.burn_annotations != 0);
+    if (burn_ann) {
       annotated_out = PathToU8(fs_out / "annotated_output.mp4");
     }
 
     const int64_t est_total =
         meta.frame_count > 0 ? meta.frame_count : static_cast<int64_t>(std::max(1.0, fps * 10.0));
     const int64_t mid_target = std::max<int64_t>(0, est_total / 4);
-    bool saved_preview = false;
-    std::vector<openscopy::SpecimenDetection> last_dets;
-    double last_infer_ms = 0.0;
+    const bool use_gpu = openscopy::GpuAccelerator::Instance().IsAvailable();
+    const bool use_cpu_batch = (!use_gpu && opt.enable_visual_isp != 0 && isp_cfg.global_3a_lock &&
+                                isp_cfg.virtual_stain_mode != 1 && !isp_cfg.enable_focus_peaking);
 
-    openscopy::FramePacket pkt;
-    int64_t raw_i = 0;
-    while (src.NextFrame(pkt)) {
-      check_cancel();
-      const double ts_sec = pkt.timestamp_ms * 0.001;
-      ++raw_i;
-      if (use_trim && ts_sec < opt.trim_start_sec) continue;
-      if (use_trim && ts_sec > opt.trim_end_sec) break;
+    struct RawItem {
+      int64_t raw_i = 0;
+      int seq_idx = 0;
+      double ts_ms = 0.0;
+      cv::Mat bgr;
+    };
+    struct EncItem {
+      int64_t raw_i = 0;
+      int seq_idx = 0;
+      cv::Mat disp;
+      cv::Mat nat_preview;
+    };
+    struct AiItem {
+      int seq_idx = 0;
+      double ts_ms = 0.0;
+      bool run_infer = false;
+      cv::Mat geom;
+      cv::Mat disp_for_burn;
+    };
 
-      cv::Mat geom = crop_fn(pkt.bgr, raw_i - 1);
-      openscopy::CalibrationProfile fcal = cal;
-      if (opt.recon_mode == 1) {
-        auto sf = stab.Process(geom);
-        geom = std::move(sf.bgr);
-        fcal.zoom_factor = sf.zoom_factor;
+    BoundedQueue<RawItem> raw_q(6);
+    BoundedQueue<EncItem> enc_q(6);
+    BoundedQueue<AiItem> ai_q(6);
+
+    std::atomic<bool> stop_flag{false};
+    std::atomic<int> err_status{static_cast<int>(OS_OK)};
+    auto trigger_abort = [&](os_status_t st) {
+      int expected = static_cast<int>(OS_OK);
+      err_status.compare_exchange_strong(expected, static_cast<int>(st));
+      stop_flag.store(true, std::memory_order_release);
+      raw_q.Abort();
+      enc_q.Abort();
+      ai_q.Abort();
+    };
+    auto poll_cancel = [&]() -> bool {
+      if (stop_flag.load(std::memory_order_acquire)) return true;
+      if (my_job > 0 && g_pipeline_cancelled_seq.load(std::memory_order_acquire) >= my_job) {
+        trigger_abort(OS_ERR_CANCELLED);
+        return true;
       }
+      return false;
+    };
 
-      // Branch 3B: In-memory V5 AI on geometry-aligned natural-color frame (zero ISP domain shift).
-      if (ai_pipe && (frames_proc % rec_opts.frame_stride == 0)) {
-        std::vector<openscopy::SpecimenDetection> dets;
-        double ims = 0.0;
-        if (ai_pipe->RunFrame(geom, dets, &tracker, fps / rec_opts.frame_stride, opt.um_per_pixel,
-                              &ims)) {
-          ai_sum_ms += ims;
-          ++ai_frames;
-          last_dets = dets;
-          last_infer_ms = ims;
+    // Stage 1 Thread: Hardware-accelerated video decode + optional eyepiece crop.
+    std::thread decode_thread([&]() {
+      try {
+        openscopy::FramePacket pkt;
+        int64_t raw_i = 0;
+        int seq_idx = 0;
+        while (!poll_cancel() && src.NextFrame(pkt)) {
+          const double ts_sec = pkt.timestamp_ms * 0.001;
+          ++raw_i;
+          if (use_trim && ts_sec < opt.trim_start_sec) continue;
+          if (use_trim && ts_sec > opt.trim_end_sec) break;
+          cv::Mat cropped = crop.valid ? openscopy::MicroIsp::CropFrame(pkt.bgr, crop) : std::move(pkt.bgr);
+          if (!raw_q.Push(RawItem{raw_i, seq_idx++, pkt.timestamp_ms, std::move(cropped)})) break;
+        }
+      } catch (...) {
+        trigger_abort(OS_ERR_PROCESSING);
+      }
+      raw_q.Close();
+    });
 
-          std::ostringstream fj;
-          fj << std::fixed << "{\"frame\":" << (frames_proc + 1) << ",\"ts_ms\":" << std::setprecision(1)
-             << pkt.timestamp_ms << ",\"ms\":" << std::setprecision(2) << ims << ",\"detections\":[";
-          for (size_t di = 0; di < dets.size(); ++di) {
-            const auto& d = dets[di];
-            const std::string& en = ai_pipe->ClassName(d.class_id, false);
-            const std::string& zh = ai_pipe->ClassName(d.class_id, true);
-            cls_en_cnt[en]++;
-            cls_zh_cnt[zh.empty() ? en : zh]++;
-            if (di) fj << ",";
-            fj << "{\"bbox_norm\":[" << std::setprecision(5)
-               << (d.bbox_px.x / std::max(1, geom.cols)) << ","
-               << (d.bbox_px.y / std::max(1, geom.rows)) << ","
-               << (d.bbox_px.br().x / std::max(1, geom.cols)) << ","
-               << (d.bbox_px.br().y / std::max(1, geom.rows)) << "],\"class_id\":" << d.class_id
-               << ",\"pred_class\":\"" << EscJsonStr(en) << "\",\"pred_zh\":\""
-               << EscJsonStr(zh.empty() ? en : zh) << "\",\"conf\":" << std::setprecision(4)
-               << d.conf << ",\"track_id\":" << d.track_id << ",\"speed_px_s\":" << std::setprecision(1)
-               << d.speed_px_s;
-            if (opt.um_per_pixel > 0.0) {
-              fj << ",\"size_um\":" << d.size_um << ",\"speed_um_s\":" << d.speed_um_s;
-            }
-            fj << "}";
+    // Stage 2 Thread: Stabilize trajectory + fused GPU ISP (or 4-frame parallel CPU batch fallback).
+    std::thread process_thread([&]() {
+      try {
+        openscopy::LiveStabilizer stab;
+        auto warp_nat = [&](const cv::Mat& bgr, const cv::Mat& warp) -> cv::Mat {
+          if (warp.empty()) return bgr;
+          cv::Mat out;
+          if (!openscopy::GpuAccelerator::Instance().WarpAffineBgr(bgr, warp, out, false, true)) {
+            cv::warpAffine(bgr, out, warp, bgr.size(), cv::INTER_LINEAR, cv::BORDER_REFLECT);
           }
-          fj << "]}";
-          ai_frame_rows.push_back(fj.str());
+          return out;
+        };
+
+        auto emit_frame = [&](const RawItem& item, const cv::Mat& warp, cv::Mat&& disp) {
+          const bool need_ai_infer = (ai_pipe != nullptr && (item.seq_idx % rec_opts.frame_stride == 0));
+          const bool need_preview = (item.seq_idx == mid_target);
+          cv::Mat nat_aligned;
+          if (need_ai_infer || need_preview) {
+            nat_aligned = warp_nat(item.bgr, warp);
+          }
+          if (ai_pipe && (need_ai_infer || burn_ann)) {
+            AiItem a;
+            a.seq_idx = item.seq_idx;
+            a.ts_ms = item.ts_ms;
+            a.run_infer = need_ai_infer;
+            if (need_ai_infer) a.geom = nat_aligned;
+            if (burn_ann) a.disp_for_burn = disp;
+            if (!ai_q.Push(std::move(a))) return false;
+          }
+          EncItem e;
+          e.raw_i = item.raw_i;
+          e.seq_idx = item.seq_idx;
+          e.disp = std::move(disp);
+          if (need_preview) e.nat_preview = std::move(nat_aligned);
+          return enc_q.Push(std::move(e));
+        };
+
+        if (use_cpu_batch) {
+          constexpr int kBatch = 4;
+          std::vector<RawItem> batch;
+          std::vector<cv::Mat> warps;
+          std::vector<double> zooms;
+          std::vector<cv::Mat> disps;
+          batch.reserve(kBatch);
+          auto flush_batch = [&]() -> bool {
+            const int bn = static_cast<int>(batch.size());
+            if (bn == 0) return true;
+            disps.resize(bn);
+            cv::parallel_for_(cv::Range(0, bn), [&](const cv::Range& r) {
+              openscopy::SimpleMicroIsp local_isp;
+              local_isp.SetGlobal3A(global_3a_stats);
+              for (int k = r.start; k < r.end; ++k) {
+                openscopy::CalibrationProfile fcal = cal;
+                fcal.zoom_factor = zooms[k];
+                const cv::Mat* wp = warps[k].empty() ? nullptr : &warps[k];
+                cv::Mat d = local_isp.ProcessFrameFusedWarp(batch[k].bgr, isp_cfg, wp);
+                disps[k] = openscopy::ScaleBar::DrawOverlay(d, fcal);
+              }
+            });
+            for (int k = 0; k < bn; ++k) {
+              if (poll_cancel() || !emit_frame(batch[k], warps[k], std::move(disps[k]))) return false;
+            }
+            batch.clear();
+            warps.clear();
+            zooms.clear();
+            return true;
+          };
+
+          RawItem item;
+          while (!poll_cancel() && raw_q.Pop(item)) {
+            cv::Mat warp;
+            double zoom = 1.0;
+            if (opt.recon_mode == 1) stab.ComputeWarp(item.bgr, warp, nullptr, &zoom);
+            batch.push_back(std::move(item));
+            warps.push_back(std::move(warp));
+            zooms.push_back(zoom);
+            if (static_cast<int>(batch.size()) >= kBatch) {
+              if (!flush_batch()) break;
+            }
+          }
+          if (!poll_cancel()) (void)flush_batch();
+        } else {
+          RawItem item;
+          while (!poll_cancel() && raw_q.Pop(item)) {
+            cv::Mat warp;
+            double zoom = 1.0;
+            if (opt.recon_mode == 1) stab.ComputeWarp(item.bgr, warp, nullptr, &zoom);
+            openscopy::CalibrationProfile fcal = cal;
+            fcal.zoom_factor = zoom;
+
+            cv::Mat disp;
+            if (opt.enable_visual_isp != 0) {
+              const cv::Mat* wp = warp.empty() ? nullptr : &warp;
+              disp = isp.ProcessFrameFusedWarp(item.bgr, isp_cfg, wp);
+            } else {
+              disp = warp_nat(item.bgr, warp);
+            }
+            disp = openscopy::ScaleBar::DrawOverlay(disp, fcal);
+            if (!emit_frame(item, warp, std::move(disp))) break;
+          }
         }
+      } catch (...) {
+        trigger_abort(OS_ERR_PROCESSING);
       }
+      enc_q.Close();
+      ai_q.Close();
+    });
 
-      // Branch 3A: Visual ISP + Honest ScaleBar on the identical geometry-aligned frame.
-      cv::Mat disp = (opt.enable_visual_isp != 0) ? isp.ProcessFrame(geom, isp_cfg) : geom;
-      disp = openscopy::ScaleBar::DrawOverlay(disp, fcal);
+    // Stage 3 Thread (optional): Concurrent V5 ONNX recognition + optional annotated video writer.
+    std::thread ai_thread;
+    if (ai_pipe) {
+      ai_thread = std::thread([&]() {
+        cv::VideoWriter ann_writer;
+        try {
+          std::vector<openscopy::SpecimenDetection> last_dets;
+          double last_infer_ms = 0.0;
+          AiItem item;
+          while (!poll_cancel() && ai_q.Pop(item)) {
+            if (item.run_infer && !item.geom.empty()) {
+              std::vector<openscopy::SpecimenDetection> dets;
+              double ims = 0.0;
+              if (ai_pipe->RunFrame(item.geom, dets, &tracker, fps / rec_opts.frame_stride,
+                                    opt.um_per_pixel, &ims)) {
+                ai_sum_ms += ims;
+                ++ai_frames;
+                last_dets = dets;
+                last_infer_ms = ims;
 
-      if (!clean_writer.isOpened()) {
-        if (!OpenH264OrFallbackWriter(clean_writer, primary_out, fps, disp.size())) return OS_ERR_IO;
-        out_w = disp.cols;
-        out_h = disp.rows;
-      }
-      clean_writer.write(disp);
-
-      if (!annotated_out.empty()) {
-        if (!ann_writer.isOpened()) {
-          OpenH264OrFallbackWriter(ann_writer, annotated_out, fps, disp.size());
+                std::ostringstream fj;
+                fj << std::fixed << "{\"frame\":" << (item.seq_idx + 1)
+                   << ",\"ts_ms\":" << std::setprecision(1) << item.ts_ms
+                   << ",\"ms\":" << std::setprecision(2) << ims << ",\"detections\":[";
+                for (size_t di = 0; di < dets.size(); ++di) {
+                  const auto& d = dets[di];
+                  const std::string& en = ai_pipe->ClassName(d.class_id, false);
+                  const std::string& zh = ai_pipe->ClassName(d.class_id, true);
+                  cls_en_cnt[en]++;
+                  cls_zh_cnt[zh.empty() ? en : zh]++;
+                  if (di) fj << ",";
+                  fj << "{\"bbox_norm\":[" << std::setprecision(5)
+                     << (d.bbox_px.x / std::max(1, item.geom.cols)) << ","
+                     << (d.bbox_px.y / std::max(1, item.geom.rows)) << ","
+                     << (d.bbox_px.br().x / std::max(1, item.geom.cols)) << ","
+                     << (d.bbox_px.br().y / std::max(1, item.geom.rows))
+                     << "],\"class_id\":" << d.class_id << ",\"pred_class\":\"" << EscJsonStr(en)
+                     << "\",\"pred_zh\":\"" << EscJsonStr(zh.empty() ? en : zh)
+                     << "\",\"conf\":" << std::setprecision(4) << d.conf
+                     << ",\"track_id\":" << d.track_id << ",\"speed_px_s\":" << std::setprecision(1)
+                     << d.speed_px_s;
+                  if (opt.um_per_pixel > 0.0) {
+                    fj << ",\"size_um\":" << d.size_um << ",\"speed_um_s\":" << d.speed_um_s;
+                  }
+                  fj << "}";
+                }
+                fj << "]}";
+                ai_frame_rows.push_back(fj.str());
+              }
+            }
+            if (burn_ann && !item.disp_for_burn.empty()) {
+              if (!ann_writer.isOpened()) {
+                OpenH264OrFallbackWriter(ann_writer, annotated_out, fps, item.disp_for_burn.size());
+              }
+              if (ann_writer.isOpened()) {
+                ann_writer.write(ai_pipe->DrawAnnotations(item.disp_for_burn, last_dets,
+                                                          last_infer_ms, item.seq_idx + 1));
+              }
+            }
+          }
+        } catch (...) {
+          trigger_abort(OS_ERR_PROCESSING);
         }
-        if (ann_writer.isOpened()) {
-          ann_writer.write(ai_pipe->DrawAnnotations(disp, last_dets, last_infer_ms, frames_proc + 1));
-        }
-      }
-
-      if (!saved_preview && frames_proc >= mid_target) {
-        cv::imwrite(before_prev, geom);
-        cv::imwrite(after_prev, disp);
-        saved_preview = true;
-      }
-      ++frames_proc;
-      if ((frames_proc % 5) == 0) {
-        notify(std::clamp(0.10 + 0.85 * static_cast<double>(raw_i) / std::max<int64_t>(1, est_total),
-                          0.10, 0.96),
-               "按序流式渲染视频");
-      }
+        if (ann_writer.isOpened()) ann_writer.release();
+      });
     }
+
+    // Stage 4 (Caller Thread): Hardware H.264 encode + preview capture + thread-safe progress callback.
+    cv::VideoWriter clean_writer;
+    bool saved_preview = false;
+    try {
+      EncItem item;
+      while (!poll_cancel() && enc_q.Pop(item)) {
+        if (!clean_writer.isOpened()) {
+          if (!OpenH264OrFallbackWriter(clean_writer, primary_out, fps, item.disp.size())) {
+            trigger_abort(OS_ERR_IO);
+            break;
+          }
+          out_w = item.disp.cols;
+          out_h = item.disp.rows;
+        }
+        clean_writer.write(item.disp);
+
+        if (!saved_preview && !item.nat_preview.empty()) {
+          cv::imwrite(before_prev, item.nat_preview);
+          cv::imwrite(after_prev, item.disp);
+          saved_preview = true;
+        }
+        ++frames_proc;
+        if ((frames_proc % 5) == 0) {
+          if (poll_cancel()) break;
+          if (progress_cb) {
+            const double prog = std::clamp(
+                0.10 + 0.85 * static_cast<double>(item.raw_i) / std::max<int64_t>(1, est_total),
+                0.10, 0.96);
+            progress_cb(std::min(cur_step, total_steps), total_steps, prog, "GPU 异步流式渲染视频",
+                        user_data);
+          }
+        }
+      }
+    } catch (...) {
+      trigger_abort(OS_ERR_PROCESSING);
+    }
+
+    if (decode_thread.joinable()) decode_thread.join();
+    if (process_thread.joinable()) process_thread.join();
+    if (ai_thread.joinable()) ai_thread.join();
     src.Close();
     if (clean_writer.isOpened()) clean_writer.release();
-    if (ann_writer.isOpened()) ann_writer.release();
+
+    const os_status_t pipe_err = static_cast<os_status_t>(err_status.load());
+    if (pipe_err == OS_ERR_CANCELLED) throw PipelineCancelledSignal{};
+    if (pipe_err != OS_OK) return pipe_err;
     if (frames_proc == 0) return OS_ERR_PROCESSING;
 
     if (!saved_preview) {
@@ -1382,6 +1641,7 @@ os_status_t os_run_pipeline(const char* input_path,
      << "  \"flicker_before\": " << flicker_before << ",\n"
      << "  \"flicker_after\": " << flicker_after << ",\n"
      << "  \"eyepiece_cropped\": " << (crop.valid ? "true" : "false") << ",\n"
+     << "  \"isp_backend\": \"" << EscJsonStr(openscopy::SimpleMicroIsp::ActiveBackendName()) << "\",\n"
      << "  \"elapsed_ms\": " << std::setprecision(1) << elapsed_ms << ",\n"
      << "  \"metrics_summary_zh\": \"" << EscJsonStr(metrics_zh.str()) << "\"\n"
      << "}\n";

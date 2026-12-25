@@ -13,6 +13,7 @@
 
 #include "openscopy/focus_stacker.h"
 #include "openscopy/frame_source.h"
+#include "openscopy/gpu_accelerator.h"
 #include "openscopy/infer_session.h"
 #include "openscopy/live_stabilizer.h"
 #include "openscopy/media_advisor.h"
@@ -1534,6 +1535,166 @@ void TestMediaAdvisorAndSharedCApi() {
   fs::remove_all(tmp, ec);
 }
 
+void TestGpuAcceleratorParityAndAsyncPipeline() {
+  namespace fs = std::filesystem;
+  auto mean_abs_diff = [](const cv::Mat& a, const cv::Mat& b) -> double {
+    cv::Mat diff;
+    cv::absdiff(a, b, diff);
+    const cv::Scalar m = cv::mean(diff);
+    return (m[0] + m[1] + m[2]) / 3.0;
+  };
+
+  // Build rich microscopy test image (prefer real golden frame when present).
+  cv::Mat img;
+  const auto models_dir = FindModelsDir();
+  if (!models_dir.empty()) {
+    const fs::path gold = models_dir.parent_path() / "data" / "golden_v5" / "inputs" / "01_tardigrade.png";
+    if (fs::is_regular_file(gold)) img = cv::imread(gold.string(), cv::IMREAD_COLOR);
+  }
+  if (img.empty()) {
+    img = cv::Mat(360, 480, CV_8UC3, cv::Scalar(160, 175, 145));
+    for (int i = 0; i < 12; ++i) {
+      cv::circle(img, cv::Point(60 + i * 32, 80 + (i % 4) * 60), 18 + (i % 5) * 4,
+                 cv::Scalar(55 + i * 10, 95, 110 + i * 8), 2, cv::LINE_AA);
+    }
+    cv::putText(img, "OPENSCOPY GPU QA", cv::Point(70, 190), cv::FONT_HERSHEY_SIMPLEX, 1.0,
+                cv::Scalar(30, 45, 70), 2, cv::LINE_AA);
+  }
+
+  const bool gpu_avail = openscopy::GpuAccelerator::Instance().IsAvailable();
+  std::cout << "[INFO] ISP Accelerator: " << openscopy::SimpleMicroIsp::ActiveBackendName() << "\n";
+
+  if (gpu_avail) {
+    // 1. Verify deterministic OPENSCOPY_ISP_BACKEND=cpu toggle disables GPU cleanly.
+    SetEnvVar("OPENSCOPY_ISP_BACKEND", "cpu");
+    Check(!openscopy::GpuAccelerator::Instance().IsAvailable(),
+          "OPENSCOPY_ISP_BACKEND=cpu deterministically switches to CPU fallback");
+    SetEnvVar("OPENSCOPY_ISP_BACKEND", "");
+    Check(openscopy::GpuAccelerator::Instance().IsAvailable(),
+          "Clearing OPENSCOPY_ISP_BACKEND restores OpenCL GPU backend");
+
+    // 2. GPU vs CPU SimpleMicroIsp pixel parity across presets and custom Camera-Raw controls.
+    const std::vector<std::pair<std::string, openscopy::IspPreset>> presets = {
+        {"brightfield", openscopy::IspPreset::kBrightfieldClean},
+        {"pseudo_phase", openscopy::IspPreset::kPseudoPhase},
+        {"darkfield", openscopy::IspPreset::kDarkfieldCrisp},
+        {"virtual_gfp", openscopy::IspPreset::kVirtualGfp},
+    };
+    for (const auto& [name, preset] : presets) {
+      auto cfg = openscopy::SimpleIspConfig::FromPreset(preset);
+      const auto g3a = openscopy::SimpleMicroIsp::EstimateGlobal3AFromFrames({img}, cfg);
+      openscopy::SimpleMicroIsp gpu_isp, cpu_isp;
+      gpu_isp.SetGlobal3A(g3a);
+      cpu_isp.SetGlobal3A(g3a);
+
+      const cv::Mat out_gpu = gpu_isp.ProcessFrame(img, cfg);
+      SetEnvVar("OPENSCOPY_ISP_BACKEND", "cpu");
+      const cv::Mat out_cpu = cpu_isp.ProcessFrame(img, cfg);
+      SetEnvVar("OPENSCOPY_ISP_BACKEND", "");
+
+      const double mae = mean_abs_diff(out_gpu, out_cpu);
+      Check(mae <= 1.5, "GPU vs CPU SimpleMicroIsp parity (" + name + ") MAE <= 1.5/255",
+            "MAE=" + std::to_string(mae));
+    }
+
+    // 3. Fused Stabilizer Warp + ISP parity vs separate CPU warp -> CPU ISP.
+    {
+      auto cfg = openscopy::SimpleIspConfig::FromPreset(openscopy::IspPreset::kBrightfieldClean);
+      cfg.exposure_ev = 0.35f;
+      cfg.wb_temperature = -0.25f;
+      const auto g3a = openscopy::SimpleMicroIsp::EstimateGlobal3AFromFrames({img}, cfg);
+      openscopy::SimpleMicroIsp gpu_isp, cpu_isp;
+      gpu_isp.SetGlobal3A(g3a);
+      cpu_isp.SetGlobal3A(g3a);
+
+      cv::Mat warp = (cv::Mat_<double>(2, 3) << 1.06, 0.0, -10.5, 0.0, 1.06, -8.2);
+      const cv::Mat out_gpu = gpu_isp.ProcessFrameFusedWarp(img, cfg, &warp);
+      SetEnvVar("OPENSCOPY_ISP_BACKEND", "cpu");
+      const cv::Mat out_cpu = cpu_isp.ProcessFrameFusedWarp(img, cfg, &warp);
+      SetEnvVar("OPENSCOPY_ISP_BACKEND", "");
+      const double mae = mean_abs_diff(out_gpu, out_cpu);
+      Check(mae <= 1.5, "GPU fused Stabilize+ISP parity MAE <= 1.5/255",
+            "MAE=" + std::to_string(mae));
+    }
+
+    // 4. FocusStacker GPU vs CPU parity (both PMax and DMap modes).
+    {
+      cv::Mat base(240, 320, CV_8UC3, cv::Scalar(195, 200, 190));
+      for (int k = 0; k < 24; ++k) {
+        cv::circle(base, cv::Point(20 + (k * 37) % 280, 20 + (k * 29) % 200), 8 + (k % 5) * 2,
+                   cv::Scalar(40 + (k * 7) % 90, 70, 110), 2, cv::LINE_AA);
+      }
+      std::vector<cv::Mat> stack;
+      for (int i = 0; i < 6; ++i) {
+        cv::Mat blurred;
+        cv::GaussianBlur(base, blurred, cv::Size(11, 11), 3.0);
+        const int x0 = (i * base.cols) / 6;
+        const int x1 = ((i + 1) * base.cols) / 6;
+        base(cv::Rect(x0, 0, x1 - x0, base.rows)).copyTo(blurred(cv::Rect(x0, 0, x1 - x0, base.rows)));
+        stack.push_back(blurred);
+      }
+      for (auto mode : {openscopy::FusionMode::kPMax, openscopy::FusionMode::kDMap}) {
+        openscopy::FocusStackConfig fcfg;
+        fcfg.align_frames = false;
+        fcfg.enable_micro_motion_compensation = false;
+        fcfg.fusion_mode = mode;
+        const auto r_gpu = openscopy::FocusStacker::StackFrames(stack, fcfg);
+        SetEnvVar("OPENSCOPY_ISP_BACKEND", "cpu");
+        const auto r_cpu = openscopy::FocusStacker::StackFrames(stack, fcfg);
+        SetEnvVar("OPENSCOPY_ISP_BACKEND", "");
+        const double mae = mean_abs_diff(r_gpu.fused_bgr, r_cpu.fused_bgr);
+        const std::string tag = (mode == openscopy::FusionMode::kPMax) ? "PMax" : "DMap";
+        Check(mae <= 1.5 && r_gpu.sharpness_gain >= 2.0,
+              "GPU vs CPU FocusStacker (" + tag + ") parity MAE <= 1.5/255",
+              "MAE=" + std::to_string(mae) + ", gain=" + std::to_string(r_gpu.sharpness_gain));
+      }
+    }
+  } else {
+    std::cout << "[SKIP] GPU parity checks (no hardware OpenCL GPU on this runner)\n";
+  }
+
+  // 5. Async 4-stage streaming video pipeline (stabilize + ISP) equivalence & exact frame count.
+  {
+    const fs::path tmp = fs::current_path() / "qa_tmp_async_pipe";
+    std::error_code ec;
+    fs::remove_all(tmp, ec);
+    fs::create_directories(tmp);
+    const fs::path vid = tmp / "async_in.avi";
+    {
+      cv::VideoWriter vw(vid.string(), cv::VideoWriter::fourcc('M', 'J', 'P', 'G'), 24.0,
+                         cv::Size(320, 240));
+      for (int i = 0; i < 24; ++i) {
+        cv::Mat f(240, 320, CV_8UC3, cv::Scalar(160, 175, 150));
+        cv::circle(f, cv::Point(160 + (i % 5) - 2, 120 + ((i / 2) % 3) - 1), 36,
+                   cv::Scalar(50, 90, 140), 3, cv::LINE_AA);
+        vw.write(f);
+      }
+    }
+    const fs::path out_dir = tmp / "async_out";
+    os_pipeline_options_t popts{};
+    popts.recon_mode = 1;
+    popts.enable_visual_isp = 1;
+    popts.isp_preset = 1;
+    popts.enable_global_3a = 1;
+    std::vector<char> pjson(32768, 0);
+    int32_t written = 0;
+    int cb_calls = 0;
+    auto prog_cb = [](int32_t, int32_t, double, const char*, void* ud) {
+      ++(*reinterpret_cast<int*>(ud));
+    };
+    const os_status_t st = os_run_pipeline(vid.string().c_str(), out_dir.string().c_str(), &popts,
+                                           prog_cb, &cb_calls, pjson.data(),
+                                           static_cast<int32_t>(pjson.size()), &written);
+    const std::string pj(pjson.data());
+    Check(st == OS_OK && cb_calls >= 2 && pj.find("\"frames_processed\": 24") != std::string::npos &&
+              fs::is_regular_file(out_dir / "clean_output.mp4") &&
+              fs::is_regular_file(out_dir / "aligned_before.png") &&
+              fs::is_regular_file(out_dir / "after_preview.png"),
+          "Async 4-stage os_run_pipeline renders exact 24 frames with previews", pj);
+    fs::remove_all(tmp, ec);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -1550,6 +1711,7 @@ int main() {
   TestRecognizerPureLogicAndPackageGates();
   TestOrtRecognizerEndToEndAndFallback();
   TestMediaAdvisorAndSharedCApi();
+  TestGpuAcceleratorParityAndAsyncPipeline();
 
   if (g_failures == 0) {
     std::cout << "\nALL OPENSCOPY CORE TESTS PASSED.\n";

@@ -63,10 +63,16 @@ VideoFileSource::~VideoFileSource() { Close(); }
 
 bool VideoFileSource::Open() {
   Close();
-  // Prefer hardware-accelerated Media Foundation on Windows, fall back to default backend.
-  if (!cap_.open(file_path_, cv::CAP_MSMF)) {
-    if (!cap_.open(file_path_, cv::CAP_ANY)) {
-      return false;
+  // Prefer D3D11 hardware-accelerated Media Foundation on Windows, then default MSMF / generic fallback.
+  const std::vector<int> hw_params = {
+      cv::CAP_PROP_HW_ACCELERATION,
+      static_cast<int>(cv::VIDEO_ACCELERATION_D3D11),
+  };
+  if (!cap_.open(file_path_, cv::CAP_MSMF, hw_params)) {
+    if (!cap_.open(file_path_, cv::CAP_MSMF)) {
+      if (!cap_.open(file_path_, cv::CAP_ANY)) {
+        return false;
+      }
     }
   }
   meta_.width = static_cast<int>(cap_.get(cv::CAP_PROP_FRAME_WIDTH));
@@ -96,6 +102,17 @@ bool VideoFileSource::SkipFrame() {
     return false;
   }
   ++frame_idx_;
+  return true;
+}
+
+bool VideoFileSource::SeekFrame(int64_t target_frame_idx) {
+  if (!cap_.isOpened() || target_frame_idx < 0) {
+    return false;
+  }
+  if (!cap_.set(cv::CAP_PROP_POS_FRAMES, static_cast<double>(target_frame_idx))) {
+    return false;
+  }
+  frame_idx_ = target_frame_idx;
   return true;
 }
 
@@ -220,6 +237,14 @@ bool ImageSequenceSource::SkipFrame() {
     return false;
   }
   ++frame_idx_;
+  return true;
+}
+
+bool ImageSequenceSource::SeekFrame(int64_t target_frame_idx) {
+  if (target_frame_idx < 0 || static_cast<size_t>(target_frame_idx) >= files_.size()) {
+    return false;
+  }
+  frame_idx_ = target_frame_idx;
   return true;
 }
 

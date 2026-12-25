@@ -969,6 +969,7 @@ int CmdBench(int argc, char** argv) {
   std::cout << "Benchmark (" << meta.width << "x" << meta.height << ", " << count << " frames"
             << (use_simple ? (", SimpleISP:" + preset_str) : "")
             << (with_recognize ? ", +AsyncRecognize" : "") << "):\n"
+            << "  ISP Backend    : " << openscopy::SimpleMicroIsp::ActiveBackendName() << "\n"
             << "  P50 frame time : " << std::fixed << std::setprecision(2) << p50 << " ms\n"
             << "  P95 frame time : " << p95 << " ms (budget <= 16.67 ms for 60fps)\n"
             << "  Throughput     : " << fps << " fps\n"

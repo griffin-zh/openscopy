@@ -44,6 +44,7 @@ class VideoFileSource final : public IFrameSource {
   bool Open() override;
   bool NextFrame(FramePacket& out_frame) override;
   bool SkipFrame() override;
+  bool SeekFrame(int64_t target_frame_idx);
   VideoMetadata Metadata() const override;
   void Close() override;
 
@@ -64,6 +65,7 @@ class ImageSequenceSource final : public IFrameSource {
   bool Open() override;
   bool NextFrame(FramePacket& out_frame) override;
   bool SkipFrame() override;
+  bool SeekFrame(int64_t target_frame_idx);
   VideoMetadata Metadata() const override;
   void Close() override;
   const std::vector<std::string>& FilePaths() const { return files_; }

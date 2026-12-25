@@ -15,6 +15,7 @@ find_package(OpenCV REQUIRED COMPONENTS core imgproc imgcodecs videoio video)
 
 add_library(openscopy_core STATIC
     src/frame_source.cpp
+    src/gpu_accelerator.cpp
     src/micro_isp.cpp
     src/simple_isp.cpp
     src/focus_stacker.cpp

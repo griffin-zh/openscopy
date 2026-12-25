@@ -14,6 +14,7 @@
 #include <opencv2/video/tracking.hpp>
 
 #include "openscopy/frame_source.h"
+#include "openscopy/gpu_accelerator.h"
 #include "openscopy/micro_isp.h"
 
 namespace openscopy {
@@ -72,6 +73,10 @@ cv::Mat ProjectPcaGray32F(const cv::Mat& bgr, const cv::Vec3f& w) {
 }
 
 cv::Mat ComputeFocusEnergy(const cv::Mat& bgr, const cv::Vec3f& pca_w) {
+  cv::Mat gpu_energy;
+  if (GpuAccelerator::Instance().ComputeFocusEnergy(bgr, pca_w, gpu_energy)) {
+    return gpu_energy;
+  }
   const cv::Mat gray32 = ProjectPcaGray32F(bgr, pca_w);
   cv::Mat lap, gx, gy, grad_mag;
   cv::Laplacian(gray32, lap, CV_32F, 3);
@@ -701,8 +706,11 @@ FocusStackResult FocusStacker::StackFrames(const std::vector<cv::Mat>& frames,
           aligned.push_back(std::move(phot_bgr));
         } else {
           cv::Mat warped;
-          cv::warpAffine(phot_bgr, warped, full_w3(cv::Rect(0, 0, 3, 2)), phot_bgr.size(),
-                         cv::INTER_LINEAR | cv::WARP_INVERSE_MAP, cv::BORDER_REFLECT);
+          const cv::Mat w23 = full_w3(cv::Rect(0, 0, 3, 2));
+          if (!GpuAccelerator::Instance().WarpAffineBgr(phot_bgr, w23, warped, true, true)) {
+            cv::warpAffine(phot_bgr, warped, w23, phot_bgr.size(),
+                           cv::INTER_LINEAR | cv::WARP_INVERSE_MAP, cv::BORDER_REFLECT);
+          }
           aligned.push_back(std::move(warped));
         }
         kept_flags[i] = 1;
@@ -834,45 +842,52 @@ FocusStackResult FocusStacker::StackFrames(const std::vector<cv::Mat>& frames,
     z_smooth.convertTo(z_cont, CV_32F);
     cv::bilateralFilter(z_cont.clone(), z_cont, 9, 2.5, 5.0);
 
-    cv::Mat accum = cv::Mat::zeros(sz, CV_32FC3);
-    cv::Mat w_sum = cv::Mat::zeros(sz, CV_32F);
     constexpr float kSigmaZ = 1.6f;
-    for (int i = 0; i < m; ++i) {
-      cv::Mat dz = z_cont - static_cast<float>(i);
-      cv::Mat depth_w, energy_w;
-      cv::exp(-0.5f * dz.mul(dz) / (kSigmaZ * kSigmaZ), depth_w);
-      cv::multiply(energies[i], energies[i], energy_w);
-      cv::Mat w = depth_w.mul(energy_w + 1e-4f);
-      if (i != anchor_local && !frame_lock_masks[i].empty()) {
-        w.setTo(0.0f, frame_lock_masks[i] > 0);
+    if (!GpuAccelerator::Instance().FuseFocusDMap(aligned, energies, frame_lock_masks, z_cont,
+                                                  anchor_local, kSigmaZ, fused_full)) {
+      cv::Mat accum = cv::Mat::zeros(sz, CV_32FC3);
+      cv::Mat w_sum = cv::Mat::zeros(sz, CV_32F);
+      for (int i = 0; i < m; ++i) {
+        cv::Mat dz = z_cont - static_cast<float>(i);
+        cv::Mat depth_w, energy_w;
+        cv::exp(-0.5f * dz.mul(dz) / (kSigmaZ * kSigmaZ), depth_w);
+        cv::multiply(energies[i], energies[i], energy_w);
+        cv::Mat w = depth_w.mul(energy_w + 1e-4f);
+        if (i != anchor_local && !frame_lock_masks[i].empty()) {
+          w.setTo(0.0f, frame_lock_masks[i] > 0);
+        }
+        w += (i == anchor_local ? 1e-6f : 1e-8f);
+        cv::Mat f32, w3;
+        aligned[i].convertTo(f32, CV_32FC3);
+        cv::cvtColor(w, w3, cv::COLOR_GRAY2BGR);
+        accum += f32.mul(w3);
+        w_sum += w;
       }
-      w += (i == anchor_local ? 1e-6f : 1e-8f);
-      cv::Mat f32, w3;
-      aligned[i].convertTo(f32, CV_32FC3);
-      cv::cvtColor(w, w3, cv::COLOR_GRAY2BGR);
-      accum += f32.mul(w3);
-      w_sum += w;
+      cv::Mat w3_sum;
+      cv::cvtColor(w_sum, w3_sum, cv::COLOR_GRAY2BGR);
+      cv::divide(accum, w3_sum, accum);
+      accum.convertTo(fused_full, CV_8UC3);
     }
-    cv::Mat w3_sum;
-    cv::cvtColor(w_sum, w3_sum, cv::COLOR_GRAY2BGR);
-    cv::divide(accum, w3_sum, accum);
-    accum.convertTo(fused_full, CV_8UC3);
   } else {
     // PMax multi-scale Laplacian fusion with motion-lock suppression.
     const int min_dim = std::min(sz.width, sz.height);
     const int max_levels = std::max(1, static_cast<int>(std::floor(std::log2(min_dim))) - 3);
     const int levels = std::clamp(cfg.pyramid_levels, 1, max_levels);
 
-    std::vector<cv::Mat> weights(m);
-    cv::Mat weight_sum = cv::Mat::zeros(sz, CV_32F);
-    for (int i = 0; i < m; ++i) {
-      weights[i] = EnergyToWeight(energies[i]);
-      if (i != anchor_local && !frame_lock_masks[i].empty()) {
-        weights[i].setTo(1e-10f, frame_lock_masks[i] > 0);
+    std::vector<cv::Mat> weights;
+    if (!GpuAccelerator::Instance().ComputeFocusPMaxWeights(energies, frame_lock_masks,
+                                                            anchor_local, weights)) {
+      weights.resize(m);
+      cv::Mat weight_sum = cv::Mat::zeros(sz, CV_32F);
+      for (int i = 0; i < m; ++i) {
+        weights[i] = EnergyToWeight(energies[i]);
+        if (i != anchor_local && !frame_lock_masks[i].empty()) {
+          weights[i].setTo(1e-10f, frame_lock_masks[i] > 0);
+        }
+        weight_sum += weights[i];
       }
-      weight_sum += weights[i];
+      for (auto& w : weights) cv::divide(w, weight_sum, w);
     }
-    for (auto& w : weights) cv::divide(w, weight_sum, w);
 
     std::vector<cv::Mat> blended_pyr(levels);
     std::vector<cv::Mat> best_band_e(levels - 1);

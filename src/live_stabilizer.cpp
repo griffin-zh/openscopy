@@ -5,6 +5,8 @@
 
 #include <opencv2/imgproc.hpp>
 
+#include "openscopy/gpu_accelerator.h"
+
 namespace openscopy {
 
 LiveStabilizer::LiveStabilizer(StabilizerConfig cfg) : cfg_(cfg) {}
@@ -17,18 +19,20 @@ void LiveStabilizer::Reset() {
   initialized_ = false;
 }
 
-StabilizedFrame LiveStabilizer::Process(const cv::Mat& bgr) {
-  StabilizedFrame out;
-  if (bgr.empty()) return out;
+bool LiveStabilizer::ComputeWarp(const cv::Mat& bgr,
+                                 cv::Mat& out_warp_2x3,
+                                 cv::Point2d* out_shift,
+                                 double* out_zoom) {
+  if (bgr.empty()) return false;
 
   const double scale = std::min(1.0, 320.0 / static_cast<double>(std::max(bgr.cols, bgr.rows)));
-  cv::Mat gray, gray_small, gray_f;
-  cv::cvtColor(bgr, gray, cv::COLOR_BGR2GRAY);
+  cv::Mat bgr_small, gray_small, gray_f;
   if (scale < 1.0) {
-    cv::resize(gray, gray_small, cv::Size(), scale, scale, cv::INTER_AREA);
+    cv::resize(bgr, bgr_small, cv::Size(), scale, scale, cv::INTER_AREA);
   } else {
-    gray_small = gray;
+    bgr_small = bgr;
   }
+  cv::cvtColor(bgr_small, gray_small, cv::COLOR_BGR2GRAY);
   gray_small.convertTo(gray_f, CV_32F);
 
   const int max_shift_px =
@@ -67,7 +71,7 @@ StabilizedFrame LiveStabilizer::Process(const cv::Mat& bgr) {
   const double corr_y = std::clamp(smooth_trajectory_.y - raw_trajectory_.y,
                                    -static_cast<double>(max_shift_px),
                                    static_cast<double>(max_shift_px));
-  out.applied_shift = {corr_x, corr_y};
+  if (out_shift) *out_shift = {corr_x, corr_y};
 
   // Fuse translation compensation and isotropic center crop into one warpAffine pass.
   const double crop_frac = std::min(0.15, cfg_.max_shift_fraction);
@@ -77,9 +81,20 @@ StabilizedFrame LiveStabilizer::Process(const cv::Mat& bgr) {
   const double tx = cx - zoom * (cx - corr_x);
   const double ty = cy - zoom * (cy - corr_y);
 
-  cv::Mat warp = (cv::Mat_<double>(2, 3) << zoom, 0.0, tx, 0.0, zoom, ty);
-  cv::warpAffine(bgr, out.bgr, warp, bgr.size(), cv::INTER_LINEAR, cv::BORDER_REFLECT);
-  out.zoom_factor = zoom;
+  out_warp_2x3 = (cv::Mat_<double>(2, 3) << zoom, 0.0, tx, 0.0, zoom, ty);
+  if (out_zoom) *out_zoom = zoom;
+  return true;
+}
+
+StabilizedFrame LiveStabilizer::Process(const cv::Mat& bgr) {
+  StabilizedFrame out;
+  cv::Mat warp;
+  if (!ComputeWarp(bgr, warp, &out.applied_shift, &out.zoom_factor)) {
+    return out;
+  }
+  if (!GpuAccelerator::Instance().WarpAffineBgr(bgr, warp, out.bgr, false, true)) {
+    cv::warpAffine(bgr, out.bgr, warp, bgr.size(), cv::INTER_LINEAR, cv::BORDER_REFLECT);
+  }
   return out;
 }
 

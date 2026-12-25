@@ -165,10 +165,19 @@ class SimpleMicroIsp {
   const SceneObservation& GetSceneObservation() const;
   void ResetStreamingState();
 
-  // Executes the full 6-stage pipeline on one 8-bit BGR frame.
+  // Active execution backend label (e.g. "OpenCL (NVIDIA GeForce RTX 5060 Ti)" or "CPU").
+  static std::string ActiveBackendName();
+
+  // Executes the full 6-stage pipeline on one 8-bit BGR frame (auto-dispatches to GPU when available).
   cv::Mat ProcessFrame(const cv::Mat& bgr,
                        const SimpleIspConfig& cfg,
                        IspRunReport* out_report = nullptr);
+
+  // Executes optional forward affine warp (from LiveStabilizer) fused directly into the GPU ISP pass.
+  cv::Mat ProcessFrameFusedWarp(const cv::Mat& bgr,
+                                const SimpleIspConfig& cfg,
+                                const cv::Mat* forward_warp_2x3,
+                                IspRunReport* out_report = nullptr);
 
   // Utility: builds a horizontal contact sheet of all stage snapshots for visual QA.
   static cv::Mat RenderStageStrip(const std::vector<std::pair<std::string, cv::Mat>>& stages);

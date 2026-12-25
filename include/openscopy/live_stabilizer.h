@@ -22,6 +22,11 @@ class LiveStabilizer {
   explicit LiveStabilizer(StabilizerConfig cfg = {});
 
   void Reset();
+  // Computes 2x3 forward similarity warp & zoom without warping full-res pixels (for fused GPU ISP).
+  bool ComputeWarp(const cv::Mat& bgr,
+                   cv::Mat& out_warp_2x3,
+                   cv::Point2d* out_shift = nullptr,
+                   double* out_zoom = nullptr);
   StabilizedFrame Process(const cv::Mat& bgr);
 
  private:

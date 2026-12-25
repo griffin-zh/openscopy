@@ -13,6 +13,7 @@
 #include <opencv2/imgproc.hpp>
 
 #include "openscopy/frame_source.h"
+#include "openscopy/gpu_accelerator.h"
 
 namespace openscopy {
 
@@ -772,7 +773,8 @@ class ContrastTextureStage final : public IIspStage {
     // Run LDCI (CLAHE) on the denoised 1/2-scale base layer (4x faster and smoother tile blending).
     const float ldci_w =
         std::clamp(cfg.ldci_strength + (cfg.enable_pseudo_phase ? 0.30f : 0.0f), 0.0f, 0.85f);
-    cv::Mat y_ldci_full = y_base_full;
+    // Keep y_ldci_full independent from y_base_full so cv::resize does not overwrite base_row in place.
+    cv::Mat y_ldci_full;
     if (ldci_w > 1e-3f) {
       cv::Mat y_base_half_u8, clahe_half_u8, clahe_half_f, ldci_half_f;
       y_base_half.convertTo(y_base_half_u8, CV_8U, 255.0);
@@ -782,6 +784,8 @@ class ContrastTextureStage final : public IIspStage {
       clahe_half_u8.convertTo(clahe_half_f, CV_32F, 1.0 / 255.0);
       cv::addWeighted(y_base_half, 1.0 - ldci_w, clahe_half_f, ldci_w, 0.0, ldci_half_f);
       cv::resize(ldci_half_f, y_ldci_full, ch[0].size(), 0.0, 0.0, cv::INTER_LINEAR);
+    } else {
+      y_ldci_full = y_base_full;
     }
 
     // Optional oblique optical relief computed at 1/2 scale for transparent unstained organisms.
@@ -1154,7 +1158,15 @@ Global3AStats SimpleMicroIsp::EstimateGlobal3AFromFrames(const std::vector<cv::M
 
   for (size_t i = 0; i < frames.size(); ++i) {
     if (frames[i].empty()) continue;
-    cv::Mat lin = SrgbToLinearRgb32F(frames[i]);
+    // Downscale to <=320px before linearization since LSC (160px), 3A (200px), and CA (320px) all probe small frames.
+    cv::Mat s_bgr;
+    const double sc = std::min(1.0, 320.0 / static_cast<double>(std::max(frames[i].cols, frames[i].rows)));
+    if (sc < 1.0) {
+      cv::resize(frames[i], s_bgr, cv::Size(), sc, sc, cv::INTER_AREA);
+    } else {
+      s_bgr = frames[i];
+    }
+    cv::Mat lin = SrgbToLinearRgb32F(s_bgr);
 
     bool dark = false;
     cv::Mat grid = EstimateBlindLscGrid17x13(lin, &dark);
@@ -1213,30 +1225,51 @@ Global3AStats SimpleMicroIsp::EstimateGlobal3A(const std::string& video_path,
   if (!src.Open()) return {};
   const auto meta = src.Metadata();
   const int64_t total = std::max<int64_t>(1, meta.frame_count);
-  const int samples = std::clamp(max_samples, 4, 48);
+  const int samples = std::clamp(max_samples, 4, 32);
   const int64_t stride = std::max<int64_t>(1, total / samples);
 
   std::vector<cv::Mat> sampled;
   sampled.reserve(samples);
   FramePacket pkt;
-  int64_t idx = 0;
-  while (static_cast<int>(sampled.size()) < samples) {
-    if ((idx % stride) != 0) {
-      if (!src.SkipFrame()) break;
-      ++idx;
-      continue;
-    }
-    if (!src.NextFrame(pkt)) break;
+  auto push_sample = [&](cv::Mat&& frame) {
     if (crop_roi.width >= 16 && crop_roi.height >= 16) {
-      const cv::Rect clamped = crop_roi & cv::Rect(0, 0, pkt.bgr.cols, pkt.bgr.rows);
+      const cv::Rect clamped = crop_roi & cv::Rect(0, 0, frame.cols, frame.rows);
       if (clamped.width >= 16 && clamped.height >= 16) {
-        sampled.push_back(pkt.bgr(clamped).clone());
+        sampled.push_back(frame(clamped).clone());
+        return;
+      }
+    }
+    sampled.push_back(std::move(frame));
+  };
+
+  // Prefer direct keyframe seeking on long videos to avoid linear full-stream SkipFrame decoding.
+  bool seek_ok = (total > samples * 3);
+  if (seek_ok) {
+    for (int i = 0; i < samples; ++i) {
+      const int64_t target = std::min<int64_t>(total - 1, static_cast<int64_t>(i) * stride);
+      if (i > 0 && !src.SeekFrame(target)) {
+        seek_ok = false;
+        break;
+      }
+      if (!src.NextFrame(pkt)) break;
+      push_sample(std::move(pkt.bgr));
+    }
+  }
+  if (!seek_ok || sampled.size() < 3) {
+    sampled.clear();
+    src.Close();
+    if (!src.Open()) return {};
+    int64_t idx = 0;
+    while (static_cast<int>(sampled.size()) < samples) {
+      if ((idx % stride) != 0) {
+        if (!src.SkipFrame()) break;
         ++idx;
         continue;
       }
+      if (!src.NextFrame(pkt)) break;
+      push_sample(std::move(pkt.bgr));
+      ++idx;
     }
-    sampled.push_back(std::move(pkt.bgr));
-    ++idx;
   }
   src.Close();
   return EstimateGlobal3AFromFrames(sampled, cfg);
@@ -1286,11 +1319,188 @@ cv::Mat SimpleMicroIsp::RenderStageStrip(const std::vector<std::pair<std::string
   return strip;
 }
 
+std::string SimpleMicroIsp::ActiveBackendName() {
+  return GpuAccelerator::Instance().BackendLabel();
+}
+
 cv::Mat SimpleMicroIsp::ProcessFrame(const cv::Mat& bgr,
                                      const SimpleIspConfig& cfg,
                                      IspRunReport* out_report) {
+  return ProcessFrameFusedWarp(bgr, cfg, nullptr, out_report);
+}
+
+cv::Mat SimpleMicroIsp::ProcessFrameFusedWarp(const cv::Mat& bgr,
+                                              const SimpleIspConfig& cfg,
+                                              const cv::Mat* forward_warp_2x3,
+                                              IspRunReport* out_report) {
   if (bgr.empty()) return {};
   const auto t_start = std::chrono::steady_clock::now();
+  const bool do_dump = !cfg.debug_dump_dir.empty();
+
+  // Fast fused GPU path: runs optional stabilizer warp + all 6 ISP stages in one VRAM roundtrip.
+  if (!do_dump && cfg.virtual_stain_mode != 1 && !cfg.enable_focus_peaking &&
+      bgr.type() == CV_8UC3 && bgr.cols >= 16 && bgr.rows >= 16 &&
+      GpuAccelerator::Instance().IsAvailable()) {
+    GpuIspParams gp;
+    gp.enable_dpc = cfg.enable_dpc ? 1 : 0;
+    gp.dpc_threshold = cfg.dpc_threshold;
+    gp.enable_lsc = cfg.enable_lsc ? 1 : 0;
+    gp.lsc_strength = cfg.lsc_strength;
+    gp.enable_cac = cfg.enable_cac ? 1 : 0;
+    gp.cac_b_scale = cfg.cac_b_scale;
+    gp.cac_r_scale = cfg.cac_r_scale;
+    gp.cac_fringe_strength = cfg.cac_fringe_strength;
+    gp.enable_contrast_texture = cfg.enable_contrast_texture ? 1 : 0;
+    gp.luma_denoise_strength = cfg.luma_denoise_strength;
+    gp.ldci_strength = cfg.ldci_strength;
+    gp.texture_strength = cfg.texture_strength;
+    gp.enable_pseudo_phase = cfg.enable_pseudo_phase ? 1 : 0;
+    gp.enable_chroma_enhance = cfg.enable_chroma_enhance ? 1 : 0;
+    gp.chroma_denoise_strength = cfg.chroma_denoise_strength;
+    gp.saturation_gain = cfg.saturation_gain;
+    gp.enable_darkfield_black_floor = cfg.enable_darkfield_black_floor ? 1 : 0;
+    gp.darkfield_black_floor = cfg.darkfield_black_floor;
+    gp.virtual_stain_mode = cfg.virtual_stain_mode;
+
+    if (forward_warp_2x3 && forward_warp_2x3->rows == 2 && forward_warp_2x3->cols == 3) {
+      cv::Mat m64;
+      forward_warp_2x3->convertTo(m64, CV_64F);
+      const double a = m64.at<double>(0, 0), b = m64.at<double>(0, 1), tx = m64.at<double>(0, 2);
+      const double c = m64.at<double>(1, 0), d = m64.at<double>(1, 1), ty = m64.at<double>(1, 2);
+      const double det = a * d - b * c;
+      if (std::abs(det) > 1e-12) {
+        const double inv = 1.0 / det;
+        gp.enable_warp = 1;
+        gp.inv_m00 = static_cast<float>(d * inv);
+        gp.inv_m01 = static_cast<float>(-b * inv);
+        gp.inv_m10 = static_cast<float>(-c * inv);
+        gp.inv_m11 = static_cast<float>(a * inv);
+        gp.inv_m02 = static_cast<float>(-(gp.inv_m00 * tx + gp.inv_m01 * ty));
+        gp.inv_m12 = static_cast<float>(-(gp.inv_m10 * tx + gp.inv_m11 * ty));
+      }
+    }
+
+    // Resolve LSC grid, lateral CA scales, and 3A gains from cached Global3A (zero full-frame CPU scan)
+    // or downscaled probe when running un-locked streaming EMA.
+    cv::Mat temp_lsc_grid;
+    const cv::Mat* lsc_ptr = nullptr;
+    cv::Mat small_lin;
+    auto ensure_small_lin = [&]() -> const cv::Mat& {
+      if (small_lin.empty()) {
+        const double sc = std::min(1.0, 200.0 / static_cast<double>(std::max(bgr.cols, bgr.rows)));
+        cv::Mat s_bgr;
+        if (sc < 1.0) cv::resize(bgr, s_bgr, cv::Size(), sc, sc, cv::INTER_AREA);
+        else s_bgr = bgr;
+        small_lin = SrgbToLinearRgb32F(s_bgr);
+      }
+      return small_lin;
+    };
+
+    bool frame_dark = false;
+    if (cfg.enable_lsc) {
+      if (!flat_gain_map_32f_.empty()) {
+        lsc_ptr = &flat_gain_map_32f_;
+        gp.has_lsc_grid = 1;
+      } else if (cfg.enable_blind_lsc) {
+        if (global_3a_.valid && !global_3a_.blind_lsc_gain_17x13.empty()) {
+          frame_dark = global_3a_.is_darkfield;
+          if (!frame_dark) {
+            lsc_ptr = &global_3a_.blind_lsc_gain_17x13;
+            gp.has_lsc_grid = 1;
+          }
+        } else {
+          temp_lsc_grid = EstimateBlindLscGrid17x13(ensure_small_lin(), &frame_dark);
+          if (!frame_dark) {
+            lsc_ptr = &temp_lsc_grid;
+            gp.has_lsc_grid = 1;
+          }
+        }
+      }
+    }
+
+    if (cfg.enable_cac && cfg.cac_auto_lateral) {
+      if (global_3a_.valid) {
+        gp.cac_b_scale = global_3a_.cac_b_scale;
+        gp.cac_r_scale = global_3a_.cac_r_scale;
+      } else {
+        std::vector<cv::Mat> ch(3);
+        cv::split(ensure_small_lin(), ch);
+        gp.cac_b_scale = EstimateLateralChannelScale(ch[0], ch[1]);
+        gp.cac_r_scale = EstimateLateralChannelScale(ch[2], ch[1]);
+      }
+    }
+
+    double ae_gain = 1.0;
+    cv::Vec3d awb_gains(1.0, 1.0, 1.0);
+    if (cfg.enable_ae || cfg.enable_awb) {
+      if (cfg.global_3a_lock && global_3a_.valid) {
+        frame_dark = global_3a_.is_darkfield;
+        if (cfg.enable_ae) ae_gain = global_3a_.ae_gain;
+        if (cfg.enable_awb) awb_gains = global_3a_.awb_gains;
+      } else {
+        const auto probe = ProbeLinear3A(ensure_small_lin(), cfg.target_luma);
+        frame_dark = probe.is_darkfield;
+        const double cur_ae = cfg.enable_ae ? probe.ae_gain : 1.0;
+        const cv::Vec3d cur_awb = cfg.enable_awb ? probe.awb_gains : cv::Vec3d(1.0, 1.0, 1.0);
+        if (!ema_initialized_) {
+          ema_ae_gain_ = cur_ae;
+          ema_awb_gains_ = cur_awb;
+          ema_initialized_ = true;
+        } else {
+          const double alpha = std::clamp(cfg.ema_alpha, 0.01, 1.0);
+          if (std::abs(cur_ae - ema_ae_gain_) > 0.02) {
+            ema_ae_gain_ = (1.0 - alpha) * ema_ae_gain_ + alpha * cur_ae;
+          }
+          for (int c = 0; c < 3; ++c) {
+            if (std::abs(cur_awb[c] - ema_awb_gains_[c]) > 0.015) {
+              ema_awb_gains_[c] = (1.0 - alpha) * ema_awb_gains_[c] + alpha * cur_awb[c];
+            }
+          }
+        }
+        ae_gain = ema_ae_gain_;
+        awb_gains = ema_awb_gains_;
+      }
+    }
+    gp.frame_is_darkfield = frame_dark ? 1 : 0;
+
+    const double ev_scale = std::exp2(std::clamp(static_cast<double>(cfg.exposure_ev), -2.0, 2.0));
+    const double temp = std::clamp(static_cast<double>(cfg.wb_temperature), -1.0, 1.0);
+    const double tint = std::clamp(static_cast<double>(cfg.wb_tint), -1.0, 1.0);
+    const double b_trim = (1.0 - 0.35 * temp) * (1.0 + 0.125 * tint);
+    const double g_trim = (1.0 - 0.25 * tint);
+    const double r_trim = (1.0 + 0.35 * temp) * (1.0 + 0.125 * tint);
+    gp.gain_b = static_cast<float>(ae_gain * ev_scale * awb_gains[0] * b_trim);
+    gp.gain_g = static_cast<float>(ae_gain * ev_scale * awb_gains[1] * g_trim);
+    gp.gain_r = static_cast<float>(ae_gain * ev_scale * awb_gains[2] * r_trim);
+
+    cv::Mat gpu_out;
+    if (GpuAccelerator::Instance().RunSimpleIsp(bgr, gp, lsc_ptr, gpu_out)) {
+      if (out_report) {
+        IspRunReport rep;
+        rep.ok = true;
+        rep.total_ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start)
+                .count();
+        int active_cnt = 0;
+        for (const auto& st : stages_) {
+          if (st->IsEnabled(cfg)) ++active_cnt;
+        }
+        const double share_ms = active_cnt > 0 ? (rep.total_ms / active_cnt) : 0.0;
+        for (const auto& st : stages_) {
+          const bool ex = st->IsEnabled(cfg);
+          rep.stage_timings.push_back({st->Name(), ex ? share_ms : 0.0, ex});
+        }
+        *out_report = std::move(rep);
+      }
+      return gpu_out;
+    }
+  }
+
+  // CPU fallback path (also used for per-stage debug dumps and virtual Rheinberg/Focus Peaking).
+  cv::Mat src_cpu = bgr;
+  if (forward_warp_2x3 && forward_warp_2x3->rows == 2 && forward_warp_2x3->cols == 3) {
+    cv::warpAffine(bgr, src_cpu, *forward_warp_2x3, bgr.size(), cv::INTER_LINEAR, cv::BORDER_REFLECT);
+  }
 
   IspRunReport rep;
   IspFrameContext ctx;
@@ -1302,16 +1512,15 @@ cv::Mat SimpleMicroIsp::ProcessFrame(const cv::Mat& bgr,
   ctx.ema_ae_gain = &ema_ae_gain_;
   ctx.ema_awb_gains = &ema_awb_gains_;
 
-  const bool do_dump = !cfg.debug_dump_dir.empty();
   std::vector<std::pair<std::string, cv::Mat>> dumps;
   if (do_dump) {
     fs::create_directories(cfg.debug_dump_dir);
-    dumps.emplace_back("00_input", bgr.clone());
-    cv::imwrite(cfg.debug_dump_dir + "/00_input.png", bgr);
+    dumps.emplace_back("00_input", src_cpu.clone());
+    cv::imwrite(cfg.debug_dump_dir + "/00_input.png", src_cpu);
   }
 
   // Stage 0: Linearize 8-bit sRGB to linear light RGB (CV_32FC3).
-  cv::Mat cur = SrgbToLinearRgb32F(bgr);
+  cv::Mat cur = SrgbToLinearRgb32F(src_cpu);
 
   for (const auto& stage : stages_) {
     const auto ts0 = std::chrono::steady_clock::now();
