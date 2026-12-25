@@ -1,0 +1,1293 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math' as math;
+import 'package:material_ui/material_ui.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
+import 'package:path/path.dart' as p;
+
+import '../ffi/openscope_engine.dart';
+import '../models/triage_models.dart';
+import '../state/workbench_controller.dart';
+
+// Central workstation media stage:
+// - Single video playback before rendering;
+// - Dual-video synchronized comparison (Side-by-Side or Live Split-Wipe) with a single Shared Seek Bar
+//   once an enhanced video output is produced;
+// - Live <50ms single-frame A/B split-wipe preview when tuning Camera-Raw Micro-ISP sliders.
+class ComparisonViewer extends StatefulWidget {
+  const ComparisonViewer({
+    super.key,
+    required this.controller,
+    required this.onCalibrateFromRuler,
+    this.enableEmbeddedVideoPlayer = true,
+  });
+
+  final WorkbenchController controller;
+  final ValueChanged<double> onCalibrateFromRuler;
+  final bool enableEmbeddedVideoPlayer;
+
+  @override
+  State<ComparisonViewer> createState() => _ComparisonViewerState();
+}
+
+class _ComparisonViewerState extends State<ComparisonViewer> {
+  double _split = 0.5;
+  double _speed = 1.0;
+  bool _loop = true;
+
+  Player? _rawPlayer;
+  VideoController? _rawVideoCtrl;
+  Player? _enhPlayer;
+  VideoController? _enhVideoCtrl;
+
+  String _loadedRawPath = '';
+  String _loadedEnhPath = '';
+  String _playerError = '';
+
+  bool _playing = false;
+  Duration _rawPos = Duration.zero;
+  Duration _rawDur = Duration.zero;
+  Duration _enhPos = Duration.zero;
+  Duration _enhDur = Duration.zero;
+  DateTime _lastSyncCheck = DateTime.fromMillisecondsSinceEpoch(0);
+
+  final List<StreamSubscription<dynamic>> _subs = [];
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.enableEmbeddedVideoPlayer) {
+      final rawPl = Player();
+      final enhPl = Player();
+      _rawPlayer = rawPl;
+      _enhPlayer = enhPl;
+      _rawVideoCtrl = VideoController(rawPl);
+      _enhVideoCtrl = VideoController(enhPl);
+
+      _subs.addAll([
+        rawPl.stream.position.listen((d) {
+          _rawPos = d;
+          if (!widget.controller.canDualCompareVideos && mounted) {
+            setState(() {});
+            widget.controller.onPlaybackClockTick(d.inMilliseconds * 0.001);
+          }
+        }),
+        rawPl.stream.duration.listen((d) {
+          if (mounted) setState(() => _rawDur = d);
+        }),
+        rawPl.stream.playing.listen((p) {
+          if (!widget.controller.canDualCompareVideos && mounted) {
+            setState(() => _playing = p);
+          }
+        }),
+        rawPl.stream.error.listen(_onMpvError),
+        enhPl.stream.position.listen((d) {
+          _enhPos = d;
+          if (widget.controller.canDualCompareVideos && mounted) {
+            setState(() {});
+            widget.controller.onPlaybackClockTick(d.inMilliseconds * 0.001);
+            _guardDualSync();
+          }
+        }),
+        enhPl.stream.duration.listen((d) {
+          if (mounted) setState(() => _enhDur = d);
+        }),
+        enhPl.stream.playing.listen((p) {
+          if (widget.controller.canDualCompareVideos && mounted) {
+            setState(() => _playing = p);
+          }
+        }),
+        enhPl.stream.error.listen(_onMpvError),
+      ]);
+    }
+    widget.controller.addListener(_syncMediaSources);
+    _syncMediaSources();
+  }
+
+  void _onMpvError(String err) {
+    stderr.writeln('media_kit stream error: $err');
+    if (mounted && err.trim().isNotEmpty) {
+      setState(() => _playerError = err.trim());
+    }
+  }
+
+  bool get _isDualActive => widget.controller.canDualCompareVideos;
+
+  // Keeps slave (_rawPlayer) locked to master (_enhPlayer) along normalized timeline progress.
+  void _guardDualSync() {
+    if (!_isDualActive || !_playing) return;
+    final now = DateTime.now();
+    if (now.difference(_lastSyncCheck).inMilliseconds < 280) return;
+    _lastSyncCheck = now;
+
+    final mDur = _enhDur.inMilliseconds;
+    final sDur = _rawDur.inMilliseconds;
+    if (mDur <= 100 || sDur <= 100) return;
+
+    final sameSpan = (mDur - sDur).abs() <= 400;
+    final targetSlaveMs = sameSpan
+        ? _enhPos.inMilliseconds.clamp(0, sDur)
+        : ((_enhPos.inMilliseconds / mDur).clamp(0.0, 1.0) * sDur).round();
+    final driftMs = (_rawPos.inMilliseconds - targetSlaveMs).abs();
+    final toleranceMs = sameSpan ? 55 : 180;
+    if (driftMs > toleranceMs) {
+      _rawPlayer?.seek(Duration(milliseconds: targetSlaveMs));
+    }
+  }
+
+  void _syncMediaSources() {
+    final rawPl = _rawPlayer;
+    final enhPl = _enhPlayer;
+    if (rawPl == null || enhPl == null) return;
+
+    final rawTarget = widget.controller.originalPlayableVideoPath;
+    final enhTarget = widget.controller.enhancedPlayableVideoPath;
+    final dual = rawTarget.isNotEmpty && enhTarget.isNotEmpty;
+
+    final rawChanged = rawTarget != _loadedRawPath;
+    final enhChanged = enhTarget != _loadedEnhPath;
+    if (!rawChanged && !enhChanged) return;
+
+    if (_playerError.isNotEmpty && mounted) {
+      setState(() => _playerError = '');
+    }
+
+    _loadedRawPath = rawTarget;
+    _loadedEnhPath = enhTarget;
+    unawaited(_reopenPlayers(rawPl, enhPl, rawTarget, enhTarget, dual));
+  }
+
+  Future<void> _reopenPlayers(
+    Player rawPl,
+    Player enhPl,
+    String rawTarget,
+    String enhTarget,
+    bool dual,
+  ) async {
+    try {
+      if (dual) {
+        // Mute reference raw stream so dual playback never produces audio echo.
+        await rawPl.setVolume(0.0);
+        await enhPl.setVolume(100.0);
+        await Future.wait([
+          rawPl.open(Media(rawTarget), play: false),
+          enhPl.open(Media(enhTarget), play: false),
+        ]);
+        final mode = _loop ? PlaylistMode.single : PlaylistMode.none;
+        await Future.wait([
+          rawPl.setPlaylistMode(mode),
+          enhPl.setPlaylistMode(mode),
+          rawPl.setRate(_speed),
+          enhPl.setRate(_speed),
+        ]);
+        await Future.wait([rawPl.play(), enhPl.play()]);
+      } else if (rawTarget.isNotEmpty) {
+        await enhPl.stop();
+        await rawPl.setVolume(100.0);
+        await rawPl.open(Media(rawTarget), play: true);
+        await rawPl.setPlaylistMode(_loop ? PlaylistMode.single : PlaylistMode.none);
+        await rawPl.setRate(_speed);
+      } else {
+        await Future.wait([rawPl.stop(), enhPl.stop()]);
+      }
+    } catch (e) {
+      stderr.writeln('media_kit reopen failed: $e');
+      if (mounted) setState(() => _playerError = '$e');
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_syncMediaSources);
+    for (final s in _subs) {
+      s.cancel();
+    }
+    _rawPlayer?.dispose();
+    _enhPlayer?.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pauseAll() async {
+    await Future.wait([
+      if (_rawPlayer != null) _rawPlayer!.pause(),
+      if (_enhPlayer != null) _enhPlayer!.pause(),
+    ]);
+  }
+
+  Future<void> _playAll() async {
+    if (_isDualActive) {
+      await Future.wait([
+        if (_rawPlayer != null) _rawPlayer!.play(),
+        if (_enhPlayer != null) _enhPlayer!.play(),
+      ]);
+    } else {
+      await _rawPlayer?.play();
+    }
+  }
+
+  Future<void> _togglePlayPause() async {
+    final c = widget.controller;
+    if (c.displayMode != ViewportDisplayMode.videoPlayer) {
+      c.setDisplayMode(ViewportDisplayMode.videoPlayer);
+      await _playAll();
+      return;
+    }
+    if (_playing) {
+      await _pauseAll();
+    } else {
+      await _playAll();
+    }
+  }
+
+  Future<void> _enterFrameTuningPreview() async {
+    await _pauseAll();
+    await widget.controller.refreshPausedFramePreview(switchToFrameCompare: true);
+  }
+
+  void _seekSharedProgress(double norm01) {
+    final clamped = norm01.clamp(0.0, 1.0);
+    final masterTotal = _masterDurationMs;
+    final masterMs = (clamped * masterTotal).round();
+    if (_isDualActive) {
+      final rawTotal = _rawDur.inMilliseconds > 0 ? _rawDur.inMilliseconds : masterTotal;
+      final rawMs = (clamped * rawTotal).round();
+      _enhPlayer?.seek(Duration(milliseconds: masterMs));
+      _rawPlayer?.seek(Duration(milliseconds: rawMs));
+    } else {
+      _rawPlayer?.seek(Duration(milliseconds: masterMs));
+    }
+    widget.controller.updatePlaybackPositionSec(masterMs * 0.001);
+  }
+
+  void _seekMasterSeconds(double sec) {
+    final totalMs = _masterDurationMs;
+    if (totalMs <= 0) return;
+    _seekSharedProgress((sec * 1000.0) / totalMs);
+  }
+
+  Future<void> _stepFrame(int deltaFrames) async {
+    final fps = (widget.controller.triage?.fps ?? 30.0) > 1.0
+        ? widget.controller.triage!.fps
+        : 30.0;
+    final totalMs = _masterDurationMs;
+    if (totalMs <= 0) return;
+    final curMs = _masterPositionMs;
+    final stepMs = (1000.0 / fps * deltaFrames).round();
+    final nextMs = (curMs + stepMs).clamp(0, totalMs);
+    await _pauseAll();
+    _seekSharedProgress(nextMs / totalMs);
+  }
+
+  int get _masterDurationMs {
+    if (_isDualActive && _enhDur.inMilliseconds > 0) return _enhDur.inMilliseconds;
+    if (_rawDur.inMilliseconds > 0) return _rawDur.inMilliseconds;
+    final d = widget.controller.triage?.durationSec ?? 0.0;
+    return (d * 1000).round();
+  }
+
+  int get _masterPositionMs {
+    if (_rawPlayer == null) return (widget.controller.playbackPositionSec * 1000).round();
+    final raw = _isDualActive ? _enhPos.inMilliseconds : _rawPos.inMilliseconds;
+    final maxMs = _masterDurationMs;
+    return raw.clamp(0, maxMs > 0 ? maxMs : 3600000);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.controller;
+    final out = c.lastOutput;
+    final tr = c.triage;
+
+    final beforePath = c.compareBeforePath;
+    final afterPath = c.compareAfterPath;
+    final hasBefore = beforePath.isNotEmpty && File(beforePath).existsSync();
+    final hasAfter = afterPath.isNotEmpty && File(afterPath).existsSync();
+
+    final rawVideo = c.originalPlayableVideoPath;
+    final canPlayVideo = rawVideo.isNotEmpty || c.hasEnhancedVideoOutput;
+    final dualVideoReady = c.canDualCompareVideos;
+
+    var mode = c.displayMode;
+    if (mode == ViewportDisplayMode.videoPlayer && !canPlayVideo) {
+      mode = ViewportDisplayMode.splitCompare;
+    }
+
+    final aiRes = out?.aiResults ?? const AiRecognitionResults();
+    final curPosMs = _masterPositionMs.toDouble();
+    final activeBoxes = c.showAiOverlay
+        ? aiRes.boxesAtMs(curPosMs, isStaticImage: !(out?.isVideoOutput ?? canPlayVideo))
+        : const <DetectionBox>[];
+
+    return Column(
+      children: [
+        // 1. Clean Modality-Aware Viewport Sub-Toolbar (NO 3D Depth Map, NO hidden Still Tabs)
+        Container(
+          height: 40,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          decoration: const BoxDecoration(
+            color: Color(0xFF141820),
+            border: Border(bottom: BorderSide(color: Color(0xFF262C38))),
+          ),
+          child: LayoutBuilder(
+            builder: (context, constraints) => SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minWidth: constraints.maxWidth),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (canPlayVideo && dualVideoReady) ...[
+                          SegmentedButton<VideoCompareLayout>(
+                            showSelectedIcon: false,
+                            style: const ButtonStyle(visualDensity: VisualDensity.compact),
+                            segments: const [
+                              ButtonSegment(
+                                value: VideoCompareLayout.sideBySide,
+                                label: Text('双视频并排同步', style: TextStyle(fontSize: 12)),
+                              ),
+                              ButtonSegment(
+                                value: VideoCompareLayout.splitWipe,
+                                label: Text('滑动分割同步', style: TextStyle(fontSize: 12)),
+                              ),
+                              ButtonSegment(
+                                value: VideoCompareLayout.singleEnhanced,
+                                label: Text('仅播成片', style: TextStyle(fontSize: 12)),
+                              ),
+                              ButtonSegment(
+                                value: VideoCompareLayout.singleOriginal,
+                                label: Text('仅播原片', style: TextStyle(fontSize: 12)),
+                              ),
+                            ],
+                            selected: {c.videoCompareLayout},
+                            onSelectionChanged: (s) => c.setVideoCompareLayout(s.first),
+                          ),
+                          const SizedBox(width: 8),
+                        ] else if (canPlayVideo) ...[
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF19212E),
+                              borderRadius: BorderRadius.circular(4),
+                              border: Border.all(color: const Color(0xFF2A3648)),
+                            ),
+                            child: Text(
+                              mode == ViewportDisplayMode.videoPlayer
+                                  ? '原视频实时预览'
+                                  : '单帧 Micro-ISP 调色对比预览',
+                              style: const TextStyle(fontSize: 12, color: Color(0xFFCBD5E1)),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                        ],
+                        if (canPlayVideo)
+                          mode == ViewportDisplayMode.splitCompare
+                              ? FilledButton.tonalIcon(
+                                  key: const Key('btn_return_video'),
+                                  onPressed: () {
+                                    c.setDisplayMode(ViewportDisplayMode.videoPlayer);
+                                    _playAll();
+                                  },
+                                  style: FilledButton.styleFrom(
+                                    padding:
+                                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                    minimumSize: Size.zero,
+                                  ),
+                                  icon: const Icon(Icons.play_circle_outline, size: 15),
+                                  label: const Text('返回视频播放', style: TextStyle(fontSize: 12)),
+                                )
+                              : OutlinedButton.icon(
+                                  key: const Key('btn_frame_ab_preview'),
+                                  onPressed: _enterFrameTuningPreview,
+                                  style: OutlinedButton.styleFrom(
+                                    padding:
+                                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                    minimumSize: Size.zero,
+                                  ),
+                                  icon: const Icon(Icons.tune, size: 14),
+                                  label: const Text('当前帧调色 A/B 预览', style: TextStyle(fontSize: 12)),
+                                ),
+                      ],
+                    ),
+                    const SizedBox(width: 10),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (c.hasStaticResultOutput) ...[
+                          FilledButton.tonalIcon(
+                            key: const Key('btn_reopen_static_modal'),
+                            onPressed: c.openStaticResultModal,
+                            style: FilledButton.styleFrom(
+                              backgroundColor: const Color(0xFF123047),
+                              foregroundColor: const Color(0xFF7DD3FC),
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                              minimumSize: Size.zero,
+                            ),
+                            icon: const Icon(Icons.layers_outlined, size: 15),
+                            label: const Text('查看全焦面成片弹窗 ↗', style: TextStyle(fontSize: 12)),
+                          ),
+                          const SizedBox(width: 8),
+                        ],
+                        FilterChip(
+                          key: const Key('btn_toggle_ruler'),
+                          selected: c.rulerActive,
+                          label: const Text('画布标尺', style: TextStyle(fontSize: 12)),
+                          visualDensity: VisualDensity.compact,
+                          onSelected: (_) => c.toggleRulerTool(),
+                        ),
+                        const SizedBox(width: 6),
+                        ValueListenableBuilder<LiveRecognitionSnapshot>(
+                          valueListenable: c.liveRoiNotifier,
+                          builder: (context, snap, _) {
+                            final cnt = activeBoxes.isNotEmpty
+                                ? activeBoxes.length
+                                : snap.boxes.length;
+                            final badge = c.showAiOverlay && snap.provider.isNotEmpty
+                                ? '实时ROI (${snap.provider}${cnt > 0 ? " · $cnt" : ""})'
+                                : '实时AI画框';
+                            return FilterChip(
+                              key: const Key('btn_toggle_ai_overlay'),
+                              selected: c.showAiOverlay,
+                              label: Text(badge, style: const TextStyle(fontSize: 12)),
+                              visualDensity: VisualDensity.compact,
+                              onSelected: (_) => c.toggleAiOverlay(),
+                            );
+                          },
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+
+        // 2. Main Media Canvas
+        Expanded(
+          child: Container(
+            color: const Color(0xFF080A0D),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                _buildPrimaryStage(
+                  c: c,
+                  mode: mode,
+                  canPlayVideo: canPlayVideo,
+                  dualVideoReady: dualVideoReady,
+                  hasBefore: hasBefore,
+                  hasAfter: hasAfter,
+                  beforePath: beforePath,
+                  afterPath: afterPath,
+                  activeBoxes: activeBoxes,
+                ),
+                if (c.rulerActive)
+                  RulerOverlayWidget(
+                    controller: c,
+                    onCalibrate: () => widget.onCalibrateFromRuler(c.rulerDistancePx),
+                  ),
+              ],
+            ),
+          ),
+        ),
+
+        // 3. Shared Video Transport Dock (controls single or synchronized dual video players)
+        if (canPlayVideo) _buildSharedVideoTransportDock(c, tr, aiRes, dualVideoReady),
+
+        // 4. Video Output Summary & Export Action Bar (for video outputs; static outputs use popup modal)
+        if (out != null && out.ok && out.isVideoOutput) _buildOutputActionBar(out, aiRes),
+      ],
+    );
+  }
+
+  Widget _buildPrimaryStage({
+    required WorkbenchController c,
+    required ViewportDisplayMode mode,
+    required bool canPlayVideo,
+    required bool dualVideoReady,
+    required bool hasBefore,
+    required bool hasAfter,
+    required String beforePath,
+    required String afterPath,
+    required List<DetectionBox> activeBoxes,
+  }) {
+    if (mode == ViewportDisplayMode.videoPlayer && canPlayVideo) {
+      if (_rawVideoCtrl != null && _enhVideoCtrl != null) {
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            _buildVideoLayout(c, dualVideoReady, activeBoxes),
+            if (_playerError.isNotEmpty)
+              Positioned(
+                left: 12,
+                right: 12,
+                bottom: 12,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: const Color(0xD9451A1A),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: Text(
+                    '播放器异常：$_playerError',
+                    style: const TextStyle(fontSize: 12, color: Color(0xFFFECACA)),
+                  ),
+                ),
+              ),
+          ],
+        );
+      }
+
+      // Headless widget-test fallback when embedded native Direct3D mpv texture is disabled.
+      final label = dualVideoReady
+          ? '双视频共享进度条同步对比就绪 (${c.videoCompareLayout.name})'
+          : '视频源已就绪：${p.basename(c.originalPlayableVideoPath)}';
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          Center(
+            child: Text(label, style: const TextStyle(fontSize: 13, color: Color(0xFF9AA3B2))),
+          ),
+          if (c.showAiOverlay)
+            ValueListenableBuilder<LiveRecognitionSnapshot>(
+              valueListenable: c.liveRoiNotifier,
+              builder: (context, snap, _) {
+                final boxes = activeBoxes.isNotEmpty ? activeBoxes : snap.boxes;
+                if (boxes.isEmpty) return const SizedBox.shrink();
+                return IgnorePointer(
+                  child: CustomPaint(
+                    key: const Key('live_roi_overlay_paint'),
+                    painter: AiBoxesOverlayPainter(
+                      boxes: boxes,
+                      mediaWidth: snap.videoWidth > 0 ? snap.videoWidth : c.activeImageWidth,
+                      mediaHeight: snap.videoHeight > 0 ? snap.videoHeight : c.activeImageHeight,
+                    ),
+                  ),
+                );
+              },
+            ),
+        ],
+      );
+    }
+
+    if (!hasBefore && !hasAfter) {
+      return const Center(
+        child: Text('暂无可显示预览帧', style: TextStyle(fontSize: 13, color: Color(0xFF8B95A5))),
+      );
+    }
+
+    final child = Stack(
+      fit: StackFit.expand,
+      children: [
+        _buildFrameAbSplitCanvas(beforePath, afterPath),
+        if (c.showAiOverlay)
+          ValueListenableBuilder<LiveRecognitionSnapshot>(
+            valueListenable: c.liveRoiNotifier,
+            builder: (context, snap, _) {
+              final boxes = activeBoxes.isNotEmpty ? activeBoxes : snap.boxes;
+              if (boxes.isEmpty) return const SizedBox.shrink();
+              return IgnorePointer(
+                child: CustomPaint(
+                  painter: AiBoxesOverlayPainter(
+                    boxes: boxes,
+                    mediaWidth: c.activeImageWidth,
+                    mediaHeight: c.activeImageHeight,
+                  ),
+                ),
+              );
+            },
+          ),
+      ],
+    );
+    if (c.rulerActive) return child;
+    return InteractiveViewer(minScale: 1.0, maxScale: 6.0, child: child);
+  }
+
+  Widget _buildVideoLayout(
+    WorkbenchController c,
+    bool dualVideoReady,
+    List<DetectionBox> activeBoxes,
+  ) {
+    Widget rawLiveOverlay() {
+      if (!c.showAiOverlay) return const SizedBox.shrink();
+      return ValueListenableBuilder<LiveRecognitionSnapshot>(
+        valueListenable: c.liveRoiNotifier,
+        builder: (context, snap, _) {
+          if (snap.boxes.isEmpty) return const SizedBox.shrink();
+          final mw = snap.videoWidth > 0 ? snap.videoWidth : (c.triage?.width ?? 0);
+          final mh = snap.videoHeight > 0 ? snap.videoHeight : (c.triage?.height ?? 0);
+          return IgnorePointer(
+            child: CustomPaint(
+              key: const Key('live_roi_overlay_paint'),
+              painter: AiBoxesOverlayPainter(
+                boxes: snap.boxes,
+                mediaWidth: mw,
+                mediaHeight: mh,
+              ),
+            ),
+          );
+        },
+      );
+    }
+
+    Widget rawView({bool showLiveRoi = true}) => Stack(
+          fit: StackFit.expand,
+          children: [
+            Video(
+              controller: _rawVideoCtrl!,
+              controls: NoVideoControls,
+              wakelock: false,
+              pauseUponEnteringBackgroundMode: false,
+            ),
+            if (showLiveRoi) rawLiveOverlay(),
+          ],
+        );
+
+    Widget enhViewWithBoxes() => Stack(
+          fit: StackFit.expand,
+          children: [
+            Video(
+              controller: _enhVideoCtrl!,
+              controls: NoVideoControls,
+              wakelock: false,
+              pauseUponEnteringBackgroundMode: false,
+            ),
+            if (activeBoxes.isNotEmpty)
+              IgnorePointer(
+                child: CustomPaint(
+                  painter: AiBoxesOverlayPainter(
+                    boxes: activeBoxes,
+                    mediaWidth: c.lastOutput?.outputWidth ?? c.activeImageWidth,
+                    mediaHeight: c.lastOutput?.outputHeight ?? c.activeImageHeight,
+                  ),
+                ),
+              )
+            else if (!(c.lastOutput?.eyepieceCropped ?? false))
+              rawLiveOverlay(),
+          ],
+        );
+
+    if (!dualVideoReady) {
+      return rawView(showLiveRoi: true);
+    }
+
+    switch (c.videoCompareLayout) {
+      case VideoCompareLayout.singleEnhanced:
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            enhViewWithBoxes(),
+            const Positioned(right: 12, top: 12, child: StageCornerTag('增强成片视频', accent: true)),
+          ],
+        );
+      case VideoCompareLayout.singleOriginal:
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            rawView(),
+            const Positioned(left: 12, top: 12, child: StageCornerTag('原始输入视频')),
+          ],
+        );
+      case VideoCompareLayout.splitWipe:
+        return LayoutBuilder(
+          builder: (context, constraints) {
+            final w = math.max(1.0, constraints.maxWidth);
+            final dividerX = (w * _split).clamp(24.0, math.max(24.0, w - 24.0));
+            return GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onHorizontalDragUpdate: (d) {
+                setState(() => _split = (d.localPosition.dx / w).clamp(0.05, 0.95));
+              },
+              onTapDown: (d) {
+                setState(() => _split = (d.localPosition.dx / w).clamp(0.05, 0.95));
+              },
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  enhViewWithBoxes(),
+                  ClipRect(
+                    clipper: LeftFractionClipper(_split),
+                    child: rawView(),
+                  ),
+                  const Positioned(left: 12, top: 12, child: StageCornerTag('A · 原视频（同步播放）')),
+                  const Positioned(
+                    right: 12,
+                    top: 12,
+                    child: StageCornerTag('B · 增强成片（同步播放）', accent: true),
+                  ),
+                  Positioned(
+                    left: dividerX - 1,
+                    top: 0,
+                    bottom: 0,
+                    child: Container(width: 2, color: const Color(0xFF38BDF8)),
+                  ),
+                  Positioned(
+                    left: dividerX - 15,
+                    top: constraints.maxHeight / 2 - 15,
+                    child: Container(
+                      width: 30,
+                      height: 30,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF0E141C),
+                        shape: BoxShape.circle,
+                        border: Border.all(color: const Color(0xFF38BDF8), width: 1.8),
+                      ),
+                      child: const Icon(Icons.compare_arrows, size: 16, color: Color(0xFF38BDF8)),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      case VideoCompareLayout.sideBySide:
+        return Row(
+          children: [
+            Expanded(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  rawView(),
+                  const Positioned(left: 10, top: 10, child: StageCornerTag('A · 原视频')),
+                ],
+              ),
+            ),
+            Container(width: 2, color: const Color(0xFF263244)),
+            Expanded(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  enhViewWithBoxes(),
+                  const Positioned(
+                    left: 10,
+                    top: 10,
+                    child: StageCornerTag('B · 增强成片视频', accent: true),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        );
+    }
+  }
+
+  Widget _buildFrameAbSplitCanvas(String beforePath, String afterPath) {
+    Widget img(String path) => Image.file(
+          File(path),
+          key: ValueKey(path),
+          fit: BoxFit.contain,
+          gaplessPlayback: true,
+        );
+
+    if (beforePath.isEmpty || !File(beforePath).existsSync()) return Center(child: img(afterPath));
+    if (afterPath.isEmpty || !File(afterPath).existsSync()) return Center(child: img(beforePath));
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final w = math.max(1.0, constraints.maxWidth);
+        final dividerX = (w * _split).clamp(24.0, math.max(24.0, w - 24.0));
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onHorizontalDragUpdate: (d) {
+            setState(() => _split = (d.localPosition.dx / w).clamp(0.05, 0.95));
+          },
+          onTapDown: (d) {
+            setState(() => _split = (d.localPosition.dx / w).clamp(0.05, 0.95));
+          },
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              Center(child: img(afterPath)),
+              ClipRect(
+                clipper: LeftFractionClipper(_split),
+                child: Center(child: img(beforePath)),
+              ),
+              const Positioned(
+                left: 12,
+                top: 12,
+                child: StageCornerTag('A · 调色前（同几何对齐）'),
+              ),
+              const Positioned(
+                right: 12,
+                top: 12,
+                child: StageCornerTag('B · Micro-ISP 实时显影预览', accent: true),
+              ),
+              Positioned(
+                left: dividerX - 1,
+                top: 0,
+                bottom: 0,
+                child: Container(width: 2, color: const Color(0xFF38BDF8)),
+              ),
+              Positioned(
+                left: dividerX - 15,
+                top: constraints.maxHeight / 2 - 15,
+                child: Container(
+                  width: 30,
+                  height: 30,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF0E141C),
+                    shape: BoxShape.circle,
+                    border: Border.all(color: const Color(0xFF38BDF8), width: 1.8),
+                  ),
+                  child: const Icon(Icons.compare_arrows, size: 16, color: Color(0xFF38BDF8)),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildSharedVideoTransportDock(
+    WorkbenchController c,
+    MediaTriageReport? tr,
+    AiRecognitionResults aiRes,
+    bool dualVideoReady,
+  ) {
+    final totalMs = _masterDurationMs;
+    final curMs = _masterPositionMs;
+    final progress = totalMs > 0 ? (curMs / totalMs).clamp(0.0, 1.0) : 0.0;
+    final speciesSeek = aiRes.firstAppearanceSecBySpecies();
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+      decoration: const BoxDecoration(
+        color: Color(0xFF141820),
+        border: Border(top: BorderSide(color: Color(0xFF262C38))),
+      ),
+      child: Column(
+        children: [
+          LayoutBuilder(
+            builder: (context, constraints) => SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minWidth: constraints.maxWidth),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          tooltip: '上一帧（同步步进）',
+                          onPressed: () => _stepFrame(-1),
+                          icon: const Icon(Icons.skip_previous_outlined, size: 19),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        FilledButton.tonalIcon(
+                          key: const Key('btn_play_pause'),
+                          onPressed: _togglePlayPause,
+                          icon: Icon(_playing ? Icons.pause : Icons.play_arrow, size: 18),
+                          label: Text(
+                            dualVideoReady ? (_playing ? '同步暂停' : '同步播放') : (_playing ? '暂停' : '播放'),
+                            style: const TextStyle(fontSize: 12.5),
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: '下一帧（同步步进）',
+                          onPressed: () => _stepFrame(1),
+                          icon: const Icon(Icons.skip_next_outlined, size: 19),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          '${_fmtMs(curMs)} / ${_fmtMs(totalMs)}',
+                          style: const TextStyle(fontSize: 12.5, fontFamily: 'Consolas'),
+                        ),
+                        if (dualVideoReady) ...[
+                          const SizedBox(width: 10),
+                          const Text(
+                            '● 共享时间轴双路同步',
+                            style: TextStyle(fontSize: 12, color: Color(0xFF4ADE80)),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(width: 10),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (final spd in const [0.25, 0.5, 1.0, 2.0])
+                          Padding(
+                            padding: const EdgeInsets.only(left: 4),
+                            child: ChoiceChip(
+                              label: Text('$spd×', style: const TextStyle(fontSize: 12)),
+                              selected: _speed == spd,
+                              visualDensity: VisualDensity.compact,
+                              onSelected: (_) {
+                                setState(() => _speed = spd);
+                                _rawPlayer?.setRate(spd);
+                                _enhPlayer?.setRate(spd);
+                              },
+                            ),
+                          ),
+                        const SizedBox(width: 6),
+                        FilterChip(
+                          selected: _loop,
+                          label: const Text('循环', style: TextStyle(fontSize: 12)),
+                          visualDensity: VisualDensity.compact,
+                          onSelected: (v) {
+                            setState(() => _loop = v);
+                            final mode = v ? PlaylistMode.single : PlaylistMode.none;
+                            _rawPlayer?.setPlaylistMode(mode);
+                            _enhPlayer?.setPlaylistMode(mode);
+                          },
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 4),
+          SizedBox(
+            height: 28,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                if (tr != null && tr.sharpnessCurve.length >= 2)
+                  Positioned.fill(
+                    child: CustomPaint(
+                      painter: _SharpnessSparklinePainter(tr.sharpnessCurve),
+                    ),
+                  ),
+                SliderTheme(
+                  data: SliderTheme.of(context).copyWith(
+                    trackHeight: 3,
+                    overlayShape: const RoundSliderOverlayShape(overlayRadius: 10),
+                    thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+                  ),
+                  child: Slider(
+                    key: const Key('shared_video_seek_slider'),
+                    value: progress,
+                    onChanged: (v) {
+                      if (totalMs > 0) _seekSharedProgress(v);
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (speciesSeek.isNotEmpty)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: speciesSeek.entries
+                    .map(
+                      (e) => ActionChip(
+                        visualDensity: VisualDensity.compact,
+                        label: Text(
+                          '${e.key} (${e.value.toStringAsFixed(1)}s)',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                        onPressed: () => _seekMasterSeconds(e.value),
+                      ),
+                    )
+                    .toList(),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildOutputActionBar(PipelineRunResult out, AiRecognitionResults aiRes) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: const BoxDecoration(
+        color: Color(0xFF11151C),
+        border: Border(top: BorderSide(color: Color(0xFF262C38))),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  out.metricsSummaryZh,
+                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                ),
+                if (aiRes.classCountsZh.isNotEmpty)
+                  Text(
+                    '检出物种统计：${aiRes.classCountsZh.entries.map((e) => "${e.key}×${e.value}").join(" · ")}',
+                    style: const TextStyle(fontSize: 12, color: Color(0xFF7DD3FC)),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          OutlinedButton.icon(
+            onPressed: () => _openExternally(out.primaryOutputPath),
+            icon: const Icon(Icons.open_in_new, size: 15),
+            label: const Text('系统打开成片视频', style: TextStyle(fontSize: 12)),
+          ),
+          const SizedBox(width: 8),
+          FilledButton.tonalIcon(
+            onPressed: () => _openExternally(File(out.primaryOutputPath).parent.path),
+            icon: const Icon(Icons.folder_open, size: 15),
+            label: const Text('打开输出目录', style: TextStyle(fontSize: 12)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  static String _fmtMs(int ms) {
+    final totalSec = ms / 1000.0;
+    final m = (totalSec ~/ 60).toString().padLeft(2, '0');
+    final s = (totalSec % 60).toStringAsFixed(2).padLeft(5, '0');
+    return '$m:$s';
+  }
+
+  void _openExternally(String path) {
+    if (Platform.isWindows) {
+      Process.run('explorer', [path]);
+    } else if (Platform.isMacOS) {
+      Process.run('open', [path]);
+    } else {
+      Process.run('xdg-open', [path]);
+    }
+  }
+}
+
+class RulerOverlayWidget extends StatelessWidget {
+  const RulerOverlayWidget({super.key, required this.controller, required this.onCalibrate});
+
+  final WorkbenchController controller;
+  final VoidCallback onCalibrate;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final w = math.max(1.0, constraints.maxWidth);
+        final h = math.max(1.0, constraints.maxHeight);
+        final aNorm = controller.rulerStartNorm ?? const Offset(0.3, 0.5);
+        final bNorm = controller.rulerEndNorm ?? const Offset(0.7, 0.5);
+        final aPx = Offset(aNorm.dx * w, aNorm.dy * h);
+        final bPx = Offset(bNorm.dx * w, bNorm.dy * h);
+        final mid = Offset((aPx.dx + bPx.dx) * 0.5, (aPx.dy + bPx.dy) * 0.5);
+        final distPx = controller.rulerDistancePx;
+        final distUm = controller.rulerDistanceUm;
+        final isCal = controller.activeProfile.isCalibrated;
+
+        return GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          onPanStart: (d) {
+            final pNorm = Offset((d.localPosition.dx / w).clamp(0.0, 1.0),
+                (d.localPosition.dy / h).clamp(0.0, 1.0));
+            controller.setRulerPoints(pNorm, pNorm);
+          },
+          onPanUpdate: (d) {
+            final start = controller.rulerStartNorm ?? const Offset(0.3, 0.5);
+            final endNorm = Offset((d.localPosition.dx / w).clamp(0.0, 1.0),
+                (d.localPosition.dy / h).clamp(0.0, 1.0));
+            controller.setRulerPoints(start, endNorm);
+          },
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: CustomPaint(painter: _RulerLinePainter(aPx, bPx)),
+              ),
+              Positioned(
+                left: (mid.dx - 110).clamp(8.0, math.max(8.0, w - 240)),
+                top: (mid.dy + 12).clamp(8.0, math.max(8.0, h - 46)),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: const Color(0xEB0E151F),
+                    borderRadius: BorderRadius.circular(5),
+                    border: Border.all(color: const Color(0xFF38BDF8)),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        isCal
+                            ? '实测：${distUm.toStringAsFixed(1)} µm (${distPx.toStringAsFixed(1)} px)'
+                            : '线段：${distPx.toStringAsFixed(1)} px',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontFamily: 'Consolas',
+                          color: Color(0xFFE0F2FE),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      InkWell(
+                        key: const Key('btn_calibrate_from_ruler'),
+                        onTap: distPx > 1.0 ? onCalibrate : null,
+                        child: Text(
+                          isCal ? '重标定' : '输入已知 µm 标定 →',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF38BDF8),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _RulerLinePainter extends CustomPainter {
+  _RulerLinePainter(this.a, this.b);
+  final Offset a;
+  final Offset b;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final linePaint = Paint()
+      ..color = const Color(0xFF38BDF8)
+      ..strokeWidth = 2.0;
+    final fillPaint = Paint()..color = const Color(0xFF090D14);
+    canvas.drawLine(a, b, linePaint);
+    for (final pt in [a, b]) {
+      canvas.drawCircle(pt, 5.5, fillPaint);
+      canvas.drawCircle(pt, 5.5, linePaint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _RulerLinePainter old) => old.a != a || old.b != b;
+}
+
+class AiBoxesOverlayPainter extends CustomPainter {
+  AiBoxesOverlayPainter({
+    required this.boxes,
+    this.mediaWidth = 0,
+    this.mediaHeight = 0,
+  });
+
+  final List<DetectionBox> boxes;
+  final int mediaWidth;
+  final int mediaHeight;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (boxes.isEmpty || size.width <= 1 || size.height <= 1) return;
+
+    // Project [0,1] normalized coordinates onto the exact BoxFit.contain destination rectangle.
+    Rect dstRect = Offset.zero & size;
+    if (mediaWidth > 0 && mediaHeight > 0) {
+      final fitted = applyBoxFit(
+        BoxFit.contain,
+        Size(mediaWidth.toDouble(), mediaHeight.toDouble()),
+        size,
+      );
+      dstRect = Alignment.center.inscribe(fitted.destination, Offset.zero & size);
+    }
+
+    final boxPaint = Paint()
+      ..color = const Color(0xFF34D399)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.0;
+    final tagBg = Paint()..color = const Color(0xDD064E3B);
+
+    for (final b in boxes) {
+      final rect = Rect.fromLTRB(
+        dstRect.left + b.x1Norm * dstRect.width,
+        dstRect.top + b.y1Norm * dstRect.height,
+        dstRect.left + b.x2Norm * dstRect.width,
+        dstRect.top + b.y2Norm * dstRect.height,
+      );
+      canvas.drawRect(rect, boxPaint);
+      final label =
+          '${b.trackId > 0 ? "#${b.trackId} " : ""}${b.predZh} ${(b.conf * 100).toStringAsFixed(0)}%'
+          '${b.sizeUm > 0 ? " · ${b.sizeUm.toStringAsFixed(0)}µm" : ""}';
+      final tp = TextPainter(
+        text: TextSpan(
+          text: label,
+          style:
+              const TextStyle(fontSize: 12, color: Color(0xFFD1FAE5), fontWeight: FontWeight.w600),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      final bgRect = Rect.fromLTWH(
+        rect.left,
+        math.max(dstRect.top, rect.top - tp.height - 4),
+        tp.width + 8,
+        tp.height + 4,
+      );
+      canvas.drawRect(bgRect, tagBg);
+      tp.paint(canvas, Offset(bgRect.left + 4, bgRect.top + 2));
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant AiBoxesOverlayPainter old) =>
+      old.boxes != boxes || old.mediaWidth != mediaWidth || old.mediaHeight != mediaHeight;
+}
+
+class _SharpnessSparklinePainter extends CustomPainter {
+  _SharpnessSparklinePainter(this.curve);
+  final List<double> curve;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (curve.length < 2) return;
+    final path = Path();
+    for (var i = 0; i < curve.length; i++) {
+      final x = (i / (curve.length - 1)) * size.width;
+      final y = size.height - (curve[i].clamp(0.0, 1.0) * (size.height - 6)) - 3;
+      if (i == 0) {
+        path.moveTo(x, y);
+      } else {
+        path.lineTo(x, y);
+      }
+    }
+    final paint = Paint()
+      ..color = const Color(0x6638BDF8)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.4;
+    canvas.drawPath(path, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _SharpnessSparklinePainter old) => old.curve != curve;
+}
+
+class LeftFractionClipper extends CustomClipper<Rect> {
+  LeftFractionClipper(this.fraction);
+  final double fraction;
+
+  @override
+  Rect getClip(Size size) => Rect.fromLTWH(0, 0, size.width * fraction, size.height);
+
+  @override
+  bool shouldReclip(covariant LeftFractionClipper oldClipper) => oldClipper.fraction != fraction;
+}
+
+class StageCornerTag extends StatelessWidget {
+  const StageCornerTag(this.label, {super.key, this.accent = false});
+  final String label;
+  final bool accent;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: accent ? const Color(0xD90E293B) : const Color(0xD910151C),
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(color: accent ? const Color(0xFF0284C7) : const Color(0xFF334155)),
+      ),
+      child: Text(label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+    );
+  }
+}

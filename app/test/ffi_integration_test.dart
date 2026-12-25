@@ -1,0 +1,123 @@
+import 'dart:io';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+
+import 'package:openscope_studio/ffi/openscope_engine.dart';
+
+void main() {
+  final engine = NativeOpenScopeEngine();
+  final repoOpenscope = p.normalize(p.join(Directory.current.path, '..'));
+  final dataDir = p.join(repoOpenscope, 'data');
+  final modelDir = p.join(repoOpenscope, 'models', 'v5_acc_1024');
+
+  test(
+      'Native dart:ffi validates live stabilized ROI session, Camera-Raw preview, and Dual-Branch pipeline',
+      () async {
+    expect(engine.isAvailable, isTrue, reason: 'Expected DLL at ${engine.libraryPath}');
+
+    expect(
+        engine.computeScaleBar(umPerPixel: 0.0, zoomFactor: 1.0, imageWidth: 1280).valid, isFalse);
+    expect(
+        engine.computeScaleBar(umPerPixel: 0.4, zoomFactor: 1.0, imageWidth: 1280).valid, isTrue);
+
+    final pollenVid = p.join(dataDir, '03_focus_stack', '01_1tph0vj_pretty_pollen_or_medieval_ma.mp4');
+    final eyeVid = p.join(dataDir, '02_eyepiece_crop', '01_1vvde5q_my_first_tardigrade.mp4');
+    if (!File(pollenVid).existsSync() || !File(eyeVid).existsSync()) {
+      return;
+    }
+
+    final tmp = Directory.systemTemp.createTempSync('openscope_ffi_v4_qa_');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final useModel = Directory(modelDir).existsSync() ? modelDir : '';
+
+    // 1. Live non-blocking stabilized video recognition session via background Isolate.
+    final live = await engine.createLiveRecognizer(modelDir: useModel, devicePref: 0);
+    try {
+      expect(await live.openMedia(eyeVid, autoCropEyepiece: true), isTrue);
+      final s0 = await live.stepAtMs(0.0, umPerPixel: 0.0);
+      final s1 = await live.stepAtMs(300.0, umPerPixel: 0.0);
+      final s1Cached = await live.stepAtMs(300.0, umPerPixel: 0.0);
+      expect(s0, isNotNull);
+      expect(s1, isNotNull);
+      expect(s1Cached, isNotNull);
+      expect(s0!.videoWidth, greaterThan(0));
+      expect(s0.videoHeight, greaterThan(0));
+      expect(s0.eyepieceCropped, isTrue);
+      expect(s1Cached!.inferMs, 0.0);
+      for (final b in [...s0.boxes, ...s1!.boxes]) {
+        expect(b.x1Norm, inInclusiveRange(0.0, 1.0));
+        expect(b.y1Norm, inInclusiveRange(0.0, 1.0));
+        expect(b.x2Norm, inInclusiveRange(b.x1Norm, 1.0));
+        expect(b.y2Norm, inInclusiveRange(b.y1Norm, 1.0));
+        expect(b.sizeUm, 0.0);
+      }
+    } finally {
+      await live.dispose();
+    }
+
+    // 2. Real MediaAdvisor ordered pipeline_plan & no 3D depth-map text.
+    final repPollen = await engine.analyzeMedia(
+      inputPath: pollenVid,
+      modelDir: useModel,
+      previewDir: p.join(tmp.path, 'prev_pollen'),
+    );
+    expect(repPollen.ok, isTrue);
+    expect(repPollen.pipelinePlan.reconMode, 'focus_stack');
+    expect(repPollen.sharpnessCurve.length, greaterThanOrEqualTo(6));
+    expect(repPollen.summaryZh.contains('3D 高度图'), isFalse);
+
+    // 3. Camera-Raw fine-grained Micro-ISP live preview via os_preview_frame_isp_ex.
+    final coolPrev = await engine.previewFrameIsp(
+      inputPath: eyeVid,
+      normalizedPos: 0.3,
+      autoCropEyepiece: true,
+      ispPreset: 1,
+      ispParams: const MicroIspParams(
+        useCustomParams: true,
+        preset: 1,
+        exposureEv: -0.6,
+        wbTemperature: -0.5,
+      ),
+      umPerPixel: 0.0,
+      outBeforePng: p.join(tmp.path, 'cr_before.png'),
+      outAfterPng: p.join(tmp.path, 'cr_cool.png'),
+    );
+    final warmPrev = await engine.previewFrameIsp(
+      inputPath: eyeVid,
+      normalizedPos: 0.3,
+      autoCropEyepiece: true,
+      ispPreset: 1,
+      ispParams: const MicroIspParams(
+        useCustomParams: true,
+        preset: 1,
+        exposureEv: 0.6,
+        wbTemperature: 0.5,
+      ),
+      umPerPixel: 0.0,
+      outBeforePng: p.join(tmp.path, 'cr_before2.png'),
+      outAfterPng: p.join(tmp.path, 'cr_warm.png'),
+    );
+    expect(coolPrev, isNotNull);
+    expect(warmPrev, isNotNull);
+    expect(
+      File(coolPrev!.afterPngPath).readAsBytesSync(),
+      isNot(equals(File(warmPrev!.afterPngPath).readAsBytesSync())),
+    );
+
+    // 4. Unified Dual-Branch os_run_pipeline (Focus Stack static output).
+    final stackPipe = await engine.runPipeline(
+      inputPath: pollenVid,
+      outputDir: p.join(tmp.path, 'pipe_pollen'),
+      options: const PipelineRunOptions(
+        reconMode: 2,
+        stackMaxFrames: 12,
+        stackFusionMode: 0,
+        enableVisualIsp: true,
+        ispPreset: 1,
+      ),
+    );
+    expect(stackPipe.ok, isTrue, reason: stackPipe.error);
+    expect(stackPipe.isVideoOutput, isFalse);
+    expect(File(stackPipe.primaryOutputPath).existsSync(), isTrue);
+  }, timeout: const Timeout(Duration(minutes: 2)));
+}

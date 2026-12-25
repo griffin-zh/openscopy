@@ -1,0 +1,197 @@
+name: OpenScope C++ Core & Desktop UI CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      release_assets_tag:
+        description: "GitHub Release tag hosting V5 ONNX models and mini sample videos"
+        required: false
+        default: "ci-assets-v1"
+
+env:
+  CI_ASSETS_TAG: ${{ github.event.inputs.release_assets_tag || 'ci-assets-v1' }}
+  ORT_DML_VERSION: "1.20.1"
+
+jobs:
+  cpp-core-and-c-api:
+    name: C++ Core & Shared C ABI (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache vcpkg OpenCV binary packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            C:\vcpkg\archives
+            D:\a\_temp\ort-dml-cache
+          key: win64-opencv-ort-${{ env.ORT_DML_VERSION }}-v1
+
+      - name: Install OpenCV via vcpkg
+        shell: pwsh
+        run: |
+          $env:VCPKG_DEFAULT_BINARY_CACHE = "C:\vcpkg\archives"
+          New-Item -ItemType Directory -Force -Path $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
+          vcpkg install "opencv4[core,jpeg,png,tiff]:x64-windows"
+
+      - name: Provision ONNX Runtime DirectML SDK
+        shell: pwsh
+        run: |
+          $cacheDir = "D:\a\_temp\ort-dml-cache"
+          New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
+          $nupkg = Join-Path $cacheDir "ort-dml-${env:ORT_DML_VERSION}.zip"
+          if (-not (Test-Path $nupkg)) {
+            Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime.DirectML/${env:ORT_DML_VERSION}" -OutFile $nupkg
+          }
+          $extract = Join-Path $cacheDir "extracted"
+          if (Test-Path $extract) { Remove-Item -Recurse -Force $extract }
+          Expand-Archive -Path $nupkg -DestinationPath $extract -Force
+
+          $dest = "third_party/onnxruntime-directml"
+          New-Item -ItemType Directory -Force -Path "$dest/include", "$dest/lib" | Out-Null
+          Copy-Item "$extract/build/native/include/*" "$dest/include/" -Recurse -Force
+          Copy-Item "$extract/runtimes/win-x64/native/*" "$dest/lib/" -Force
+
+          $dmlZip = Join-Path $cacheDir "dml.zip"
+          if (-not (Test-Path $dmlZip)) {
+            Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/Microsoft.AI.DirectML/1.15.4" -OutFile $dmlZip
+          }
+          $dmlExt = Join-Path $cacheDir "dml_ext"
+          if (Test-Path $dmlExt) { Remove-Item -Recurse -Force $dmlExt }
+          Expand-Archive -Path $dmlZip -DestinationPath $dmlExt -Force
+          Copy-Item "$dmlExt/bin/x64-win/DirectML.dll" "$dest/lib/" -Force
+
+      - name: Pull V5 model & mini sample bundle from GitHub Release (if published)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $dlDir = Join-Path $env:RUNNER_TEMP "ci_release_assets"
+          New-Item -ItemType Directory -Force -Path $dlDir | Out-Null
+          $ErrorActionPreference = 'Continue'
+          gh release download $env:CI_ASSETS_TAG --dir $dlDir --pattern "*.zip" 2>&1 | Write-Host
+          $ErrorActionPreference = 'Stop'
+
+          $modZip = Join-Path $dlDir "openscope_v5_int8_model.zip"
+          if (Test-Path $modZip) {
+            New-Item -ItemType Directory -Force -Path "models/v5_acc_1024" | Out-Null
+            Expand-Archive -Path $modZip -DestinationPath "models/v5_acc_1024" -Force
+            Write-Host "Loaded real V5 model bundle from Release $env:CI_ASSETS_TAG"
+          } else {
+            Write-Host "::notice::Release asset openscope_v5_int8_model.zip not yet uploaded under tag '$env:CI_ASSETS_TAG'. Run scripts/package_ci_assets.ps1 to publish real-model CI assets."
+          }
+
+          $dataZip = Join-Path $dlDir "openscope_ci_mini_data.zip"
+          if (Test-Path $dataZip) {
+            New-Item -ItemType Directory -Force -Path "data" | Out-Null
+            Expand-Archive -Path $dataZip -DestinationPath "data" -Force
+            Write-Host "Loaded real mini microscopy video dataset from Release $env:CI_ASSETS_TAG"
+          }
+
+      - name: Build & test C++ Core (No-ORT & ORT-DirectML)
+        shell: pwsh
+        run: |
+          $tc = "C:/vcpkg/scripts/buildsystems/vcpkg.cmake"
+          New-Item -ItemType Directory -Force -Path "test_results" | Out-Null
+
+          cmake -S . -B build-installed `
+            -DCMAKE_TOOLCHAIN_FILE="$tc" -DOPENSCOPE_WITH_ORT=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-installed --config Release
+          ctest --test-dir build-installed -C Release --output-on-failure
+
+          cmake -S . -B build-ort-dml `
+            -DCMAKE_TOOLCHAIN_FILE="$tc" -DOPENSCOPE_WITH_ORT=ON -DOPENSCOPE_ORT_FLAVOR=directml -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-ort-dml --config Release
+          ctest --test-dir build-ort-dml -C Release --output-on-failure
+
+          Copy-Item "C:/vcpkg/installed/x64-windows/bin/*.dll" "build-ort-dml/" -Force
+          "cpp_no_ort=completed`ncpp_ort_dml=completed`nAll tests completed" | Set-Content "test_results/test_result.txt" -Encoding UTF8
+
+      - name: Upload C++ Native Runtime Bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: openscope-native-win64
+          path: |
+            build-ort-dml/*.dll
+            build-ort-dml/*.exe
+            test_results/test_result.txt
+
+  flutter-desktop-ui:
+    name: Flutter Workstation UI, FFI & Stress Gate (Windows x64)
+    runs-on: windows-latest
+    needs: cpp-core-and-c-api
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter SDK
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Download C++ Native Runtime Bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: openscope-native-win64
+          path: build-ort-dml
+
+      - name: Pull V5 model & mini sample bundle from GitHub Release (if published)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $dlDir = Join-Path $env:RUNNER_TEMP "ci_release_assets_ui"
+          New-Item -ItemType Directory -Force -Path $dlDir | Out-Null
+          $ErrorActionPreference = 'Continue'
+          gh release download $env:CI_ASSETS_TAG --dir $dlDir --pattern "*.zip" 2>&1 | Write-Host
+          $ErrorActionPreference = 'Stop'
+
+          $modZip = Join-Path $dlDir "openscope_v5_int8_model.zip"
+          if (Test-Path $modZip) {
+            New-Item -ItemType Directory -Force -Path "models/v5_acc_1024" | Out-Null
+            Expand-Archive -Path $modZip -DestinationPath "models/v5_acc_1024" -Force
+          }
+          $dataZip = Join-Path $dlDir "openscope_ci_mini_data.zip"
+          if (Test-Path $dataZip) {
+            New-Item -ItemType Directory -Force -Path "data" | Out-Null
+            Expand-Archive -Path $dataZip -DestinationPath "data" -Force
+          }
+
+      - name: Flutter pub get, static analyze & unit/widget/FFI tests
+        working-directory: app
+        shell: pwsh
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test test/workbench_widget_test.dart test/ffi_integration_test.dart -r expanded
+
+      - name: Run UI dataset stress suite (auto-adapts when Release data bundle is present)
+        working-directory: app
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File tool/run_local_ui_stress.ps1 -Rounds 1 -HeadlessOnly
+
+      - name: Build Windows Release Desktop Bundle
+        working-directory: app
+        shell: pwsh
+        run: |
+          flutter build windows --release
+          $rel = "build/windows/x64/runner/Release"
+          foreach ($f in @("openscope_studio.exe", "openscope_c_api.dll", "libmpv-2.dll")) {
+            if (-not (Test-Path (Join-Path $rel $f))) {
+              throw "Missing expected Release bundle binary: $f"
+            }
+          }
+
+      - name: Upload Release Portable App & Stress Test Reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: openscope-studio-windows-x64-release
+          path: |
+            app/build/windows/x64/runner/Release/**
+            app/test_results/**

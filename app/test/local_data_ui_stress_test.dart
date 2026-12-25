@@ -1,0 +1,257 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+
+import 'package:openscope_studio/ffi/openscope_engine.dart';
+import 'package:openscope_studio/main.dart';
+import 'package:openscope_studio/models/calibration_profile.dart';
+import 'package:openscope_studio/models/media_tree_node.dart';
+import 'package:openscope_studio/state/workbench_controller.dart';
+
+// Full UI + Native FFI + Real-Time Stabilized ML ROI Stress Test over openscope/data.
+void main() {
+  testWidgets(
+      'UI stress suite: recursive tree scan, rapid preemptive video switching, and live ML ROI stability across openscope/data',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1520, 940);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final env = Platform.environment;
+    final repoOpenscope = p.normalize(p.join(Directory.current.path, '..'));
+    final defaultDataDir = p.join(repoOpenscope, 'data');
+    final modelDir = env['OPENSCOPE_STRESS_MODEL_DIR'] ??
+        p.join(repoOpenscope, 'models', 'v5_acc_1024');
+
+    final ownedTmp = (env['OPENSCOPE_STRESS_WORKDIR'] ?? '').isEmpty;
+    final workDir = !ownedTmp
+        ? (Directory(env['OPENSCOPE_STRESS_WORKDIR']!)..createSync(recursive: true))
+        : Directory.systemTemp.createTempSync('openscope_ui_stress_round_');
+    if (ownedTmp) {
+      addTearDown(() => workDir.deleteSync(recursive: true));
+    }
+
+    // Use real openscope/data when videos exist; otherwise synthesize valid multi-folder fixtures for clean CI.
+    var targetDataDir = env['OPENSCOPE_STRESS_DATA_DIR'] ?? defaultDataDir;
+    var usingRealDataset = false;
+    final scannedReal = MediaTreeNode.scanDirectory(targetDataDir);
+    if (scannedReal != null &&
+        scannedReal.flattenSelectableNodes().any((n) => n.isVideoFile)) {
+      usingRealDataset = true;
+    } else {
+      final synthRoot = Directory(p.join(workDir.path, 'synthetic_ci_data'))
+        ..createSync(recursive: true);
+      await tester.runAsync(() => _buildSyntheticStressDataset(synthRoot.path));
+      targetDataDir = synthRoot.path;
+    }
+
+    final engine = NativeOpenScopeEngine();
+    expect(engine.isAvailable, isTrue, reason: 'Missing native DLL at ${engine.libraryPath}');
+
+    final controller = WorkbenchController(
+      engine: engine,
+      workRootDir: p.join(workDir.path, 'app_workspace'),
+      defaultModelDir: Directory(modelDir).existsSync() ? modelDir : '',
+      sampleDataDir: targetDataDir,
+      calibrationStore: CalibrationStore(p.join(workDir.path, 'cal.json')),
+    );
+
+    await tester.pumpWidget(
+      OpenScopeStudioApp(controller: controller, enableEmbeddedVideoPlayer: false),
+    );
+
+    // Phase 1: Recursive directory tree import & smart _seq folder aggregation check.
+    final swTree = Stopwatch()..start();
+    await controller.importFolderTree(targetDataDir, autoSelectFirst: false);
+    swTree.stop();
+    await tester.pump();
+
+    expect(controller.folderTrees.length, 1);
+    final rootTree = controller.folderTrees.first;
+    final allLeaves = rootTree.flattenSelectableNodes();
+    final videoLeaves = allLeaves.where((n) => n.isVideoFile).toList();
+    final seqLeaves =
+        allLeaves.where((n) => n.kind == MediaNodeKind.imageSequence).toList();
+
+    expect(videoLeaves, isNotEmpty);
+    if (usingRealDataset && p.equals(targetDataDir, defaultDataDir)) {
+      expect(videoLeaves.length, greaterThanOrEqualTo(20));
+      expect(seqLeaves.length, greaterThanOrEqualTo(3));
+    }
+
+    // Phase 2: Preemptive rapid-fire UI switching across ALL leaf items (never awaiting background triage!).
+    final switchLatenciesMs = <double>[];
+    for (final leaf in allLeaves) {
+      final swClick = Stopwatch()..start();
+      unawaited(controller.loadMedia(leaf.path));
+      swClick.stop();
+      switchLatenciesMs.add(swClick.elapsedMicroseconds / 1000.0);
+
+      await tester.pump(const Duration(milliseconds: 16));
+      // Strict non-blocking invariant: media selection must NEVER pop up the global busy modal!
+      expect(controller.busy, isFalse, reason: 'Selection blocked UI on ${leaf.name}');
+      expect(controller.currentInputPath, p.normalize(leaf.path));
+      expect(tester.takeException(), isNull);
+    }
+
+    // Allow the final preempting clip's background triage to settle and confirm generation-token integrity.
+    for (var k = 0; k < 40 && controller.triageRunning; k++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 80)));
+      await tester.pump();
+    }
+    expect(controller.currentInputPath, p.normalize(allLeaves.last.path));
+
+    // Phase 3: Real-time stabilized ML ROI sweep across ALL videos in the dataset.
+    final live = (await tester.runAsync(
+      () => engine.createLiveRecognizer(
+        modelDir: Directory(modelDir).existsSync() ? modelDir : '',
+        devicePref: 0,
+      ),
+    ))!;
+    final perVideoStats = <Map<String, Object?>>[];
+    var totalDetections = 0;
+    var outOfBoundsCount = 0;
+
+    try {
+      for (final vid in videoLeaves) {
+        unawaited(controller.loadMedia(vid.path));
+        await tester.pump();
+        expect(controller.busy, isFalse);
+
+        final opened = await tester.runAsync(() => live.openMedia(vid.path, autoCropEyepiece: true));
+        expect(opened, isTrue, reason: 'Failed to open ${vid.path} in live session');
+
+        var vidDetections = 0;
+        var maxInferMs = 0.0;
+        var width = 0;
+        var height = 0;
+        var provider = '';
+        var cropped = false;
+
+        for (final tsMs in const [0.0, 350.0, 700.0]) {
+          final snap = await tester.runAsync(() => live.stepAtMs(tsMs, umPerPixel: 0.0));
+          expect(snap, isNotNull);
+          width = snap!.videoWidth;
+          height = snap.videoHeight;
+          provider = snap.provider;
+          cropped = snap.eyepieceCropped;
+          if (snap.inferMs > maxInferMs) maxInferMs = snap.inferMs;
+
+          // Push snapshot into live UI ValueNotifier so CustomPaint + BoxFit.contain executes in Widget tree.
+          controller.liveRoiNotifier.value = snap;
+          await tester.pump();
+          expect(tester.takeException(), isNull);
+
+          for (final b in snap.boxes) {
+            vidDetections++;
+            totalDetections++;
+            if (b.x1Norm < 0.0 ||
+                b.y1Norm < 0.0 ||
+                b.x2Norm > 1.0 ||
+                b.y2Norm > 1.0 ||
+                b.x2Norm <= b.x1Norm ||
+                b.y2Norm <= b.y1Norm) {
+              outOfBoundsCount++;
+            }
+            expect(b.sizeUm, 0.0);
+          }
+        }
+
+        // Verify paused duplicate timestamp hits 0.0 ms native cache.
+        final cachedSnap = await tester.runAsync(() => live.stepAtMs(700.0, umPerPixel: 0.0));
+        expect(cachedSnap, isNotNull);
+        expect(cachedSnap!.inferMs, 0.0);
+
+        perVideoStats.add({
+          'file': vid.name,
+          'resolution': '${width}x$height',
+          'eyepiece_cropped': cropped,
+          'provider': provider,
+          'detections_across_3_steps': vidDetections,
+          'max_step_infer_ms': double.parse(maxInferMs.toStringAsFixed(2)),
+        });
+      }
+
+      // Phase 4: End-to-end Focus Stack pipeline execution & StaticResultModal popup verification.
+      final stackVid = videoLeaves.firstWhere(
+        (n) => n.path.contains('03_focus_stack'),
+        orElse: () => videoLeaves.first,
+      );
+      unawaited(controller.loadMedia(stackVid.path));
+      await tester.pump();
+      controller.setStage2ReconMode(2);
+      controller.setStackMaxFrames(8);
+      await tester.runAsync(() => controller.runOrderedPipeline());
+      await tester.pump();
+      expect(controller.errorMessage, isEmpty, reason: 'Focus stack failed: ${controller.errorMessage}');
+      expect(controller.hasStaticResultOutput, isTrue);
+      expect(controller.showStaticResultModal, isTrue);
+    } finally {
+      await tester.runAsync(() async {
+        await live.dispose();
+        controller.dispose();
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      });
+    }
+
+    expect(outOfBoundsCount, 0);
+    final maxSwitchMs = switchLatenciesMs.reduce((a, b) => a > b ? a : b);
+    expect(maxSwitchMs, lessThan(50.0));
+
+    final reportPath = env['OPENSCOPE_STRESS_REPORT_JSON'] ??
+        p.join(workDir.path, 'ui_stress_round_report.json');
+    File(reportPath)
+      ..parent.createSync(recursive: true)
+      ..writeAsStringSync(
+        const JsonEncoder.withIndent('  ').convert({
+          'ok': true,
+          'using_real_dataset': usingRealDataset,
+          'data_dir': targetDataDir,
+          'tree_scan_ms': swTree.elapsedMilliseconds,
+          'total_selectable_nodes': allLeaves.length,
+          'video_count': videoLeaves.length,
+          'sequence_dir_count': seqLeaves.length,
+          'max_ui_switch_dispatch_ms': double.parse(maxSwitchMs.toStringAsFixed(3)),
+          'total_live_roi_detections': totalDetections,
+          'roi_out_of_bounds_count': outOfBoundsCount,
+          'videos': perVideoStats,
+        }),
+      );
+  }, timeout: const Timeout(Duration(minutes: 6)));
+}
+
+// Generates valid synthetic AVI & TIFF sequence fixtures when running on clean cloud CI without data/*.mp4.
+Future<void> _buildSyntheticStressDataset(String rootPath) async {
+  const pngBytes = <int>[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+    0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+    0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xDE, 0x00, 0x00, 0x00,
+    0x0C, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
+    0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00,
+    0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+  ];
+  final seqDir = Directory(p.join(rootPath, '01_seq_sample'))..createSync(recursive: true);
+  for (var i = 0; i < 10; i++) {
+    File(p.join(seqDir.path, 'frame_0$i.png')).writeAsBytesSync(pngBytes);
+  }
+  // Use openscope_c_api timelapse builder to synthesize a real playable .mp4 from the 10 PNG frames!
+  final engine = NativeOpenScopeEngine();
+  final vidDir = Directory(p.join(rootPath, '02_video_samples'))..createSync(recursive: true);
+  await engine.buildTimelapse(
+    inputPath: seqDir.path,
+    outputVideoPath: p.join(vidDir.path, 'synth_clip_01.mp4'),
+    samplingMode: 0,
+    targetDurationSec: 1.0,
+    outputFps: 10.0,
+  );
+  await engine.buildTimelapse(
+    inputPath: seqDir.path,
+    outputVideoPath: p.join(vidDir.path, 'synth_clip_02.mp4'),
+    samplingMode: 0,
+    targetDurationSec: 1.0,
+    outputFps: 10.0,
+  );
+}

@@ -1,0 +1,106 @@
+param(
+  [int]$Rounds = 2,
+  [string]$DataDir = '',
+  [string]$ModelDir = '',
+  [switch]$HeadlessOnly,
+  [string]$FlutterRoot = $(if ($env:FLUTTER_ROOT) { $env:FLUTTER_ROOT } else { 'D:\tools\flutter' })
+)
+
+$ErrorActionPreference = 'Stop'
+
+$appDir = Split-Path -Parent $PSScriptRoot
+$openscopeDir = Split-Path -Parent $appDir
+if (-not $DataDir) { $DataDir = Join-Path $openscopeDir 'data' }
+if (-not $ModelDir) { $ModelDir = Join-Path $openscopeDir 'models\v5_acc_1024' }
+
+if (Test-Path (Join-Path $FlutterRoot 'bin\flutter.bat')) {
+  $env:PATH = "$FlutterRoot\bin;$env:PATH"
+}
+if (-not $env:PUB_HOSTED_URL) { $env:PUB_HOSTED_URL = 'https://pub.flutter-io.cn' }
+if (-not $env:FLUTTER_STORAGE_BASE_URL) { $env:FLUTTER_STORAGE_BASE_URL = 'https://storage.flutter-io.cn' }
+
+$resultsRoot = Join-Path $appDir 'test_results'
+$runsRoot = Join-Path $appDir 'build\stress_runs'
+New-Item -ItemType Directory -Force -Path $resultsRoot, $runsRoot | Out-Null
+
+$roundSummaries = @()
+$resultLines = @()
+$origTmp = $env:TMP
+$origTemp = $env:TEMP
+
+Push-Location $appDir
+try {
+  for ($r = 1; $r -le $Rounds; $r++) {
+    # Strict per-round isolation: independent workdir, independent TMP/TEMP, independent report file.
+    $roundId = "round_${r}_$([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())"
+    $roundDir = Join-Path $runsRoot $roundId
+    $roundTmp = Join-Path $roundDir 'tmp'
+    $roundReport = Join-Path $resultsRoot "round_${r}_report.json"
+    New-Item -ItemType Directory -Force -Path $roundDir, $roundTmp | Out-Null
+
+    $env:TMP = $roundTmp
+    $env:TEMP = $roundTmp
+    $env:OPENSCOPE_STRESS_WORKDIR = $roundDir
+    $env:OPENSCOPE_STRESS_DATA_DIR = $DataDir
+    $env:OPENSCOPE_STRESS_MODEL_DIR = $ModelDir
+    $env:OPENSCOPE_STRESS_REPORT_JSON = $roundReport
+
+    Write-Host "=== [UI Stress Round $r/$Rounds] Isolated dir: $roundDir ===" -ForegroundColor Cyan
+    & flutter test test/local_data_ui_stress_test.dart -r expanded
+    if ($LASTEXITCODE -ne 0) {
+      "ui_stress_round_$r=failed" | Add-Content (Join-Path $resultsRoot 'test_result.txt') -Encoding UTF8
+      throw "UI stress test failed in round $r (exit code $LASTEXITCODE)"
+    }
+    if (-not (Test-Path $roundReport)) {
+      throw "Missing expected round report file: $roundReport"
+    }
+
+    $repObj = Get-Content $roundReport -Raw -Encoding UTF8 | ConvertFrom-Json
+    $roundSummaries += $repObj
+    $resultLines += "ui_stress_round_${r}=completed"
+    Remove-Item -Recurse -Force $roundDir -ErrorAction SilentlyContinue
+  }
+
+  # Optional real Win32 Release window folder-tree + live playback smoke verification.
+  $relExe = Join-Path $appDir 'build\windows\x64\runner\Release\openscope_studio.exe'
+  if ((-not $HeadlessOnly) -and (Test-Path $relExe) -and (Test-Path $DataDir)) {
+    Write-Host "=== [Win32 Live Window Folder-Tree Smoke] Loading $DataDir ===" -ForegroundColor Cyan
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $relExe
+    $psi.Arguments = "--load `"$DataDir`""
+    $psi.WorkingDirectory = Split-Path -Parent $relExe
+    $psi.UseShellExecute = $false
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    Start-Sleep -Seconds 5
+    $proc.Refresh()
+    $alive = (-not $proc.HasExited) -and ($proc.MainWindowHandle -ne [IntPtr]::Zero)
+    if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
+    if (-not $alive) {
+      throw "Win32 live window folder-tree smoke failed (HasExited=$($proc.HasExited))"
+    }
+    $resultLines += "win32_folder_tree_window_smoke=completed"
+  }
+
+  $summaryJson = @{
+    ok = $true
+    rounds_requested = $Rounds
+    rounds_completed = $roundSummaries.Count
+    data_dir = $DataDir
+    rounds = $roundSummaries
+  } | ConvertTo-Json -Depth 8
+  $summaryPath = Join-Path $resultsRoot 'ui_stress_summary.json'
+  Set-Content -Path $summaryPath -Value $summaryJson -Encoding UTF8
+
+  $resultLines += "All tests completed"
+  $txtPath = Join-Path $resultsRoot 'test_result.txt'
+  Set-Content -Path $txtPath -Value ($resultLines -join "`n") -Encoding UTF8
+  Write-Host "Stress suite PASSED ($Rounds/$Rounds rounds). Report: $summaryPath" -ForegroundColor Green
+} finally {
+  $env:TMP = $origTmp
+  $env:TEMP = $origTemp
+  Remove-Item Env:\OPENSCOPE_STRESS_WORKDIR -ErrorAction SilentlyContinue
+  Remove-Item Env:\OPENSCOPE_STRESS_DATA_DIR -ErrorAction SilentlyContinue
+  Remove-Item Env:\OPENSCOPE_STRESS_MODEL_DIR -ErrorAction SilentlyContinue
+  Remove-Item Env:\OPENSCOPE_STRESS_REPORT_JSON -ErrorAction SilentlyContinue
+  Pop-Location
+}

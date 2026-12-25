@@ -1,0 +1,380 @@
+import 'dart:io';
+import 'package:desktop_drop/desktop_drop.dart';
+import 'package:file_selector/file_selector.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:media_kit/media_kit.dart';
+
+import 'ffi/openscope_engine.dart';
+import 'state/workbench_controller.dart';
+import 'widgets/advisor_panel.dart';
+import 'widgets/calibration_dialog.dart';
+import 'widgets/comparison_viewer.dart';
+import 'widgets/home_playbook_view.dart';
+import 'widgets/media_bin_panel.dart';
+import 'widgets/pro_pipeline_panel.dart';
+import 'widgets/static_result_modal.dart';
+
+export 'state/workbench_controller.dart' show resolveWritableWorkRoot;
+
+void main(List<String> args) {
+  WidgetsFlutterBinding.ensureInitialized();
+  MediaKit.ensureInitialized();
+  final workRoot = resolveWritableWorkRoot();
+  final engine = NativeOpenScopeEngine();
+  final controller = WorkbenchController(engine: engine, workRootDir: workRoot);
+  for (var i = 0; i < args.length; i++) {
+    if (args[i] == '--load' && i + 1 < args.length) {
+      final target = args[i + 1];
+      if (File(target).existsSync() || Directory(target).existsSync()) {
+        controller.loadMedia(target);
+      }
+      break;
+    }
+  }
+  runApp(OpenScopeStudioApp(controller: controller));
+}
+
+class OpenScopeStudioApp extends StatelessWidget {
+  const OpenScopeStudioApp({
+    super.key,
+    required this.controller,
+    this.enableEmbeddedVideoPlayer = true,
+  });
+
+  final WorkbenchController controller;
+  final bool enableEmbeddedVideoPlayer;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = ColorScheme.fromSeed(
+      seedColor: const Color(0xFF0284C7),
+      brightness: Brightness.dark,
+      surface: const Color(0xFF11141A),
+    );
+    return MaterialApp(
+      title: 'OpenScope Studio',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(
+        useMaterial3: true,
+        colorScheme: scheme,
+        scaffoldBackgroundColor: const Color(0xFF0C0E12),
+        fontFamilyFallback: const ['Microsoft YaHei UI', 'PingFang SC', 'Noto Sans CJK SC'],
+      ),
+      home: WorkbenchScreen(
+        controller: controller,
+        enableEmbeddedVideoPlayer: enableEmbeddedVideoPlayer,
+      ),
+    );
+  }
+}
+
+class WorkbenchScreen extends StatefulWidget {
+  const WorkbenchScreen({
+    super.key,
+    required this.controller,
+    this.enableEmbeddedVideoPlayer = true,
+  });
+
+  final WorkbenchController controller;
+  final bool enableEmbeddedVideoPlayer;
+
+  @override
+  State<WorkbenchScreen> createState() => _WorkbenchScreenState();
+}
+
+class _WorkbenchScreenState extends State<WorkbenchScreen> {
+  bool _dragging = false;
+
+  Future<void> _pickMediaFile() async {
+    const typeGroup = XTypeGroup(
+      label: '显微视频或图像',
+      extensions: ['mp4', 'mov', 'avi', 'mkv', 'png', 'jpg', 'jpeg', 'tif', 'tiff'],
+    );
+    final file = await openFile(acceptedTypeGroups: [typeGroup]);
+    if (file != null && file.path.isNotEmpty) {
+      await widget.controller.loadMedia(file.path);
+    }
+  }
+
+  Future<void> _pickFolderTree() async {
+    final dir = await getDirectoryPath(confirmButtonText: '递归导入此文件夹（目录树或连拍序列）');
+    if (dir != null && dir.isNotEmpty) {
+      await widget.controller.importFolderTree(dir);
+    }
+  }
+
+  Future<void> _pickModelDir() async {
+    final dir = await getDirectoryPath(confirmButtonText: '选择 V5 模型包目录');
+    if (dir != null && dir.isNotEmpty) {
+      widget.controller.setModelDir(dir);
+    }
+  }
+
+  void _openCalibration({double? measuredPx}) {
+    showDialog<void>(
+      context: context,
+      builder: (_) => CalibrationDialog(
+        controller: widget.controller,
+        initialMeasuredPx: measuredPx,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.controller;
+    return ListenableBuilder(
+      listenable: c,
+      builder: (context, _) {
+        final hasMedia = c.hasActiveSelection;
+        final showSidebar = c.showMediaBin && (c.clips.isNotEmpty || c.folderTrees.isNotEmpty || hasMedia);
+        return DropTarget(
+          onDragEntered: (_) => setState(() => _dragging = true),
+          onDragExited: (_) => setState(() => _dragging = false),
+          onDragDone: (details) {
+            setState(() => _dragging = false);
+            for (final f in details.files) {
+              c.loadMedia(f.path);
+            }
+          },
+          child: Scaffold(
+            appBar: PreferredSize(
+              preferredSize: const Size.fromHeight(44),
+              child: Container(
+                height: 44,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                decoration: const BoxDecoration(
+                  color: Color(0xFF141820),
+                  border: Border(bottom: BorderSide(color: Color(0xFF262C38))),
+                ),
+                child: Row(
+                  children: [
+                    IconButton(
+                      key: const Key('btn_toggle_bin'),
+                      tooltip: c.showMediaBin ? '收起素材列表' : '展开素材列表',
+                      onPressed: c.toggleMediaBin,
+                      icon: Icon(
+                        c.showMediaBin ? Icons.view_sidebar : Icons.view_sidebar_outlined,
+                        size: 18,
+                      ),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    const SizedBox(width: 4),
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: c.engine.isAvailable
+                            ? const Color(0xFF22C55E)
+                            : const Color(0xFFEF4444),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    const Text(
+                      'OpenScope Studio',
+                      style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(width: 14),
+                    SegmentedButton<WorkspaceTab>(
+                      key: const Key('top_workspace_switcher'),
+                      showSelectedIcon: false,
+                      style: const ButtonStyle(visualDensity: VisualDensity.compact),
+                      segments: const [
+                        ButtonSegment(
+                          value: WorkspaceTab.guided,
+                          icon: Icon(Icons.auto_fix_high, size: 15),
+                          label: Text('智能引导', style: TextStyle(fontSize: 12.5)),
+                        ),
+                        ButtonSegment(
+                          value: WorkspaceTab.proPipeline,
+                          icon: Icon(Icons.tune, size: 15),
+                          label: Text('专业管线 (Micro-ISP)', style: TextStyle(fontSize: 12.5)),
+                        ),
+                      ],
+                      selected: {c.workspaceTab},
+                      onSelectionChanged: (s) => c.setWorkspaceTab(s.first),
+                    ),
+                    const SizedBox(width: 12),
+                    OutlinedButton.icon(
+                      onPressed: c.busy ? null : _pickMediaFile,
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        minimumSize: Size.zero,
+                      ),
+                      icon: const Icon(Icons.add, size: 15),
+                      label: const Text('导入素材', style: TextStyle(fontSize: 12)),
+                    ),
+                    const SizedBox(width: 6),
+                    OutlinedButton.icon(
+                      key: const Key('btn_pick_folder_tree'),
+                      onPressed: c.busy ? null : _pickFolderTree,
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        minimumSize: Size.zero,
+                      ),
+                      icon: const Icon(Icons.account_tree_outlined, size: 15),
+                      label: const Text('导入目录树', style: TextStyle(fontSize: 12)),
+                    ),
+                    const Spacer(),
+                    OutlinedButton.icon(
+                      key: const Key('btn_calibration'),
+                      onPressed: () => _openCalibration(),
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        minimumSize: Size.zero,
+                      ),
+                      icon: Icon(
+                        Icons.straighten,
+                        size: 15,
+                        color: c.activeProfile.isCalibrated
+                            ? const Color(0xFF38BDF8)
+                            : const Color(0xFFFBBF24),
+                      ),
+                      label: Text(
+                        c.activeProfile.isCalibrated
+                            ? '已标定: ${c.activeProfile.name}'
+                            : '未标定（拉线或点此标定）',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    IconButton(
+                      tooltip: '配置本地 V5 ONNX 模型包目录',
+                      onPressed: _pickModelDir,
+                      icon: Icon(
+                        Icons.memory,
+                        size: 18,
+                        color: c.modelDir.isNotEmpty
+                            ? const Color(0xFF38BDF8)
+                            : const Color(0xFF64748B),
+                      ),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            body: Stack(
+              children: [
+                Column(
+                  children: [
+                    if (c.errorMessage.isNotEmpty)
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                        color: const Color(0xFF451A1A),
+                        child: Text(
+                          c.errorMessage,
+                          style: const TextStyle(color: Color(0xFFFECACA), fontSize: 12.5),
+                        ),
+                      ),
+                    if (hasMedia && c.isProMode) ProPipelineNodeStrip(controller: c),
+                    Expanded(
+                      child: Row(
+                        children: [
+                          if (showSidebar)
+                            SizedBox(
+                              width: 236,
+                              child: MediaBinPanel(
+                                controller: c,
+                                onPickMediaFile: _pickMediaFile,
+                                onPickFolderTree: _pickFolderTree,
+                              ),
+                            ),
+                          Expanded(
+                            child: !hasMedia
+                                ? HomePlaybookView(
+                                    controller: c,
+                                    onPickMediaFile: _pickMediaFile,
+                                    onPickSequenceDir: _pickFolderTree,
+                                  )
+                                : ComparisonViewer(
+                                    controller: c,
+                                    enableEmbeddedVideoPlayer: widget.enableEmbeddedVideoPlayer,
+                                    onCalibrateFromRuler: (px) =>
+                                        _openCalibration(measuredPx: px),
+                                  ),
+                          ),
+                          if (hasMedia)
+                            SizedBox(
+                              width: c.isProMode ? 356 : 340,
+                              child: Material(
+                                color: const Color(0xFF11141A),
+                                child: DecoratedBox(
+                                  decoration: const BoxDecoration(
+                                    border: Border(left: BorderSide(color: Color(0xFF262C38))),
+                                  ),
+                                  child: c.isProMode
+                                      ? ProCameraRawPanel(
+                                          controller: c,
+                                          onOpenCalibration: () => _openCalibration(),
+                                        )
+                                      : AdvisorPanel(
+                                          controller: c,
+                                          onOpenCalibration: () => _openCalibration(),
+                                        ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                if (c.showStaticResultModal && c.hasStaticResultOutput)
+                  Positioned.fill(
+                    child: StaticResultModal(
+                      controller: c,
+                      onCalibrateFromRuler: (px) => _openCalibration(measuredPx: px),
+                    ),
+                  ),
+                if (_dragging)
+                  Container(
+                    color: const Color(0xB309131C),
+                    child: const Center(
+                      child: Text(
+                        '松开鼠标即可导入工作台并自动编排处理管线',
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFF7DD3FC),
+                        ),
+                      ),
+                    ),
+                  ),
+                if (c.busy)
+                  Container(
+                    color: const Color(0xB3080B10),
+                    child: Center(
+                      child: Container(
+                        constraints: const BoxConstraints(maxWidth: 420),
+                        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF161B24),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: const Color(0xFF2E3B4E)),
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const CircularProgressIndicator(),
+                            const SizedBox(height: 14),
+                            Text(
+                              c.busyMessage.isEmpty ? '正在处理...' : c.busyMessage,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}

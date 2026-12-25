@@ -1,0 +1,1062 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:ui' show Offset;
+import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
+
+import '../ffi/openscope_engine.dart';
+import '../models/calibration_profile.dart';
+import '../models/media_tree_node.dart';
+import '../models/triage_models.dart';
+
+enum WorkspaceTab { guided, proPipeline }
+
+enum ViewportDisplayMode { videoPlayer, splitCompare }
+
+enum VideoCompareLayout { sideBySide, splitWipe, singleEnhanced, singleOriginal }
+
+enum ProPipelineNode { cropTrim, spatioTemporal, microIsp, aiMetrology }
+
+// Probes candidate directories with actual subdirectory + file creation so Low-IL / restricted-Temp
+// and DENY-Delete-Child environments always resolve a writable workspace without errno=5.
+String resolveWritableWorkRoot({
+  List<String>? candidates,
+  Set<String> exclude = const {},
+}) {
+  final env = Platform.environment;
+  final normExclude = exclude.map(p.normalize).toSet();
+  final dirs = candidates ??
+      <String>[
+        if ((env['OPENSCOPE_WORK_ROOT'] ?? '').trim().isNotEmpty)
+          env['OPENSCOPE_WORK_ROOT']!.trim(),
+        p.join(p.dirname(Platform.resolvedExecutable), 'workspace'),
+        if ((env['LOCALAPPDATA'] ?? '').isNotEmpty)
+          p.join(env['LOCALAPPDATA']!, 'OpenScopeStudio'),
+        if ((env['USERPROFILE'] ?? '').isNotEmpty)
+          p.join(env['USERPROFILE']!, 'AppData', 'LocalLow', 'OpenScopeStudio'),
+        p.join(Directory.current.path, 'openscope_workspace'),
+        p.join(Directory.systemTemp.path, 'openscope_studio_workspace'),
+      ];
+  for (final dirPath in dirs) {
+    if (dirPath.trim().isEmpty || normExclude.contains(p.normalize(dirPath))) {
+      continue;
+    }
+    try {
+      final dir = Directory(dirPath)..createSync(recursive: true);
+      final subProbe = Directory(p.join(dir.path, '.probe_sub'))..createSync(recursive: true);
+      final probe = File(p.join(subProbe.path, '.write_probe'));
+      probe.writeAsStringSync('ok');
+      // Best-effort cleanup: never reject a writable directory if ACL denies child deletion.
+      try {
+        probe.deleteSync();
+        subProbe.deleteSync();
+      } catch (_) {}
+      return dir.path;
+    } catch (_) {
+      continue;
+    }
+  }
+  return p.join(p.dirname(Platform.resolvedExecutable), 'workspace');
+}
+
+class MediaClipEntry {
+  MediaClipEntry({
+    required this.inputPath,
+    this.triage,
+    this.pipelineOutput,
+    this.instantPreview,
+  });
+
+  final String inputPath;
+  MediaTriageReport? triage;
+  PipelineRunResult? pipelineOutput;
+  FrameIspPreview? instantPreview;
+
+  String get fileName => p.basename(inputPath);
+}
+
+// Workstation state controller:
+// - Recursive directory tree explorer + individual clip list;
+// - Non-blocking (<1ms) media selection with generation-token background MediaAdvisor triage;
+// - Default-on real-time temporally stabilized ML ROI stream via persistent background Isolate;
+// - Guided & Pro Camera-Raw Micro-ISP pipeline orchestration.
+class WorkbenchController extends ChangeNotifier {
+  WorkbenchController({
+    required this.engine,
+    required String workRootDir,
+    String? defaultModelDir,
+    String? sampleDataDir,
+    CalibrationStore? calibrationStore,
+  })  : _workRootDir = workRootDir,
+        _modelDir = defaultModelDir ?? _autoFindDir(['models/v5_acc_1024', '../models/v5_acc_1024']),
+        _sampleDataDir = sampleDataDir ?? _autoFindDir(['data', '../data']),
+        _calStore = calibrationStore ??
+            CalibrationStore(p.join(workRootDir, 'calibration_profiles.json')) {
+    _profiles = _calStore.load();
+    _activeProfile = _profiles.first;
+  }
+
+  final OpenScopeEngine engine;
+  String _workRootDir;
+  String get workRootDir => _workRootDir;
+  final CalibrationStore _calStore;
+  final String _sampleDataDir;
+
+  String _modelDir;
+  List<CalibrationProfile> _profiles = [CalibrationProfile.uncalibrated];
+  CalibrationProfile _activeProfile = CalibrationProfile.uncalibrated;
+
+  final List<MediaClipEntry> _clips = [];
+  int _activeClipIndex = -1;
+
+  // Recursive directory trees imported by the user.
+  final List<MediaTreeNode> _folderTrees = [];
+  final Set<String> _expandedFolders = {};
+
+  bool showMediaBin = true;
+  WorkspaceTab workspaceTab = WorkspaceTab.guided;
+  ProPipelineNode activeProNode = ProPipelineNode.microIsp;
+  ViewportDisplayMode displayMode = ViewportDisplayMode.videoPlayer;
+  VideoCompareLayout videoCompareLayout = VideoCompareLayout.sideBySide;
+  bool showStaticResultModal = false;
+
+  // Real-time ML ROI overlay is enabled by default whenever a video plays.
+  bool showAiOverlay = true;
+  final ValueNotifier<LiveRecognitionSnapshot> liveRoiNotifier =
+      ValueNotifier<LiveRecognitionSnapshot>(LiveRecognitionSnapshot.empty);
+
+  LiveRecognizerSession? _liveSession;
+  Future<LiveRecognizerSession>? _liveSessionCreating;
+  String _liveOpenedPath = '';
+  bool _liveStepInFlight = false;
+  DateTime _lastLiveStepWall = DateTime.fromMillisecondsSinceEpoch(0);
+
+  // Generation token incremented on every media switch so stale background tasks self-cancel.
+  int _selectionToken = 0;
+  bool _triageRunning = false;
+  Future<void>? _triageInFlight;
+  Future<void>? _liveBindInFlight;
+
+  bool rulerActive = false;
+  Offset? rulerStartNorm;
+  Offset? rulerEndNorm;
+
+  // _busy is ONLY used for heavy explicit pipeline export rendering, NEVER for media loading.
+  bool _busy = false;
+  String _busyMessage = '';
+  String _errorMessage = '';
+
+  double trimStartSec = 0.0;
+  double trimEndSec = 0.0;
+  bool stage1AutoCrop = false;
+  int stage2ReconMode = 0; // 0=none, 1=stabilize, 2=focus_stack, 3=timelapse
+  int stackFusionMode = 0; // 0=PMax, 1=DMap
+  int stackMaxFrames = 20;
+  int timelapseSamplingMode = 1;
+  int timelapseStabMode = 2;
+  double timelapseTargetSec = 10.0;
+  bool stage3aEnableIsp = true;
+  int enhancePreset = 1;
+  bool enhanceGlobal3a = true;
+  MicroIspParams ispParams = MicroIspParams.fromPreset(1);
+  bool stage3bEnableAi = false;
+  int recognizeDevicePref = 0;
+  int recognizeStride = 2;
+  bool burnAnnotationsOnExport = false;
+
+  double playbackPositionSec = 0.0;
+  int _previewSeq = 0;
+  bool _previewInFlight = false;
+  bool _previewPending = false;
+  bool _disposed = false;
+
+  // Getters
+  String get modelDir => _modelDir;
+  String get sampleDataDir => _sampleDataDir;
+  List<CalibrationProfile> get profiles => List.unmodifiable(_profiles);
+  CalibrationProfile get activeProfile => _activeProfile;
+  List<MediaClipEntry> get clips => List.unmodifiable(_clips);
+  List<MediaTreeNode> get folderTrees => List.unmodifiable(_folderTrees);
+  int get activeClipIndex => _activeClipIndex;
+  int get selectionToken => _selectionToken;
+  bool get triageRunning => _triageRunning;
+  bool get hasActiveSelection => activeClip != null;
+  MediaClipEntry? get activeClip =>
+      (_activeClipIndex >= 0 && _activeClipIndex < _clips.length) ? _clips[_activeClipIndex] : null;
+  String? get currentInputPath => activeClip?.inputPath;
+  MediaTriageReport? get triage => activeClip?.triage;
+  PipelineRunResult? get lastOutput => activeClip?.pipelineOutput;
+  FrameIspPreview? get instantPreview => activeClip?.instantPreview;
+  bool get busy => _busy;
+  String get busyMessage => _busyMessage;
+  String get errorMessage => _errorMessage;
+  bool get isProMode => workspaceTab == WorkspaceTab.proPipeline;
+
+  // Standalone clips that do not belong to any imported recursive folder tree.
+  List<int> get standaloneClipIndices {
+    final res = <int>[];
+    for (var i = 0; i < _clips.length; i++) {
+      final cp = p.normalize(_clips[i].inputPath);
+      final inTree = _folderTrees.any((t) {
+        final tp = p.normalize(t.path);
+        return p.equals(cp, tp) || p.isWithin(tp, cp);
+      });
+      if (!inTree) res.add(i);
+    }
+    return res;
+  }
+
+  MediaClipEntry? clipEntryForPath(String path) {
+    final idx = _clips.indexWhere((c) => p.equals(c.inputPath, path));
+    return idx >= 0 ? _clips[idx] : null;
+  }
+
+  bool isFolderExpanded(String dirPath) => _expandedFolders.contains(p.normalize(dirPath));
+
+  void toggleFolderExpanded(String dirPath) {
+    final norm = p.normalize(dirPath);
+    if (!_expandedFolders.remove(norm)) {
+      _expandedFolders.add(norm);
+    }
+    notifyListeners();
+  }
+
+  Future<void> importFolderTree(String dirPath, {bool autoSelectFirst = true}) async {
+    final tree = MediaTreeNode.scanDirectory(dirPath);
+    if (tree == null) {
+      _errorMessage = '所选文件夹下未发现支持的显微视频或图像：$dirPath';
+      notifyListeners();
+      return;
+    }
+
+    _errorMessage = '';
+    final normRoot = p.normalize(tree.path);
+    final existingIdx = _folderTrees.indexWhere((t) => p.equals(t.path, normRoot));
+    if (existingIdx >= 0) {
+      _folderTrees[existingIdx] = tree;
+    } else {
+      _folderTrees.add(tree);
+    }
+
+    if (tree.kind == MediaNodeKind.folder) {
+      _expandedFolders.add(normRoot);
+      for (final ch in tree.children) {
+        if (ch.kind == MediaNodeKind.folder) {
+          _expandedFolders.add(p.normalize(ch.path));
+        }
+      }
+    }
+    notifyListeners();
+
+    if (autoSelectFirst) {
+      final leaves = tree.flattenSelectableNodes();
+      if (leaves.isNotEmpty) {
+        await loadMedia(leaves.first.path);
+      }
+    }
+  }
+
+  bool get hasStaticResultOutput {
+    final out = lastOutput;
+    return out != null &&
+        out.ok &&
+        !out.isVideoOutput &&
+        out.primaryOutputPath.isNotEmpty &&
+        File(out.primaryOutputPath).existsSync();
+  }
+
+  bool get hasEnhancedVideoOutput {
+    final out = lastOutput;
+    return out != null &&
+        out.ok &&
+        out.isVideoOutput &&
+        out.primaryOutputPath.isNotEmpty &&
+        File(out.primaryOutputPath).existsSync();
+  }
+
+  // Checks path extension directly so raw video plays immediately BEFORE triage finishes!
+  String get originalPlayableVideoPath {
+    final raw = currentInputPath ?? '';
+    if (raw.isEmpty) return '';
+    final isVid = triage != null ? (triage!.mediaType == 'video') : MediaTreeNode.isVideoPath(raw);
+    if (isVid && File(raw).existsSync()) return raw;
+    return '';
+  }
+
+  String get enhancedPlayableVideoPath {
+    final out = lastOutput;
+    if (hasEnhancedVideoOutput && out != null) return out.primaryOutputPath;
+    return '';
+  }
+
+  bool get canDualCompareVideos =>
+      originalPlayableVideoPath.isNotEmpty && enhancedPlayableVideoPath.isNotEmpty;
+
+  int get activeImageWidth {
+    final out = lastOutput;
+    if (out != null && out.outputWidth > 0) return out.outputWidth;
+    final trW = triage?.width ?? 0;
+    if (trW > 0) return trW;
+    return liveRoiNotifier.value.videoWidth;
+  }
+
+  int get activeImageHeight {
+    final out = lastOutput;
+    if (out != null && out.outputHeight > 0) return out.outputHeight;
+    final trH = triage?.height ?? 0;
+    if (trH > 0) return trH;
+    return liveRoiNotifier.value.videoHeight;
+  }
+
+  double get effectiveUmPerPixel => _activeProfile.effectiveUmPerPixel(activeImageWidth);
+
+  String get compareBeforePath {
+    final inst = instantPreview;
+    if (inst != null && File(inst.beforePngPath).existsSync()) return inst.beforePngPath;
+    final out = lastOutput;
+    if (out != null && File(out.beforePreviewPath).existsSync()) return out.beforePreviewPath;
+    return triage?.previewRawPath ?? '';
+  }
+
+  String get compareAfterPath {
+    final inst = instantPreview;
+    if (inst != null && File(inst.afterPngPath).existsSync()) return inst.afterPngPath;
+    final out = lastOutput;
+    if (out != null && File(out.afterPreviewPath).existsSync()) return out.afterPreviewPath;
+    return triage?.previewEnhancedPath ?? '';
+  }
+
+  double get rulerDistancePx {
+    final a = rulerStartNorm;
+    final b = rulerEndNorm;
+    final w = activeImageWidth;
+    final h = activeImageHeight;
+    if (a == null || b == null || w <= 0 || h <= 0) return 0.0;
+    final dx = (b.dx - a.dx) * w;
+    final dy = (b.dy - a.dy) * h;
+    return math.sqrt(dx * dx + dy * dy);
+  }
+
+  double get rulerDistanceUm {
+    final ump = effectiveUmPerPixel;
+    if (ump <= 0.0) return 0.0;
+    return rulerDistancePx * ump;
+  }
+
+  bool get currentPlanProducesStaticImage {
+    if (stage2ReconMode == 2) return true;
+    final raw = currentInputPath ?? '';
+    if (triage != null) return triage!.mediaType == 'image';
+    return raw.isNotEmpty && MediaTreeNode.isImagePath(raw);
+  }
+
+  List<String> get activeOrderedStepLabels {
+    final steps = <String>[];
+    if (stage1AutoCrop) steps.add('裁去手机目镜黑圈');
+    switch (stage2ReconMode) {
+      case 1:
+        steps.add('活体画面相位防抖稳像');
+      case 2:
+        steps.add(stackFusionMode == 1 ? '扫焦合成全焦面静态大图 (深度引导融合)' : '扫焦合成全焦面静态大图 (多尺度极大值)');
+      case 3:
+        steps.add('去闪烁防漂移延时浓缩');
+    }
+    if (stage3aEnableIsp) {
+      steps.add(ispParams.useCustomParams
+          ? 'Micro-ISP 显微调色 (${ispPresetLabelZh(enhancePreset)} + 自定义微调)'
+          : '显微画质显影 (${ispPresetLabelZh(enhancePreset)})');
+    }
+    if (stage3bEnableAi) {
+      steps.add('原始色度 V5 物种识别与统计');
+    }
+    if (_activeProfile.isCalibrated) {
+      steps.add('叠加真实微米比例尺 (${_activeProfile.name})');
+    }
+    if (steps.isEmpty) steps.add('直通导出原始画面');
+    return steps;
+  }
+
+  static String ispPresetLabelZh(int preset) {
+    switch (preset) {
+      case 2:
+        return '伪相衬浮雕';
+      case 3:
+        return '暗场护黑降噪';
+      case 4:
+        return '莱因伯格暗场';
+      case 5:
+        return '荧光绿增强';
+      default:
+        return '明场平场与白平衡';
+    }
+  }
+
+  String resolveSamplePath(String relPath) {
+    if (_sampleDataDir.isEmpty) return '';
+    final full = p.normalize(p.join(_sampleDataDir, relPath));
+    return File(full).existsSync() || Directory(full).existsSync() ? full : '';
+  }
+
+  void toggleMediaBin() {
+    showMediaBin = !showMediaBin;
+    notifyListeners();
+  }
+
+  void setWorkspaceTab(WorkspaceTab tab) {
+    workspaceTab = tab;
+    notifyListeners();
+  }
+
+  void setActiveProNode(ProPipelineNode node) {
+    activeProNode = node;
+    notifyListeners();
+  }
+
+  void setDisplayMode(ViewportDisplayMode mode) {
+    displayMode = mode;
+    notifyListeners();
+  }
+
+  void setVideoCompareLayout(VideoCompareLayout layout) {
+    videoCompareLayout = layout;
+    displayMode = ViewportDisplayMode.videoPlayer;
+    notifyListeners();
+  }
+
+  void openStaticResultModal() {
+    if (hasStaticResultOutput) {
+      showStaticResultModal = true;
+      notifyListeners();
+    }
+  }
+
+  void dismissStaticResultModal() {
+    if (showStaticResultModal) {
+      showStaticResultModal = false;
+      notifyListeners();
+    }
+  }
+
+  void toggleAiOverlay() {
+    showAiOverlay = !showAiOverlay;
+    notifyListeners();
+    if (showAiOverlay) {
+      unawaited(_pumpLiveRecognitionStep(force: true));
+    }
+  }
+
+  void toggleRulerTool() {
+    rulerActive = !rulerActive;
+    if (rulerActive && rulerStartNorm == null) {
+      rulerStartNorm = const Offset(0.30, 0.50);
+      rulerEndNorm = const Offset(0.70, 0.50);
+    }
+    notifyListeners();
+  }
+
+  void setRulerPoints(Offset startNorm, Offset endNorm) {
+    rulerStartNorm = Offset(startNorm.dx.clamp(0.0, 1.0), startNorm.dy.clamp(0.0, 1.0));
+    rulerEndNorm = Offset(endNorm.dx.clamp(0.0, 1.0), endNorm.dy.clamp(0.0, 1.0));
+    notifyListeners();
+  }
+
+  void clearRuler() {
+    rulerStartNorm = null;
+    rulerEndNorm = null;
+    rulerActive = false;
+    notifyListeners();
+  }
+
+  // Called on every libmpv clock tick (~60ms): drives non-blocking live ROI stepping without UI rebuild spam.
+  void onPlaybackClockTick(double sec) {
+    playbackPositionSec = sec < 0.0 ? 0.0 : sec;
+    if (showAiOverlay) {
+      unawaited(_pumpLiveRecognitionStep());
+    }
+  }
+
+  void updatePlaybackPositionSec(double sec) {
+    playbackPositionSec = sec < 0.0 ? 0.0 : sec;
+    notifyListeners();
+    if (showAiOverlay) {
+      unawaited(_pumpLiveRecognitionStep(force: true));
+    }
+  }
+
+  void setTrimRange(double startSec, double endSec) {
+    final maxDur = triage?.durationSec ?? 0.0;
+    trimStartSec = startSec.clamp(0.0, maxDur > 0 ? maxDur : startSec);
+    trimEndSec = endSec.clamp(trimStartSec, maxDur > 0 ? maxDur : endSec);
+    notifyListeners();
+  }
+
+  void setStage2ReconMode(int mode) {
+    stage2ReconMode = mode;
+    notifyListeners();
+  }
+
+  void setStackFusionMode(int mode) {
+    stackFusionMode = mode;
+    notifyListeners();
+  }
+
+  void setStackMaxFrames(int frames) {
+    stackMaxFrames = frames;
+    notifyListeners();
+  }
+
+  void setTimelapseTargetSec(double sec) {
+    timelapseTargetSec = sec;
+    notifyListeners();
+  }
+
+  void setStage3bEnableAi(bool enabled) {
+    stage3bEnableAi = enabled;
+    notifyListeners();
+  }
+
+  void setRecognizeDevicePref(int pref) {
+    recognizeDevicePref = pref;
+    notifyListeners();
+    if (_liveSession != null) {
+      unawaited(_liveSession!.configure(modelDir: _effectiveModelDir, devicePref: pref));
+    }
+  }
+
+  void setBurnAnnotationsOnExport(bool burn) {
+    burnAnnotationsOnExport = burn;
+    notifyListeners();
+  }
+
+  void setModelDir(String dir) {
+    _modelDir = dir;
+    notifyListeners();
+    if (_liveSession != null) {
+      unawaited(_liveSession!.configure(
+        modelDir: _effectiveModelDir,
+        devicePref: recognizeDevicePref,
+      ));
+    }
+  }
+
+  String get _effectiveModelDir => Directory(_modelDir).existsSync() ? _modelDir : '';
+
+  void clearMedia() {
+    _selectionToken++;
+    _triageRunning = false;
+    _activeClipIndex = -1;
+    showStaticResultModal = false;
+    liveRoiNotifier.value = LiveRecognitionSnapshot.empty;
+    _errorMessage = '';
+    notifyListeners();
+  }
+
+  Future<void> selectClip(int index) async {
+    if (index < 0 || index >= _clips.length || _busy) return;
+    await loadMedia(_clips[index].inputPath);
+  }
+
+  void selectCalibration(CalibrationProfile profile) {
+    _activeProfile = profile;
+    notifyListeners();
+    if (currentInputPath != null && !_busy) {
+      unawaited(loadMedia(currentInputPath!, forceRetriage: true));
+    }
+  }
+
+  void saveCalibrationProfile(CalibrationProfile profile) {
+    final idx = _profiles.indexWhere((e) => e.id == profile.id);
+    if (idx >= 0) {
+      _profiles[idx] = profile;
+    } else {
+      _profiles.add(profile);
+    }
+    _calStore.save(_profiles);
+    _activeProfile = profile;
+    notifyListeners();
+    if (currentInputPath != null && !_busy) {
+      unawaited(loadMedia(currentInputPath!, forceRetriage: true));
+    }
+  }
+
+  CalibrationProfile? saveCalibrationFromRuler({
+    required double knownUm,
+    required String name,
+    String objectiveLabel = '',
+    String illuminationLabel = '',
+  }) {
+    final px = rulerDistancePx;
+    if (knownUm <= 0.0 || px <= 1e-3) return null;
+    final profile = CalibrationProfile(
+      id: 'cal_${DateTime.now().millisecondsSinceEpoch}',
+      name: name.trim().isEmpty ? '画布拉线标定' : name.trim(),
+      objectiveLabel: objectiveLabel.trim(),
+      illuminationLabel: illuminationLabel.trim(),
+      umPerPixel: knownUm / px,
+      refWidth: activeImageWidth > 0 ? activeImageWidth : 1280,
+    );
+    saveCalibrationProfile(profile);
+    return profile;
+  }
+
+  void deleteCalibrationProfile(String id) {
+    if (id == CalibrationProfile.uncalibrated.id) return;
+    _profiles.removeWhere((e) => e.id == id);
+    if (_activeProfile.id == id) _activeProfile = CalibrationProfile.uncalibrated;
+    _calStore.save(_profiles);
+    notifyListeners();
+  }
+
+  // Non-blocking media load:
+  // 1) Immediately activates the clip & mounts the video player (<1ms, _busy stays false!);
+  // 2) Immediately binds the live stabilized ML ROI session in parallel;
+  // 3) Runs MediaAdvisor guided triage asynchronously in background with generation-token cancellation.
+  Future<void> loadMedia(String inputPath, {bool forceRetriage = false}) async {
+    if (_disposed) return;
+
+    // If a multi-folder root directory (not a single leaf image sequence) is dropped/passed, load as tree!
+    if (Directory(inputPath).existsSync()) {
+      final tree = MediaTreeNode.scanDirectory(inputPath);
+      if (tree != null && tree.kind == MediaNodeKind.folder) {
+        await importFolderTree(inputPath, autoSelectFirst: true);
+        return;
+      }
+    }
+
+    final myToken = ++_selectionToken;
+    var idx = _clips.indexWhere((c) => p.equals(c.inputPath, inputPath));
+    if (idx < 0) {
+      _clips.add(MediaClipEntry(inputPath: inputPath));
+      idx = _clips.length - 1;
+    }
+
+    _activeClipIndex = idx;
+    final entry = _clips[idx];
+    entry.instantPreview = null;
+    showStaticResultModal = false;
+    _errorMessage = '';
+    playbackPositionSec = 0.0;
+    liveRoiNotifier.value = LiveRecognitionSnapshot.empty;
+
+    final isDir = Directory(inputPath).existsSync();
+    final isVid = entry.triage != null
+        ? entry.triage!.mediaType == 'video'
+        : (!isDir && MediaTreeNode.isVideoPath(inputPath));
+    displayMode = isVid ? ViewportDisplayMode.videoPlayer : ViewportDisplayMode.splitCompare;
+
+    // Kick off default real-time stabilized ML ROI stream immediately without waiting for triage.
+    unawaited(_bindLiveRecognizerToClip(myToken, inputPath));
+
+    if (entry.triage != null && !forceRetriage) {
+      _triageRunning = false;
+      _applyPlanFromReport(entry.triage!);
+      notifyListeners();
+      return;
+    }
+
+    _triageRunning = true;
+    notifyListeners();
+
+    // Single-flight latest-wins coalescer: wait for any active triage isolate before spawning a new
+    // one, so scrolling across 20+ clips spawns at most 2 isolates (first + final) instead of N.
+    while (_triageInFlight != null) {
+      try {
+        await _triageInFlight;
+      } catch (_) {}
+      if (_disposed || myToken != _selectionToken) return;
+    }
+
+    final completer = Completer<void>();
+    _triageInFlight = completer.future;
+    try {
+      final previewDir =
+          _ensureWorkSubdir(['previews', '${DateTime.now().millisecondsSinceEpoch}_$myToken']);
+      final rep = await engine.analyzeMedia(
+        inputPath: inputPath,
+        modelDir: _effectiveModelDir,
+        previewDir: previewDir,
+        umPerPixel: _activeProfile.isCalibrated ? _activeProfile.umPerPixel : 0.0,
+        devicePref: recognizeDevicePref,
+      );
+      if (_disposed) return;
+      if (rep.ok) {
+        entry.triage = rep;
+      }
+      // Generation-token guard: ignore stale triage if user already switched to another clip.
+      if (myToken != _selectionToken) return;
+
+      if (!rep.ok) {
+        _errorMessage = rep.error.isEmpty ? '素材体检失败' : rep.error;
+      } else {
+        _applyPlanFromReport(rep);
+        displayMode = rep.mediaType == 'video'
+            ? ViewportDisplayMode.videoPlayer
+            : ViewportDisplayMode.splitCompare;
+      }
+    } catch (e) {
+      if (myToken == _selectionToken && !_disposed) {
+        _errorMessage = '后台引导分析异常：$e';
+      }
+    } finally {
+      _triageInFlight = null;
+      completer.complete();
+      if (myToken == _selectionToken && !_disposed) {
+        _triageRunning = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<LiveRecognizerSession?> _ensureLiveSession() async {
+    if (_disposed) return null;
+    if (_liveSession != null) return _liveSession;
+    _liveSessionCreating ??= engine.createLiveRecognizer(
+      modelDir: _effectiveModelDir,
+      devicePref: recognizeDevicePref,
+    );
+    try {
+      _liveSession = await _liveSessionCreating;
+      return _liveSession;
+    } catch (_) {
+      _liveSessionCreating = null;
+      return null;
+    }
+  }
+
+  Future<void> _bindLiveRecognizerToClip(int token, String mediaPath) async {
+    if (!File(mediaPath).existsSync() && !Directory(mediaPath).existsSync()) return;
+    while (_liveBindInFlight != null) {
+      try {
+        await _liveBindInFlight;
+      } catch (_) {}
+      if (_disposed || token != _selectionToken) return;
+    }
+    final completer = Completer<void>();
+    _liveBindInFlight = completer.future;
+    try {
+      final sess = await _ensureLiveSession();
+      if (sess == null || _disposed || token != _selectionToken) return;
+      final opened = await sess.openMedia(mediaPath, autoCropEyepiece: true);
+      if (!opened || _disposed || token != _selectionToken) return;
+      _liveOpenedPath = mediaPath;
+    } finally {
+      _liveBindInFlight = null;
+      completer.complete();
+    }
+    if (!_disposed && token == _selectionToken && showAiOverlay) {
+      await _pumpLiveRecognitionStep(force: true);
+    }
+  }
+
+  Future<void> _pumpLiveRecognitionStep({bool force = false}) async {
+    if (_disposed || !showAiOverlay || _liveStepInFlight) return;
+    final curPath = currentInputPath ?? '';
+    if (curPath.isEmpty || _liveOpenedPath != curPath) return;
+
+    final now = DateTime.now();
+    if (!force && now.difference(_lastLiveStepWall).inMilliseconds < 75) return;
+
+    final sess = _liveSession;
+    if (sess == null) return;
+
+    final myToken = _selectionToken;
+    final queryMs = playbackPositionSec * 1000.0;
+    _liveStepInFlight = true;
+    _lastLiveStepWall = now;
+    try {
+      final snap = await sess.stepAtMs(queryMs, umPerPixel: effectiveUmPerPixel);
+      if (!_disposed && myToken == _selectionToken && snap != null) {
+        liveRoiNotifier.value = snap;
+      }
+    } catch (_) {
+      // Non-fatal: keep playing video cleanly even if a single frame decode/infer fails.
+    } finally {
+      _liveStepInFlight = false;
+    }
+  }
+
+  void resetToRecommendedPlan() {
+    final rep = triage;
+    if (rep == null) return;
+    _applyPlanFromReport(rep);
+    notifyListeners();
+  }
+
+  void resetCameraRawToPresetDefaults() {
+    ispParams = MicroIspParams.fromPreset(enhancePreset, global3aLock: enhanceGlobal3a);
+    notifyListeners();
+    _scheduleThrottledPreview(switchToFrameCompare: true);
+  }
+
+  void _applyPlanFromReport(MediaTriageReport rep) {
+    final plan = rep.pipelinePlan;
+    trimStartSec = 0.0;
+    trimEndSec = rep.durationSec > 0.0 ? rep.durationSec : 0.0;
+
+    if (plan.stepsZh.isNotEmpty || plan.reconMode != 'none' || plan.autoCropEyepiece) {
+      stage1AutoCrop = plan.autoCropEyepiece;
+      stage2ReconMode = _reconNameToInt(plan.reconMode);
+      stackFusionMode = plan.stackFusionMode;
+      stackMaxFrames = plan.stackMaxFrames > 0 ? plan.stackMaxFrames : 20;
+      timelapseSamplingMode = plan.timelapseMode == 'stride' ? 0 : 1;
+      timelapseStabMode = plan.timelapseStab == 'lock' ? 1 : 2;
+      timelapseTargetSec = plan.timelapseTargetSec > 0 ? plan.timelapseTargetSec : 10.0;
+      stage3aEnableIsp = plan.enableVisualIsp;
+      enhancePreset = _ispPresetNameToInt(plan.ispPreset);
+      stage3bEnableAi = plan.enableAiRecognize;
+    } else {
+      stage1AutoCrop = rep.diagnostics.eyepieceDetected;
+      enhancePreset = _ispPresetNameToInt(rep.recommendedIspPreset);
+      stage3aEnableIsp = true;
+      stage2ReconMode = 0;
+      for (final r in rep.recipes) {
+        if (r.tier == ActionTier.recommended) {
+          if (r.actionId == 'focus_stack') {
+            stage2ReconMode = 2;
+            stackFusionMode = r.fusionMode;
+            break;
+          } else if (r.actionId == 'timelapse') {
+            stage2ReconMode = 3;
+            timelapseSamplingMode = r.timelapseMode == 'stride' ? 0 : 1;
+            timelapseStabMode = r.timelapseStab == 'lock' ? 1 : 2;
+            break;
+          } else if (r.actionId == 'quick_enhance' && r.stabilize) {
+            stage2ReconMode = 1;
+          }
+        }
+      }
+      stage3bEnableAi = rep.diagnostics.mlExecuted && rep.diagnostics.detectedBioCount > 0;
+    }
+    ispParams = MicroIspParams.fromPreset(enhancePreset, global3aLock: enhanceGlobal3a);
+  }
+
+  Future<void> updateInstantIspConfig({
+    bool? autoCrop,
+    bool? enableIsp,
+    int? preset,
+    bool switchToFrameCompare = true,
+  }) async {
+    if (autoCrop != null) stage1AutoCrop = autoCrop;
+    if (enableIsp != null) stage3aEnableIsp = enableIsp;
+    if (preset != null) {
+      enhancePreset = preset;
+      ispParams = MicroIspParams.fromPreset(preset, global3aLock: enhanceGlobal3a);
+    }
+    if (switchToFrameCompare) {
+      displayMode = ViewportDisplayMode.splitCompare;
+    }
+    notifyListeners();
+    await _scheduleThrottledPreview(switchToFrameCompare: switchToFrameCompare);
+  }
+
+  Future<void> updateCameraRawParams(
+    MicroIspParams next, {
+    bool switchToFrameCompare = true,
+  }) async {
+    ispParams = next.copyWith(useCustomParams: true, preset: enhancePreset);
+    enhanceGlobal3a = ispParams.global3aLock;
+    if (switchToFrameCompare) {
+      displayMode = ViewportDisplayMode.splitCompare;
+    }
+    notifyListeners();
+    await _scheduleThrottledPreview(switchToFrameCompare: switchToFrameCompare);
+  }
+
+  Future<void> _scheduleThrottledPreview({bool switchToFrameCompare = false}) async {
+    if (_previewInFlight) {
+      _previewPending = true;
+      return;
+    }
+    _previewInFlight = true;
+    try {
+      do {
+        _previewPending = false;
+        await refreshPausedFramePreview(switchToFrameCompare: switchToFrameCompare);
+      } while (_previewPending);
+    } finally {
+      _previewInFlight = false;
+    }
+  }
+
+  Future<void> refreshPausedFramePreview({
+    double? normalizedPos,
+    bool switchToFrameCompare = false,
+  }) async {
+    final clip = activeClip;
+    if (clip == null || _busy) return;
+    final durSec = clip.triage?.durationSec ?? liveRoiNotifier.value.videoDurationSec;
+    final norm = normalizedPos ??
+        ((durSec > 0.1) ? (playbackPositionSec / durSec).clamp(0.0, 1.0) : 0.0);
+    _previewSeq++;
+    final dir = _ensureWorkSubdir(['instant_preview']);
+    final bPath = p.join(dir, 'before_$_previewSeq.png');
+    final aPath = p.join(dir, 'after_$_previewSeq.png');
+    final prev = await engine.previewFrameIsp(
+      inputPath: clip.inputPath,
+      normalizedPos: norm,
+      autoCropEyepiece: stage1AutoCrop,
+      ispPreset: stage3aEnableIsp ? enhancePreset : 0,
+      ispParams: ispParams,
+      enableVisualIsp: stage3aEnableIsp,
+      umPerPixel: effectiveUmPerPixel,
+      outBeforePng: bPath,
+      outAfterPng: aPath,
+    );
+    if (prev != null && !_disposed) {
+      clip.instantPreview = prev;
+      final isVid = originalPlayableVideoPath.isNotEmpty;
+      if (switchToFrameCompare || !isVid) {
+        displayMode = ViewportDisplayMode.splitCompare;
+      }
+      notifyListeners();
+    }
+  }
+
+  Future<void> runOrderedPipeline() async {
+    final clip = activeClip;
+    if (clip == null || _busy) return;
+    if (stage3bEnableAi && _effectiveModelDir.isEmpty) {
+      _errorMessage = '已勾选 V5 物种识别，但未找到本地模型包目录（models/v5_acc_1024）';
+      notifyListeners();
+      return;
+    }
+
+    _busy = true;
+    _busyMessage = '正在按序运行管线：${activeOrderedStepLabels.join(" → ")}';
+    _errorMessage = '';
+    notifyListeners();
+
+    try {
+      final outDir = _ensureWorkSubdir([
+        'outputs',
+        'pipe_${DateTime.now().millisecondsSinceEpoch}',
+      ]);
+
+      final maxDur = clip.triage?.durationSec ?? liveRoiNotifier.value.videoDurationSec;
+      final useTrim =
+          maxDur > 0.0 && (trimStartSec > 0.05 || (trimEndSec > 0.0 && trimEndSec < maxDur - 0.05));
+      final res = await engine.runPipeline(
+        inputPath: clip.inputPath,
+        outputDir: outDir,
+        fallbackFps: clip.triage?.fps ?? 30.0,
+        options: PipelineRunOptions(
+          trimStartSec: useTrim ? trimStartSec : 0.0,
+          trimEndSec: useTrim ? trimEndSec : 0.0,
+          autoCropEyepiece: stage1AutoCrop,
+          reconMode: stage2ReconMode,
+          stackMaxFrames: stackMaxFrames,
+          stackFusionMode: stackFusionMode,
+          timelapseSampling: timelapseSamplingMode,
+          timelapseStabMode: timelapseStabMode,
+          timelapseTargetSec: timelapseTargetSec,
+          enableVisualIsp: stage3aEnableIsp,
+          ispPreset: enhancePreset,
+          enableGlobal3a: enhanceGlobal3a,
+          ispParams: ispParams,
+          enableAiRecognize: stage3bEnableAi,
+          recognizeStride: recognizeStride,
+          devicePref: recognizeDevicePref,
+          burnAnnotations: burnAnnotationsOnExport,
+          umPerPixel: effectiveUmPerPixel,
+          modelDir: stage3bEnableAi ? _effectiveModelDir : '',
+          objectiveLabel: _activeProfile.objectiveLabel,
+          illuminationLabel: _activeProfile.illuminationLabel,
+        ),
+      );
+      if (!res.ok) {
+        _errorMessage = res.error.isEmpty ? '管线运行失败' : res.error;
+      } else {
+        clip.pipelineOutput = res;
+        clip.instantPreview = null;
+        if (res.isVideoOutput) {
+          showStaticResultModal = false;
+          displayMode = ViewportDisplayMode.videoPlayer;
+          videoCompareLayout = VideoCompareLayout.sideBySide;
+        } else {
+          showStaticResultModal = true;
+          if (originalPlayableVideoPath.isEmpty) {
+            displayMode = ViewportDisplayMode.splitCompare;
+          }
+        }
+      }
+    } catch (e) {
+      _errorMessage = '管线执行异常：$e';
+    } finally {
+      _busy = false;
+      _busyMessage = '';
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    final sess = _liveSession;
+    _liveSession = null;
+    if (sess != null) {
+      unawaited(sess.dispose());
+    }
+    liveRoiNotifier.dispose();
+    super.dispose();
+  }
+
+  // Ensures a writable output subdirectory; hot-switches _workRootDir if initial path hits errno=5.
+  String _ensureWorkSubdir(List<String> relSegments) {
+    final primary = p.joinAll([_workRootDir, ...relSegments]);
+    try {
+      Directory(primary).createSync(recursive: true);
+      return primary;
+    } on FileSystemException {
+      _workRootDir = resolveWritableWorkRoot(exclude: {_workRootDir});
+      final fallback = p.joinAll([_workRootDir, ...relSegments]);
+      Directory(fallback).createSync(recursive: true);
+      return fallback;
+    }
+  }
+
+  static int _reconNameToInt(String mode) {
+    switch (mode) {
+      case 'stabilize':
+        return 1;
+      case 'focus_stack':
+        return 2;
+      case 'timelapse':
+        return 3;
+      default:
+        return 0;
+    }
+  }
+
+  static int _ispPresetNameToInt(String name) {
+    switch (name) {
+      case 'pseudo_phase':
+        return 2;
+      case 'darkfield':
+        return 3;
+      case 'rheinberg':
+        return 4;
+      case 'gfp':
+        return 5;
+      default:
+        return 1;
+    }
+  }
+
+  static String _autoFindDir(List<String> rels) {
+    final seeds = <String>[Directory.current.path, p.dirname(Platform.resolvedExecutable)];
+    for (final seed in seeds) {
+      var dir = p.normalize(seed);
+      for (var depth = 0; depth < 8; depth++) {
+        for (final rel in rels) {
+          final full = p.normalize(p.join(dir, rel));
+          if (Directory(full).existsSync()) return full;
+        }
+        final parent = p.dirname(dir);
+        if (parent == dir) break;
+        dir = parent;
+      }
+    }
+    return '';
+  }
+}
