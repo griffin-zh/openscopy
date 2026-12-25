@@ -1,11 +1,11 @@
-#include "openscope/live_stabilizer.h"
+#include "openscopy/live_stabilizer.h"
 
 #include <algorithm>
 #include <cmath>
 
 #include <opencv2/imgproc.hpp>
 
-namespace openscope {
+namespace openscopy {
 
 LiveStabilizer::LiveStabilizer(StabilizerConfig cfg) : cfg_(cfg) {}
 
@@ -83,4 +83,4 @@ StabilizedFrame LiveStabilizer::Process(const cv::Mat& bgr) {
   return out;
 }
 
-}  // namespace openscope
+}  // namespace openscopy

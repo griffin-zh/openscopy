@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 // Calibration profile with automatic cross-resolution um/px rescaling.
-// Honors OpenScope's strict rule: umPerPixel <= 0 means uncalibrated (never fabricate).
+// Honors OpenScopy's strict rule: umPerPixel <= 0 means uncalibrated (never fabricate).
 class CalibrationProfile {
   const CalibrationProfile({
     required this.id,

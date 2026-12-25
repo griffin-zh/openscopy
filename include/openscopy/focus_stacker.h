@@ -6,7 +6,7 @@
 
 #include <opencv2/core.hpp>
 
-namespace openscope {
+namespace openscopy {
 
 enum class FusionMode {
   kPMax = 0,  // Multi-scale Laplacian energy max (best for thin filaments / overlapping structures).
@@ -66,4 +66,4 @@ class FocusStacker {
   static double ComputeTiledSharpness(const cv::Mat& bgr, int grid_x = 4, int grid_y = 4);
 };
 
-}  // namespace openscope
+}  // namespace openscopy

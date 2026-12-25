@@ -3,7 +3,7 @@
 #include <string>
 #include <vector>
 
-namespace openscope {
+namespace openscopy {
 
 enum class PackageStatus {
   kOk = 0,
@@ -76,4 +76,4 @@ PackageStatus LoadDetectorPackage(const std::string& dir_utf8,
                                   std::string* err = nullptr,
                                   bool enforce_commercial_gate = false);
 
-}  // namespace openscope
+}  // namespace openscopy

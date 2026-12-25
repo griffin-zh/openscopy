@@ -3,9 +3,9 @@
 #include <cstdint>
 
 #if defined(_WIN32)
-#if defined(OPENSCOPE_C_API_EXPORTS)
+#if defined(OPENSCOPY_C_API_EXPORTS)
 #define OS_API __declspec(dllexport)
-#elif defined(OPENSCOPE_C_API_SHARED)
+#elif defined(OPENSCOPY_C_API_SHARED)
 #define OS_API __declspec(dllimport)
 #else
 #define OS_API

@@ -6,11 +6,11 @@
 #include <string>
 #include <vector>
 
-#include "openscope/micro_isp.h"
-#include "openscope/micro_recognizer.h"
-#include "openscope/simple_isp.h"
+#include "openscopy/micro_isp.h"
+#include "openscopy/micro_recognizer.h"
+#include "openscopy/simple_isp.h"
 
-namespace openscope {
+namespace openscopy {
 
 enum class ActionTier {
   kRecommended = 0,
@@ -133,4 +133,4 @@ class MediaAdvisor {
                                    const MediaAdviseOptions& opts = {});
 };
 
-}  // namespace openscope
+}  // namespace openscopy

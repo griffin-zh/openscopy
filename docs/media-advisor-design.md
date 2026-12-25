@@ -1,6 +1,6 @@
-# OpenScope MediaAdvisor — 素材自动体检与新手引导路由方案（DESIGN · 2026-12-24）
+# OpenScopy MediaAdvisor — 素材自动体检与新手引导路由方案（DESIGN · 2026-12-24）
 
-> **TL;DR**：把传统显微镜软件的「工具箱范式（20 个专业按钮让用户自己选）」升级为「**显微体检 → 处方推荐 → 一键出片 + 解锁引导**」的智能路由引擎。在 `openscope_core` 内新增轻量无头模块 `MediaAdvisor`，1 秒内完成 **8 维确定性素材体检**（复用已有目镜检测、3A 统计、扫焦检测、稳像估移与两阶段 AI 识别），输出面向新手大白话的**三档动作处方**（强烈推荐 / 可选尝试 / 暂不可用+拍摄解锁提示）及关键帧即时预览图；并直接用 [openscope/data/manifest.json](../data/manifest.json) 的 6 类 27 条真实视频作为混淆矩阵机器验收门禁。
+> **TL;DR**：把传统显微镜软件的「工具箱范式（20 个专业按钮让用户自己选）」升级为「**显微体检 → 处方推荐 → 一键出片 + 解锁引导**」的智能路由引擎。在 `openscopy_core` 内新增轻量无头模块 `MediaAdvisor`，1 秒内完成 **8 维确定性素材体检**（复用已有目镜检测、3A 统计、扫焦检测、稳像估移与两阶段 AI 识别），输出面向新手大白话的**三档动作处方**（强烈推荐 / 可选尝试 / 暂不可用+拍摄解锁提示）及关键帧即时预览图；并直接用 [openscopy/data/manifest.json](../data/manifest.json) 的 6 类 27 条真实视频作为混淆矩阵机器验收门禁。
 
 > **专业术语说明**：
 > - **素材自动体检（Media Triage）**：导入视频、单图或图像序列后，在 1 秒内通过抽样帧提取几何、光学、运动、内容与标定状态等确定性指标，判断素材适合执行哪些后处理动作。
@@ -17,10 +17,10 @@
 - **主要矛盾**：教育显微镜新手导入一段手机对目镜或相机拍的视频时，既听不懂「平场校正 / 扩展景深 / 4 自由度轨迹平滑」等工程术语，也不清楚手头素材能做什么、不能做什么、拍坏了下次怎么改；若把全部算法按钮平铺在界面上，新手往往对活体视频乱点焦点堆叠出鬼影、对未标定素材期待微米测量，或在反复试错后流失。
 - **Goals（可度量目标）**：
   - **G1 秒级体检**：`720p/1080p` 视频体检总耗时 `≤ 1.0 s`（纯视觉路径 `≤ 0.4 s`；启用 DirectML 抽帧识别 `≤ 1.0 s`）。
-  - **G2 路由准确率（天然黄金评测集）**：在 [openscope/data/manifest.json](../data/manifest.json) 的 6 类 27 条真实 `r/microscopy` 视频上，Top-1 推荐动作命中预期类别 `≥ 85%`（`23/27`）。
+  - **G2 路由准确率（天然黄金评测集）**：在 [openscopy/data/manifest.json](../data/manifest.json) 的 6 类 27 条真实 `r/microscopy` 视频上，Top-1 推荐动作命中预期类别 `≥ 85%`（`23/27`）。
   - **G3 高精度防误推红线**：活体运动视频或单焦面视频**误推荐「焦点堆叠」比例 `≤ 5%`**（宁可漏推、绝不误推导致新手一键出鬼影废片）。
   - **G4 诚实测量红线**：未标定（`um_per_pixel <= 0`）时，「一键物理测量」必须处于 `locked`（待解锁）状态并提供低门槛标定引导，严禁虚构微米数。
-  - **G5 端到端可执行**：每条推荐处方携带可直接下发至 `openscope_core` 现有引擎的参数结构体，桌面端与命令行共用同一套路由逻辑，不把判断逻辑散落在界面层。
+  - **G5 端到端可执行**：每条推荐处方携带可直接下发至 `openscopy_core` 现有引擎的参数结构体，桌面端与命令行共用同一套路由逻辑，不把判断逻辑散落在界面层。
 - **Non-Goals**：
   - 不使用云端大语言模型做视频理解（坚持 Local-First、零网络依赖、确定性可回归）；
   - 不在体检阶段执行整段视频的重型渲染（仅对 1 张最佳关键帧生成即时预览小图）；
@@ -73,13 +73,13 @@ flowchart LR
 
 ## 2. 8 维确定性素材体检指标
 
-全部指标优先复用 `openscope_core` 现有算法，避免重复造轮子：
+全部指标优先复用 `openscopy_core` 现有算法，避免重复造轮子：
 
 | 维度 | 核心指标 | 底层复用来源 | 典型判定阈值（初版，经 27 视频评测集标定） |
 |---|---|---|---|
 | **1. 视野黑圈** | `eyepiece_crop.valid`、圆视野占比 | `MicroIsp::DetectEyepieceCircle` | `valid == true` → 默认勾选目镜去黑圈 |
 | **2. 光学模式与画质病症** | `is_darkfield`、色偏幅值、径向暗角差、透明低对比标志、帧间亮度抖动 `dL*`、高光死白占比 | `SimpleMicroIsp::EstimateGlobal3AFromFrames` + 亮度直方图 | `is_darkfield` → 暗场预设；低对比亮底 → `pseudo_phase` 伪相衬；偏色/暗角显著 → `brightfield` + 盲平场 |
-| **3. 扫焦信号（Z 轴）** | 低通分块最大漂移 `lp_drift`、4×4 分块峰值锐度增益 `z_gain` | 现有 `CmdInspect` 逻辑下沉至 `openscope_core` | `lp_drift < 0.065 && z_gain >= 1.30 && !fast_moving_bio` → 推荐焦点堆叠 |
+| **3. 扫焦信号（Z 轴）** | 低通分块最大漂移 `lp_drift`、4×4 分块峰值锐度增益 `z_gain` | 现有 `CmdInspect` 逻辑下沉至 `openscopy_core` | `lp_drift < 0.065 && z_gain >= 1.30 && !fast_moving_bio` → 推荐焦点堆叠 |
 | **4. 晃动与载物台漂移** | 相邻抽样帧相位相关位移中位数 `jitter_px` 与累计单向漂移 `drift_px` | `LiveStabilizer` / `TimelapseEngine` 相位相关工具 | `jitter_px >= 2.5 px` → 建议开启防抖稳像；慢速单向漂移 → 延时开启 `lock` |
 | **5. 时长与变化节奏** | `duration_sec`、是否为图像序列目录、相邻帧变化率 | `VideoMetadata` / `ImageSequenceSource` | 图像序列目录，或 `duration_sec >= 30s` 且低速演化 → 推荐延时加速 |
 | **6. 主体内容与活性** | 抽 3 帧 `MicroPipeline` 检出主类别、生物数、伪影占比、跨帧中心位移 | `MicroPipeline`（Stage 1 + Stage 2） | 有游动生物 → 活体路线；静态标本（花粉/硅藻/晶体）→ 静态路线；伪影占比 `≥ 70%` → 弹出伪影排雷提醒 |
@@ -121,12 +121,12 @@ flowchart LR
 ## 5. C++ / C ABI 与命令行设计（设计态预埋可验证性）
 
 - **核心模块落点**（后续落地）：
-  - `include/openscope/media_advisor.h` / `src/media_advisor.cpp`
+  - `include/openscopy/media_advisor.h` / `src/media_advisor.cpp`
   - 新增 C ABI：`os_analyze_media(const char* input_path, const os_advise_options_t* opts, char* out_json_buf, int32_t buf_cap)`（返回结构化 JSON 报告，方便桌面 UI 壳直接渲染，避免为复杂嵌套推荐列表维护大量 C 指针生命周期）。
-  - 新增 CLI 子命令：`openscope_cli advise --input <path> [--locator <dir> --recognizer <dir>] [--um-per-px 0.0] [--preview-dir <dir>] [--json <out.json>]`。
+  - 新增 CLI 子命令：`openscopy_cli advise --input <path> [--locator <dir> --recognizer <dir>] [--um-per-px 0.0] [--preview-dir <dir>] [--json <out.json>]`。
 - **机器可验证判据（不靠人眼）**：
-  1. **单元测试（`openscope_tests`）**：合成 6 类标准测试输入（黑圈暗角视频、倾斜扫焦视频、暗场低光视频、长时慢漂移序列、未标定测量请求、全糊/死白过曝素材），逐项断言体检指标与推荐/锁定状态。
-  2. **27 条真实视频混淆矩阵门禁**：批跑 `openscope_cli advise` 覆盖 [openscope/data/manifest.json](../data/manifest.json) 全部 6 类真实视频，校验 Top-1 推荐命中率 `≥ 85%`、活体误推焦点堆叠 `≤ 5%`、单条体检耗时 `P95 ≤ 1.0 s`。
+  1. **单元测试（`openscopy_tests`）**：合成 6 类标准测试输入（黑圈暗角视频、倾斜扫焦视频、暗场低光视频、长时慢漂移序列、未标定测量请求、全糊/死白过曝素材），逐项断言体检指标与推荐/锁定状态。
+  2. **27 条真实视频混淆矩阵门禁**：批跑 `openscopy_cli advise` 覆盖 [openscopy/data/manifest.json](../data/manifest.json) 全部 6 类真实视频，校验 Top-1 推荐命中率 `≥ 85%`、活体误推焦点堆叠 `≤ 5%`、单条体检耗时 `P95 ≤ 1.0 s`。
   3. **参数往返可执行性**：测试直接拿 `advise` 输出的推荐参数调用 `enhance / stack / timelapse / recognize`，验证 100% 可执行不报错。
 
 ---
@@ -135,7 +135,7 @@ flowchart LR
 
 - **高精度保守路由 vs 召回**：焦点堆叠若误推会直接产出鬼影废片，优先保障高精度；手动工具栏永远兜底。
 - **体检耗时 vs 信息量**：AI 识别仅在抽样 3 帧上执行，且仅当用户配置了模型包时启用；无 GPU 时自动限制为 1 帧采样或跳过，确保体检不卡界面。
-- **跨设备标定诚实性**：绝不在未标定时用模型猜测物理尺寸，宁可多一步标定引导，守住 OpenScope 反虚标定位。
+- **跨设备标定诚实性**：绝不在未标定时用模型猜测物理尺寸，宁可多一步标定引导，守住 OpenScopy 反虚标定位。
 
 ---
 
@@ -173,8 +173,8 @@ flowchart LR
 - **C++ 核心**：
   - `FocusStacker::StackVideo` 与 `TimelapseEngine::ProcessPath` 支持流式帧预处理回调 `FramePreprocessFn` 与时间区间裁剪（`trim_start_sec` / `trim_end_sec`），并在外部几何接管时自动关闭内部重复裁边与白平衡。
   - `MediaTriageReport` 输出 `pipeline_plan`（自动填写阶段 01–04 开关、预设与推荐步序列表 `ordered_steps_zh`）与 `sharpness_curve`。
-- **统一 C ABI（`openscope_c_api.h`）**：
+- **统一 C ABI（`openscopy_c_api.h`）**：
   - `os_run_pipeline`：单次调用按序串联阶段 01→02→(03A ∥ 03B)→04，支持实时进度回调与取消。
   - `os_preview_frame_isp`：视频暂停帧 `< 50 ms` 几何对齐前后对比小图生成，供桌面工作站滑块/分屏即时预览。
 - **命令行子命令**：
-  - `openscope_cli pipeline --input <path> --output-dir <dir> [--auto-crop 0|1] [--recon none|stabilize|stack|timelapse] [--isp 0|1 --preset ...] [--ai 0|1 --model <dir>] [--um-per-px <val>]`。
+  - `openscopy_cli pipeline --input <path> --output-dir <dir> [--auto-crop 0|1] [--recon none|stabilize|stack|timelapse] [--isp 0|1 --preset ...] [--ai 0|1 --model <dir>] [--um-per-px <val>]`。

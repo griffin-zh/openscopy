@@ -6,7 +6,7 @@ import 'dart:isolate';
 import 'package:ffi/ffi.dart';
 import 'package:path/path.dart' as p;
 
-import 'openscope_bindings.dart';
+import 'openscopy_bindings.dart';
 import '../models/triage_models.dart';
 
 Map<String, dynamic> _decodeJsonMap(String raw) =>
@@ -489,7 +489,7 @@ class ScaleBarCalc {
   bool get valid => barPixels > 0 && barUm > 0;
 }
 
-abstract class OpenScopeEngine {
+abstract class OpenScopyEngine {
   bool get isAvailable;
   String get libraryPath;
 
@@ -633,17 +633,17 @@ String _statusMessage(int code) {
   }
 }
 
-// Resolves openscope_c_api.dll from exe directory, env override, or local repo build folders.
+// Resolves openscopy_c_api.dll from exe directory, env override, or local repo build folders.
 String resolveNativeLibraryPath({String? explicitPath}) {
   if (explicitPath != null && explicitPath.isNotEmpty && File(explicitPath).existsSync()) {
     return explicitPath;
   }
-  final env = Platform.environment['OPENSCOPE_C_API_DLL'];
+  final env = Platform.environment['OPENSCOPY_C_API_DLL'];
   if (env != null && env.isNotEmpty && File(env).existsSync()) return env;
 
   final libName = Platform.isWindows
-      ? 'openscope_c_api.dll'
-      : (Platform.isMacOS ? 'libopenscope_c_api.dylib' : 'libopenscope_c_api.so');
+      ? 'openscopy_c_api.dll'
+      : (Platform.isMacOS ? 'libopenscopy_c_api.dylib' : 'libopenscopy_c_api.so');
 
   final exeDir = p.dirname(Platform.resolvedExecutable);
   final cwd = Directory.current.path;
@@ -653,7 +653,7 @@ String resolveNativeLibraryPath({String? explicitPath}) {
     p.join(cwd, '..', 'build-ort-dml', libName),
     p.join(cwd, '..', 'build-ort-cuda', libName),
     p.join(cwd, '..', 'build-installed', libName),
-    p.join(cwd, 'openscope', 'build-ort-dml', libName),
+    p.join(cwd, 'openscopy', 'build-ort-dml', libName),
     p.join(cwd, 'build-ort-dml', libName),
   ];
   for (final c in candidates) {
@@ -668,7 +668,7 @@ typedef _SetDllDirectoryDart = int Function(Pointer<Utf16> pathName);
 
 // Adds the library directory to the Windows DLL search path so sibling runtime
 // DLLs (OpenCV / ORT / DirectML) resolve when running outside the exe folder.
-OpenScopeBindings _openBindings(String libPath) {
+OpenScopyBindings _openBindings(String libPath) {
   if (Platform.isWindows) {
     final dir = p.dirname(libPath);
     if (dir.isNotEmpty && dir != '.') {
@@ -684,18 +684,18 @@ OpenScopeBindings _openBindings(String libPath) {
       }
     }
   }
-  return OpenScopeBindings(DynamicLibrary.open(libPath));
+  return OpenScopyBindings(DynamicLibrary.open(libPath));
 }
 
-class NativeOpenScopeEngine implements OpenScopeEngine {
-  NativeOpenScopeEngine({String? explicitLibraryPath})
+class NativeOpenScopyEngine implements OpenScopyEngine {
+  NativeOpenScopyEngine({String? explicitLibraryPath})
       : _libraryPath = resolveNativeLibraryPath(explicitPath: explicitLibraryPath);
 
   final String _libraryPath;
-  OpenScopeBindings? _syncBindings;
+  OpenScopyBindings? _syncBindings;
   int _activePipelineJobId = 0;
 
-  OpenScopeBindings _openSync() {
+  OpenScopyBindings _openSync() {
     return _syncBindings ??= _openBindings(_libraryPath);
   }
 
@@ -1297,7 +1297,7 @@ void _liveWorkerMain(_LiveIsoInit init) {
   final inbox = ReceivePort();
   init.handshake.send(inbox.sendPort);
 
-  OpenScopeBindings? bindings;
+  OpenScopyBindings? bindings;
   if (init.libraryPath.isNotEmpty && File(init.libraryPath).existsSync()) {
     bindings = _openBindings(init.libraryPath);
   }

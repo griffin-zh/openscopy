@@ -4,7 +4,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 
-import 'ffi/openscope_engine.dart';
+import 'ffi/openscopy_engine.dart';
 import 'state/workbench_controller.dart';
 import 'widgets/advisor_panel.dart';
 import 'widgets/calibration_dialog.dart';
@@ -20,7 +20,7 @@ void main(List<String> args) {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
   final workRoot = resolveWritableWorkRoot();
-  final engine = NativeOpenScopeEngine();
+  final engine = NativeOpenScopyEngine();
   final controller = WorkbenchController(engine: engine, workRootDir: workRoot);
   for (var i = 0; i < args.length; i++) {
     if (args[i] == '--load' && i + 1 < args.length) {
@@ -31,11 +31,11 @@ void main(List<String> args) {
       break;
     }
   }
-  runApp(OpenScopeStudioApp(controller: controller));
+  runApp(OpenScopyStudioApp(controller: controller));
 }
 
-class OpenScopeStudioApp extends StatelessWidget {
-  const OpenScopeStudioApp({
+class OpenScopyStudioApp extends StatelessWidget {
+  const OpenScopyStudioApp({
     super.key,
     required this.controller,
     this.enableEmbeddedVideoPlayer = true,
@@ -52,7 +52,7 @@ class OpenScopeStudioApp extends StatelessWidget {
       surface: const Color(0xFF11141A),
     );
     return MaterialApp(
-      title: 'OpenScope Studio',
+      title: 'OpenScopy Studio',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         useMaterial3: true,
@@ -172,7 +172,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
                     ),
                     const SizedBox(width: 8),
                     const Text(
-                      'OpenScope Studio',
+                      'OpenScopy Studio',
                       style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
                     ),
                     const SizedBox(width: 14),

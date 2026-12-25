@@ -4,7 +4,7 @@
 
 #include <opencv2/core.hpp>
 
-namespace openscope {
+namespace openscopy {
 
 struct CalibrationProfile {
   double um_per_pixel = 0.0;  // <= 0 means uncalibrated; scale bar is suppressed.
@@ -26,4 +26,4 @@ class ScaleBar {
   static cv::Mat DrawOverlay(const cv::Mat& bgr, const CalibrationProfile& profile);
 };
 
-}  // namespace openscope
+}  // namespace openscopy

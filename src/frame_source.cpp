@@ -1,4 +1,4 @@
-#include "openscope/frame_source.h"
+#include "openscopy/frame_source.h"
 
 #include <algorithm>
 #include <cctype>
@@ -9,7 +9,7 @@
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 
-namespace openscope {
+namespace openscopy {
 
 namespace {
 
@@ -230,4 +230,4 @@ void ImageSequenceSource::Close() {
   frame_idx_ = 0;
 }
 
-}  // namespace openscope
+}  // namespace openscopy

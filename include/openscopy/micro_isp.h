@@ -5,7 +5,7 @@
 
 #include <opencv2/core.hpp>
 
-namespace openscope {
+namespace openscopy {
 
 struct EyepieceCrop {
   cv::Rect roi;
@@ -46,4 +46,4 @@ class MicroIsp {
   cv::Mat flat_gain_map_32f_;  // Precomputed target_mean / smoothed_flat_bgr.
 };
 
-}  // namespace openscope
+}  // namespace openscopy

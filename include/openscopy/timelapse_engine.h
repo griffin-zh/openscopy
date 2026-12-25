@@ -6,9 +6,9 @@
 
 #include <opencv2/core.hpp>
 
-#include "openscope/scale_bar.h"
+#include "openscopy/scale_bar.h"
 
-namespace openscope {
+namespace openscopy {
 
 enum class TimelapseSamplingMode {
   kStride = 0,     // Fast uniform frame skipping.
@@ -100,4 +100,4 @@ class TimelapseEngine {
   static std::string FormatPhysicalTime(double seconds, double total_span_seconds);
 };
 
-}  // namespace openscope
+}  // namespace openscopy

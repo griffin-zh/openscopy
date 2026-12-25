@@ -79,7 +79,7 @@ void EnsureWritableProcessTempDir() {
   DWORD prof_len = ::GetEnvironmentVariableW(L"USERPROFILE", profile_buf, MAX_PATH);
   if (prof_len > 0 && prof_len < MAX_PATH) {
     const std::wstring low_root =
-        std::wstring(profile_buf, prof_len) + L"\\AppData\\LocalLow\\OpenScopeStudio";
+        std::wstring(profile_buf, prof_len) + L"\\AppData\\LocalLow\\OpenScopyStudio";
     ::CreateDirectoryW(low_root.c_str(), nullptr);
     TryRedirectProcessTempTo(low_root + L"\\tmp");
   }
@@ -114,7 +114,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   FlutterWindow window(project);
   Win32Window::Point origin(10, 10);
   Win32Window::Size size(1280, 720);
-  if (!window.Create(L"openscope_studio", origin, size)) {
+  if (!window.Create(L"openscopy_studio", origin, size)) {
     return EXIT_FAILURE;
   }
   window.SetQuitOnClose(true);

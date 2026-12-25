@@ -11,7 +11,7 @@
         "CMAKE_TOOLCHAIN_FILE": "D:/tools/vcpkg/scripts/buildsystems/vcpkg.cmake",
         "VCPKG_MANIFEST_MODE": "OFF",
         "VCPKG_TARGET_TRIPLET": "x64-windows",
-        "OPENSCOPE_WITH_ORT": "OFF"
+        "OPENSCOPY_WITH_ORT": "OFF"
       }
     },
     {
@@ -24,9 +24,9 @@
         "CMAKE_TOOLCHAIN_FILE": "D:/tools/vcpkg/scripts/buildsystems/vcpkg.cmake",
         "VCPKG_MANIFEST_MODE": "OFF",
         "VCPKG_TARGET_TRIPLET": "x64-windows",
-        "OPENSCOPE_WITH_ORT": "ON",
-        "OPENSCOPE_ORT_FLAVOR": "directml",
-        "OPENSCOPE_ORT_ROOT": "${sourceDir}/third_party/onnxruntime-directml"
+        "OPENSCOPY_WITH_ORT": "ON",
+        "OPENSCOPY_ORT_FLAVOR": "directml",
+        "OPENSCOPY_ORT_ROOT": "${sourceDir}/third_party/onnxruntime-directml"
       }
     },
     {
@@ -39,10 +39,10 @@
         "CMAKE_TOOLCHAIN_FILE": "D:/tools/vcpkg/scripts/buildsystems/vcpkg.cmake",
         "VCPKG_MANIFEST_MODE": "OFF",
         "VCPKG_TARGET_TRIPLET": "x64-windows",
-        "OPENSCOPE_WITH_ORT": "ON",
-        "OPENSCOPE_ORT_FLAVOR": "cuda",
-        "OPENSCOPE_ORT_ROOT": "D:/work/dev/gridflow/3rd/prebuilt/x64-windows/onnxruntime-win-x64-gpu-1.23.2",
-        "OPENSCOPE_CUDA_RUNTIME_DIR": "D:/work/dev/gridflow/3rd/prebuilt/x64-windows/cuda-runtime-lib/release"
+        "OPENSCOPY_WITH_ORT": "ON",
+        "OPENSCOPY_ORT_FLAVOR": "cuda",
+        "OPENSCOPY_ORT_ROOT": "D:/work/dev/gridflow/3rd/prebuilt/x64-windows/onnxruntime-win-x64-gpu-1.23.2",
+        "OPENSCOPY_CUDA_RUNTIME_DIR": "D:/work/dev/gridflow/3rd/prebuilt/x64-windows/cuda-runtime-lib/release"
       }
     }
   ],

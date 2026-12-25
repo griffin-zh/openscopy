@@ -65,7 +65,7 @@ try {
   & cmd /c $instCmd
   if ($LASTEXITCODE -ne 0) { throw "CMake install failed ($LASTEXITCODE)" }
 
-  $exe = Join-Path $appDir "build\windows\x64\runner\$Config\openscope_studio.exe"
+  $exe = Join-Path $appDir "build\windows\x64\runner\$Config\openscopy_studio.exe"
   if (-not (Test-Path $exe)) { throw "Expected executable not found: $exe" }
   Write-Host "Built successfully: $exe" -ForegroundColor Green
 

@@ -1,10 +1,10 @@
 # Project-level configuration.
 cmake_minimum_required(VERSION 3.14)
-project(openscope_studio LANGUAGES CXX)
+project(openscopy_studio LANGUAGES CXX)
 
 # The name of the executable created for the application. Change this to change
 # the on-disk name of your application.
-set(BINARY_NAME "openscope_studio")
+set(BINARY_NAME "openscopy_studio")
 
 # Explicitly opt in to modern CMake behaviors to avoid warnings with recent
 # versions of CMake.
@@ -121,14 +121,14 @@ install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
   CONFIGURATIONS Profile;Release
   COMPONENT Runtime)
 
-# Bundle openscope_c_api.dll and its OpenCV/ONNXRuntime/DirectML runtime DLLs next to the app.
-set(OPENSCOPE_NATIVE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../build-ort-dml")
-if(NOT EXISTS "${OPENSCOPE_NATIVE_DIR}/openscope_c_api.dll")
-  set(OPENSCOPE_NATIVE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../build-installed")
+# Bundle openscopy_c_api.dll and its OpenCV/ONNXRuntime/DirectML runtime DLLs next to the app.
+set(OPENSCOPY_NATIVE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../build-ort-dml")
+if(NOT EXISTS "${OPENSCOPY_NATIVE_DIR}/openscopy_c_api.dll")
+  set(OPENSCOPY_NATIVE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../build-installed")
 endif()
-if(EXISTS "${OPENSCOPE_NATIVE_DIR}/openscope_c_api.dll")
-  file(GLOB OPENSCOPE_RUNTIME_DLLS "${OPENSCOPE_NATIVE_DIR}/*.dll")
-  install(FILES ${OPENSCOPE_RUNTIME_DLLS}
+if(EXISTS "${OPENSCOPY_NATIVE_DIR}/openscopy_c_api.dll")
+  file(GLOB OPENSCOPY_RUNTIME_DLLS "${OPENSCOPY_NATIVE_DIR}/*.dll")
+  install(FILES ${OPENSCOPY_RUNTIME_DLLS}
     DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
     COMPONENT Runtime)
 endif()

@@ -2,7 +2,7 @@
 
 #include <opencv2/core.hpp>
 
-namespace openscope {
+namespace openscopy {
 
 struct StabilizerConfig {
   double smoothing_alpha = 0.15;
@@ -33,4 +33,4 @@ class LiveStabilizer {
   bool initialized_ = false;
 };
 
-}  // namespace openscope
+}  // namespace openscopy

@@ -94,6 +94,6 @@ const kArtifactGuides = <ArtifactGuideItem>[
   ArtifactGuideItem(
     name: '镜头灰尘 / 暗角黑点',
     looksLike: '移动载物台时黑点停在画面原地不动，旋转目镜时跟着转。',
-    howToAvoid: '拍一张空视野参考图启用平场校正，或直接开启 OpenScope 盲平场自动去除。',
+    howToAvoid: '拍一张空视野参考图启用平场校正，或直接开启 OpenScopy 盲平场自动去除。',
   ),
 ];

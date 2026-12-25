@@ -1,4 +1,4 @@
-#include "openscope/focus_stacker.h"
+#include "openscopy/focus_stacker.h"
 
 #include <algorithm>
 #include <array>
@@ -13,10 +13,10 @@
 #include <opencv2/imgproc.hpp>
 #include <opencv2/video/tracking.hpp>
 
-#include "openscope/frame_source.h"
-#include "openscope/micro_isp.h"
+#include "openscopy/frame_source.h"
+#include "openscopy/micro_isp.h"
 
-namespace openscope {
+namespace openscopy {
 
 namespace {
 
@@ -1058,4 +1058,4 @@ FocusStackResult FocusStacker::StackVideo(const std::string& video_path,
   return res;
 }
 
-}  // namespace openscope
+}  // namespace openscopy

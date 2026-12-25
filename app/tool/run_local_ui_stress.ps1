@@ -9,9 +9,9 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $appDir = Split-Path -Parent $PSScriptRoot
-$openscopeDir = Split-Path -Parent $appDir
-if (-not $DataDir) { $DataDir = Join-Path $openscopeDir 'data' }
-if (-not $ModelDir) { $ModelDir = Join-Path $openscopeDir 'models\v5_acc_1024' }
+$openscopyDir = Split-Path -Parent $appDir
+if (-not $DataDir) { $DataDir = Join-Path $openscopyDir 'data' }
+if (-not $ModelDir) { $ModelDir = Join-Path $openscopyDir 'models\v5_acc_1024' }
 
 if (Test-Path (Join-Path $FlutterRoot 'bin\flutter.bat')) {
   $env:PATH = "$FlutterRoot\bin;$env:PATH"
@@ -40,10 +40,10 @@ try {
 
     $env:TMP = $roundTmp
     $env:TEMP = $roundTmp
-    $env:OPENSCOPE_STRESS_WORKDIR = $roundDir
-    $env:OPENSCOPE_STRESS_DATA_DIR = $DataDir
-    $env:OPENSCOPE_STRESS_MODEL_DIR = $ModelDir
-    $env:OPENSCOPE_STRESS_REPORT_JSON = $roundReport
+    $env:OPENSCOPY_STRESS_WORKDIR = $roundDir
+    $env:OPENSCOPY_STRESS_DATA_DIR = $DataDir
+    $env:OPENSCOPY_STRESS_MODEL_DIR = $ModelDir
+    $env:OPENSCOPY_STRESS_REPORT_JSON = $roundReport
 
     Write-Host "=== [UI Stress Round $r/$Rounds] Isolated dir: $roundDir ===" -ForegroundColor Cyan
     & flutter test test/local_data_ui_stress_test.dart -r expanded
@@ -62,7 +62,7 @@ try {
   }
 
   # Optional real Win32 Release window folder-tree + live playback smoke verification.
-  $relExe = Join-Path $appDir 'build\windows\x64\runner\Release\openscope_studio.exe'
+  $relExe = Join-Path $appDir 'build\windows\x64\runner\Release\openscopy_studio.exe'
   if ((-not $HeadlessOnly) -and (Test-Path $relExe) -and (Test-Path $DataDir)) {
     Write-Host "=== [Win32 Live Window Folder-Tree Smoke] Loading $DataDir ===" -ForegroundColor Cyan
     $psi = New-Object System.Diagnostics.ProcessStartInfo
@@ -98,9 +98,9 @@ try {
 } finally {
   $env:TMP = $origTmp
   $env:TEMP = $origTemp
-  Remove-Item Env:\OPENSCOPE_STRESS_WORKDIR -ErrorAction SilentlyContinue
-  Remove-Item Env:\OPENSCOPE_STRESS_DATA_DIR -ErrorAction SilentlyContinue
-  Remove-Item Env:\OPENSCOPE_STRESS_MODEL_DIR -ErrorAction SilentlyContinue
-  Remove-Item Env:\OPENSCOPE_STRESS_REPORT_JSON -ErrorAction SilentlyContinue
+  Remove-Item Env:\OPENSCOPY_STRESS_WORKDIR -ErrorAction SilentlyContinue
+  Remove-Item Env:\OPENSCOPY_STRESS_DATA_DIR -ErrorAction SilentlyContinue
+  Remove-Item Env:\OPENSCOPY_STRESS_MODEL_DIR -ErrorAction SilentlyContinue
+  Remove-Item Env:\OPENSCOPY_STRESS_REPORT_JSON -ErrorAction SilentlyContinue
   Pop-Location
 }

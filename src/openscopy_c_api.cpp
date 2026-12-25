@@ -1,4 +1,4 @@
-#include "openscope/openscope_c_api.h"
+#include "openscopy/openscopy_c_api.h"
 
 #include <algorithm>
 #include <atomic>
@@ -17,15 +17,15 @@
 #include <opencv2/imgproc.hpp>
 #include <opencv2/videoio.hpp>
 
-#include "openscope/focus_stacker.h"
-#include "openscope/frame_source.h"
-#include "openscope/live_stabilizer.h"
-#include "openscope/media_advisor.h"
-#include "openscope/micro_isp.h"
-#include "openscope/micro_recognizer.h"
-#include "openscope/scale_bar.h"
-#include "openscope/simple_isp.h"
-#include "openscope/timelapse_engine.h"
+#include "openscopy/focus_stacker.h"
+#include "openscopy/frame_source.h"
+#include "openscopy/live_stabilizer.h"
+#include "openscopy/media_advisor.h"
+#include "openscopy/micro_isp.h"
+#include "openscopy/micro_recognizer.h"
+#include "openscopy/scale_bar.h"
+#include "openscopy/simple_isp.h"
+#include "openscopy/timelapse_engine.h"
 
 namespace {
 
@@ -57,13 +57,13 @@ os_status_t os_stack_video_ex(const char* input_video_path,
                               os_stack_report_t* out_report) {
   if (!input_video_path || !output_image_path) return OS_ERR_INVALID_ARG;
 
-  openscope::FocusStackConfig cfg;
-  openscope::CalibrationProfile cal;
+  openscopy::FocusStackConfig cfg;
+  openscopy::CalibrationProfile cal;
   if (options) {
     if (options->max_frames > 0) cfg.max_frames = options->max_frames;
     cfg.align_frames = options->align_frames != 0;
     cfg.fusion_mode =
-        (options->fusion_mode == 1) ? openscope::FusionMode::kDMap : openscope::FusionMode::kPMax;
+        (options->fusion_mode == 1) ? openscopy::FusionMode::kDMap : openscopy::FusionMode::kPMax;
     cfg.enable_micro_motion_compensation = options->enable_micro_motion != 0;
     cfg.auto_crop_valid_roi = options->auto_crop_valid_roi != 0;
     if (options->max_alignment_residual > 0.0) {
@@ -74,10 +74,10 @@ os_status_t os_stack_video_ex(const char* input_video_path,
     if (options->illumination_label) cal.illumination_label = options->illumination_label;
   }
 
-  auto res = openscope::FocusStacker::StackVideo(input_video_path, cfg);
+  auto res = openscopy::FocusStacker::StackVideo(input_video_path, cfg);
   if (res.fused_bgr.empty()) return OS_ERR_PROCESSING;
 
-  cv::Mat final_img = openscope::ScaleBar::DrawOverlay(res.fused_bgr, cal);
+  cv::Mat final_img = openscopy::ScaleBar::DrawOverlay(res.fused_bgr, cal);
   if (!cv::imwrite(output_image_path, final_img)) return OS_ERR_IO;
   if (output_best_single_path && output_best_single_path[0] != '\0' &&
       !res.best_single_bgr.empty()) {
@@ -107,15 +107,15 @@ os_status_t os_enhance_video(const char* input_video_path,
                              os_enhance_report_t* out_report) {
   if (!input_video_path || !output_video_path) return OS_ERR_INVALID_ARG;
 
-  openscope::VideoFileSource src(input_video_path);
+  openscopy::VideoFileSource src(input_video_path);
   if (!src.Open()) return OS_ERR_IO;
 
-  openscope::MicroIsp isp;
-  openscope::IspConfig isp_cfg;
-  openscope::SimpleMicroIsp simple_isp;
-  openscope::SimpleIspConfig simple_cfg;
+  openscopy::MicroIsp isp;
+  openscopy::IspConfig isp_cfg;
+  openscopy::SimpleMicroIsp simple_isp;
+  openscopy::SimpleIspConfig simple_cfg;
   bool use_simple_isp = false;
-  openscope::CalibrationProfile cal;
+  openscopy::CalibrationProfile cal;
   bool auto_crop = false;
   bool stabilize = false;
   int stride = 1;
@@ -132,8 +132,8 @@ os_status_t os_enhance_video(const char* input_video_path,
 
     if (options->isp_preset > 0) {
       use_simple_isp = true;
-      simple_cfg = openscope::SimpleIspConfig::FromPreset(
-          static_cast<openscope::IspPreset>(options->isp_preset));
+      simple_cfg = openscopy::SimpleIspConfig::FromPreset(
+          static_cast<openscopy::IspPreset>(options->isp_preset));
       simple_cfg.global_3a_lock = options->enable_global_3a != 0;
     }
 
@@ -147,13 +147,13 @@ os_status_t os_enhance_video(const char* input_video_path,
     }
   }
 
-  openscope::LiveStabilizer stab;
-  openscope::EyepieceCrop crop;
+  openscopy::LiveStabilizer stab;
+  openscopy::EyepieceCrop crop;
   cv::VideoWriter writer;
   const auto meta = src.Metadata();
 
   std::vector<double> frame_times_ms;
-  openscope::FramePacket pkt;
+  openscopy::FramePacket pkt;
   int processed = 0;
   int written = 0;
 
@@ -164,27 +164,27 @@ os_status_t os_enhance_video(const char* input_video_path,
     cv::Mat frame = pkt.bgr;
     if (processed == 0) {
       if (auto_crop) {
-        crop = openscope::MicroIsp::DetectEyepieceCircle(frame);
+        crop = openscopy::MicroIsp::DetectEyepieceCircle(frame);
       }
       if (use_simple_isp && simple_cfg.global_3a_lock) {
-        simple_isp.SetGlobal3A(openscope::SimpleMicroIsp::EstimateGlobal3A(
+        simple_isp.SetGlobal3A(openscopy::SimpleMicroIsp::EstimateGlobal3A(
             input_video_path, simple_cfg, 28, crop.valid ? crop.roi : cv::Rect{}));
       }
     }
     if (crop.valid) {
-      frame = openscope::MicroIsp::CropFrame(frame, crop);
+      frame = openscopy::MicroIsp::CropFrame(frame, crop);
     }
 
     frame = use_simple_isp ? simple_isp.ProcessFrame(frame, simple_cfg) : isp.Process(frame, isp_cfg);
 
-    openscope::CalibrationProfile frame_cal = cal;
+    openscopy::CalibrationProfile frame_cal = cal;
     if (stabilize) {
       auto sf = stab.Process(frame);
       frame = std::move(sf.bgr);
       frame_cal.zoom_factor = sf.zoom_factor;
     }
 
-    frame = openscope::ScaleBar::DrawOverlay(frame, frame_cal);
+    frame = openscopy::ScaleBar::DrawOverlay(frame, frame_cal);
 
     if (!writer.isOpened()) {
       const int codecs[] = {
@@ -232,11 +232,11 @@ os_status_t os_build_timelapse(const char* input_path,
                                const os_timelapse_options_t* options,
                                os_timelapse_report_t* out_report) {
   if (!input_path || !output_video_path) return OS_ERR_INVALID_ARG;
-  openscope::TimelapseConfig cfg;
+  openscopy::TimelapseConfig cfg;
   if (options) {
-    if (options->sampling_mode == 0) cfg.sampling_mode = openscope::TimelapseSamplingMode::kStride;
-    else if (options->sampling_mode == 2) cfg.sampling_mode = openscope::TimelapseSamplingMode::kAdaptive;
-    else cfg.sampling_mode = openscope::TimelapseSamplingMode::kWindowAvg;
+    if (options->sampling_mode == 0) cfg.sampling_mode = openscopy::TimelapseSamplingMode::kStride;
+    else if (options->sampling_mode == 2) cfg.sampling_mode = openscopy::TimelapseSamplingMode::kAdaptive;
+    else cfg.sampling_mode = openscopy::TimelapseSamplingMode::kWindowAvg;
     if (options->target_duration_sec > 0.0) cfg.target_duration_sec = options->target_duration_sec;
     if (options->output_fps > 0.0) cfg.output_fps = options->output_fps;
     cfg.capture_interval_sec = options->capture_interval_sec;
@@ -244,9 +244,9 @@ os_status_t os_build_timelapse(const char* input_path,
     cfg.enable_deflicker = options->enable_deflicker != 0;
     cfg.enable_color_smooth = options->enable_color_smooth != 0;
     cfg.enable_drift_lock = options->enable_drift_lock != 0;
-    if (options->stab_mode == 0) cfg.stab_mode = openscope::TimelapseStabMode::kOff;
-    else if (options->stab_mode == 2) cfg.stab_mode = openscope::TimelapseStabMode::kSmoothPath;
-    else cfg.stab_mode = openscope::TimelapseStabMode::kLock;
+    if (options->stab_mode == 0) cfg.stab_mode = openscopy::TimelapseStabMode::kOff;
+    else if (options->stab_mode == 2) cfg.stab_mode = openscopy::TimelapseStabMode::kSmoothPath;
+    else cfg.stab_mode = openscopy::TimelapseStabMode::kLock;
     if (options->zoom_start >= 1.0) cfg.zoom_start = options->zoom_start;
     if (options->zoom_end >= 1.0) cfg.zoom_end = options->zoom_end;
     if (options->zoom_anchor_x > 0.0 && options->zoom_anchor_x <= 1.0) {
@@ -260,7 +260,7 @@ os_status_t os_build_timelapse(const char* input_path,
     if (options->objective_label) cfg.calibration.objective_label = options->objective_label;
     if (options->illumination_label) cfg.calibration.illumination_label = options->illumination_label;
   }
-  const auto rep = openscope::TimelapseEngine::ProcessPath(input_path, output_video_path, cfg);
+  const auto rep = openscopy::TimelapseEngine::ProcessPath(input_path, output_video_path, cfg);
   if (!rep.ok) return OS_ERR_PROCESSING;
   if (out_report) {
     out_report->input_frames = rep.input_frames;
@@ -283,37 +283,37 @@ int32_t os_scale_bar_pixels(double um_per_pixel,
                             double zoom_factor,
                             int32_t image_width,
                             double* out_bar_um) {
-  openscope::CalibrationProfile cal;
+  openscopy::CalibrationProfile cal;
   cal.um_per_pixel = um_per_pixel;
   cal.zoom_factor = zoom_factor;
-  const auto layout = openscope::ScaleBar::ComputeLayout(cal, image_width);
+  const auto layout = openscopy::ScaleBar::ComputeLayout(cal, image_width);
   if (!layout.valid) return 0;
   if (out_bar_um) *out_bar_um = layout.bar_um;
   return layout.bar_pixels;
 }
 
 struct os_recognizer_t {
-  openscope::MicroPipeline pipe;
-  openscope::IoUTracker tracker;
+  openscopy::MicroPipeline pipe;
+  openscopy::IoUTracker tracker;
   std::string provider;
   std::string fallback_reason;
   double last_ts_ms = -1.0;
 };
 
-static os_status_t MapPackageStatus(openscope::PackageStatus st) {
+static os_status_t MapPackageStatus(openscopy::PackageStatus st) {
   switch (st) {
-    case openscope::PackageStatus::kOk: return OS_OK;
-    case openscope::PackageStatus::kLicenseBlocked: return OS_ERR_LICENSE_BLOCKED;
-    case openscope::PackageStatus::kInvalidManifest:
-    case openscope::PackageStatus::kChecksumMismatch: return OS_ERR_MODEL_PACKAGE;
+    case openscopy::PackageStatus::kOk: return OS_OK;
+    case openscopy::PackageStatus::kLicenseBlocked: return OS_ERR_LICENSE_BLOCKED;
+    case openscopy::PackageStatus::kInvalidManifest:
+    case openscopy::PackageStatus::kChecksumMismatch: return OS_ERR_MODEL_PACKAGE;
     default: return OS_ERR_IO;
   }
 }
 
-static openscope::DevicePreference MapDevicePref(int32_t v) {
-  if (v == 1) return openscope::DevicePreference::kGpu;
-  if (v == 2) return openscope::DevicePreference::kCpu;
-  return openscope::DevicePreference::kAuto;
+static openscopy::DevicePreference MapDevicePref(int32_t v) {
+  if (v == 1) return openscopy::DevicePreference::kGpu;
+  if (v == 2) return openscopy::DevicePreference::kCpu;
+  return openscopy::DevicePreference::kAuto;
 }
 
 os_status_t os_recognizer_create(const char* model_dir,
@@ -321,12 +321,12 @@ os_status_t os_recognizer_create(const char* model_dir,
                                  os_recognizer_t** out_handle) {
   if (!model_dir || !out_handle) return OS_ERR_INVALID_ARG;
   *out_handle = nullptr;
-  if (!openscope::InferSession::IsOrtEnabled()) return OS_ERR_NOT_SUPPORTED;
+  if (!openscopy::InferSession::IsOrtEnabled()) return OS_ERR_NOT_SUPPORTED;
   auto handle = std::make_unique<os_recognizer_t>();
-  openscope::RecognizeOptions opts;
+  openscopy::RecognizeOptions opts;
   opts.device_pref = MapDevicePref(device_pref);
   const auto st = handle->pipe.Load(model_dir, opts);
-  if (st != openscope::PackageStatus::kOk) return MapPackageStatus(st);
+  if (st != openscopy::PackageStatus::kOk) return MapPackageStatus(st);
   handle->tracker = handle->pipe.MakeTracker();
   handle->provider = handle->pipe.Provider();
   handle->fallback_reason = handle->pipe.FallbackReason();
@@ -367,7 +367,7 @@ os_status_t os_recognizer_run_bgr(os_recognizer_t* handle,
     }
     handle->last_ts_ms = timestamp_ms;
   }
-  std::vector<openscope::SpecimenDetection> dets;
+  std::vector<openscopy::SpecimenDetection> dets;
   const bool ok = handle->pipe.RunFrame(bgr, dets, use_tracker ? &handle->tracker : nullptr, fps,
                                         um_per_pixel);
   // A runtime GPU failure may have switched the session to CPU.
@@ -396,8 +396,8 @@ os_status_t os_recognize_video(const char* input_video_path,
                                const os_recognize_options_t* options,
                                os_recognize_report_t* out_report) {
   if (!input_video_path || !output_dir || !model_dir) return OS_ERR_INVALID_ARG;
-  if (!openscope::InferSession::IsOrtEnabled()) return OS_ERR_NOT_SUPPORTED;
-  openscope::RecognizeOptions opts;
+  if (!openscopy::InferSession::IsOrtEnabled()) return OS_ERR_NOT_SUPPORTED;
+  openscopy::RecognizeOptions opts;
   if (options) {
     opts.device_pref = MapDevicePref(options->device_pref);
     if (options->frame_stride > 0) opts.frame_stride = options->frame_stride;
@@ -407,8 +407,8 @@ os_status_t os_recognize_video(const char* input_video_path,
     opts.enforce_commercial_gate = options->enforce_commercial_gate != 0;
   }
   const auto rep =
-      openscope::OfflineRecognizeJob::RunVideo(input_video_path, output_dir, model_dir, opts);
-  if (rep.load_status != openscope::PackageStatus::kOk) return MapPackageStatus(rep.load_status);
+      openscopy::OfflineRecognizeJob::RunVideo(input_video_path, output_dir, model_dir, opts);
+  if (rep.load_status != openscopy::PackageStatus::kOk) return MapPackageStatus(rep.load_status);
   if (!rep.ok) return OS_ERR_PROCESSING;
   if (out_report) {
     out_report->frames_processed = rep.frames_processed;
@@ -419,26 +419,26 @@ os_status_t os_recognize_video(const char* input_video_path,
   return OS_OK;
 }
 
-static openscope::MicroPipeline* AcquireSharedPipelineLocked(
+static openscopy::MicroPipeline* AcquireSharedPipelineLocked(
     const std::string& model_dir,
-    openscope::DevicePreference pref,
+    openscopy::DevicePreference pref,
     std::unique_lock<std::mutex>& out_lk) {
   // Heap-allocated singleton avoids destroying DirectML Ort::Session under Windows DLL_PROCESS_DETACH loader lock.
   struct SharedPipeCache {
     std::mutex mu;
     std::string key;
-    std::unique_ptr<openscope::MicroPipeline> pipe;
+    std::unique_ptr<openscopy::MicroPipeline> pipe;
   };
   static SharedPipeCache* g_cache = new SharedPipeCache();
 
-  if (!openscope::InferSession::IsOrtEnabled() || model_dir.empty()) return nullptr;
+  if (!openscopy::InferSession::IsOrtEnabled() || model_dir.empty()) return nullptr;
   out_lk = std::unique_lock<std::mutex>(g_cache->mu);
   const std::string key = model_dir + "|" + std::to_string(static_cast<int>(pref));
   if (key != g_cache->key || !g_cache->pipe || !g_cache->pipe->IsLoaded()) {
-    auto p = std::make_unique<openscope::MicroPipeline>();
-    openscope::RecognizeOptions ropts;
+    auto p = std::make_unique<openscopy::MicroPipeline>();
+    openscopy::RecognizeOptions ropts;
     ropts.device_pref = pref;
-    if (p->Load(model_dir, ropts) == openscope::PackageStatus::kOk) {
+    if (p->Load(model_dir, ropts) == openscopy::PackageStatus::kOk) {
       g_cache->pipe = std::move(p);
       g_cache->key = key;
     }
@@ -453,7 +453,7 @@ os_status_t os_analyze_media(const char* input_path,
                              int32_t* out_written_len) {
   if (!input_path || !out_json_utf8 || json_buf_cap <= 0) return OS_ERR_INVALID_ARG;
   try {
-    openscope::MediaAdviseOptions opts;
+    openscopy::MediaAdviseOptions opts;
     if (options) {
       if (options->model_dir) opts.model_dir = options->model_dir;
       if (options->preview_dir) opts.preview_dir = options->preview_dir;
@@ -464,7 +464,7 @@ os_status_t os_analyze_media(const char* input_path,
     std::unique_lock<std::mutex> pipe_lk;
     opts.shared_pipeline = AcquireSharedPipelineLocked(opts.model_dir, opts.device_pref, pipe_lk);
 
-    const auto rep = openscope::MediaAdvisor::Analyze(input_path, opts);
+    const auto rep = openscopy::MediaAdvisor::Analyze(input_path, opts);
     const std::string json = rep.ToJson();
     const int32_t needed = static_cast<int32_t>(json.size()) + 1;
     if (out_written_len) *out_written_len = needed;
@@ -560,33 +560,33 @@ bool OpenH264OrFallbackWriter(cv::VideoWriter& writer, const std::string& path, 
   return false;
 }
 
-openscope::EyepieceCrop ProbeEyepieceCrop(const fs::path& in_path) {
-  openscope::EyepieceCrop crop;
+openscopy::EyepieceCrop ProbeEyepieceCrop(const fs::path& in_path) {
+  openscopy::EyepieceCrop crop;
   if (fs::is_directory(in_path)) {
-    openscope::ImageSequenceSource seq(PathToU8(in_path), 60.0);
-    openscope::FramePacket pkt;
-    if (seq.Open() && seq.NextFrame(pkt)) crop = openscope::MicroIsp::DetectEyepieceCircle(pkt.bgr);
+    openscopy::ImageSequenceSource seq(PathToU8(in_path), 60.0);
+    openscopy::FramePacket pkt;
+    if (seq.Open() && seq.NextFrame(pkt)) crop = openscopy::MicroIsp::DetectEyepieceCircle(pkt.bgr);
     seq.Close();
   } else if (IsImageFileExt(in_path)) {
     cv::Mat img = cv::imread(PathToU8(in_path), cv::IMREAD_COLOR);
-    if (!img.empty()) crop = openscope::MicroIsp::DetectEyepieceCircle(img);
+    if (!img.empty()) crop = openscopy::MicroIsp::DetectEyepieceCircle(img);
   } else {
-    openscope::VideoFileSource src(PathToU8(in_path));
-    openscope::FramePacket pkt;
-    if (src.Open() && src.NextFrame(pkt)) crop = openscope::MicroIsp::DetectEyepieceCircle(pkt.bgr);
+    openscopy::VideoFileSource src(PathToU8(in_path));
+    openscopy::FramePacket pkt;
+    if (src.Open() && src.NextFrame(pkt)) crop = openscopy::MicroIsp::DetectEyepieceCircle(pkt.bgr);
     src.Close();
   }
   return crop;
 }
 
-openscope::SimpleIspConfig BuildSimpleIspConfig(int32_t fallback_preset,
+openscopy::SimpleIspConfig BuildSimpleIspConfig(int32_t fallback_preset,
                                                 int32_t fallback_global_3a,
                                                 const os_isp_params_t* p) {
   const int32_t raw_preset =
       (p && p->use_custom_params != 0 && p->preset > 0) ? p->preset : fallback_preset;
   const auto preset_enum =
-      static_cast<openscope::IspPreset>(std::clamp(raw_preset > 0 ? raw_preset : 1, 1, 5));
-  openscope::SimpleIspConfig cfg = openscope::SimpleIspConfig::FromPreset(preset_enum);
+      static_cast<openscopy::IspPreset>(std::clamp(raw_preset > 0 ? raw_preset : 1, 1, 5));
+  openscopy::SimpleIspConfig cfg = openscopy::SimpleIspConfig::FromPreset(preset_enum);
   cfg.global_3a_lock = fallback_global_3a != 0;
   if (!p || p->use_custom_params == 0) return cfg;
 
@@ -650,7 +650,7 @@ os_status_t os_preview_frame_isp_ex(const char* input_path,
 
   cv::Mat frame;
   if (fs::is_directory(fs_in)) {
-    openscope::ImageSequenceSource seq(input_path, 60.0);
+    openscopy::ImageSequenceSource seq(input_path, 60.0);
     if (!seq.Open()) return OS_ERR_IO;
     const auto meta = seq.Metadata();
     const int64_t target =
@@ -660,7 +660,7 @@ os_status_t os_preview_frame_isp_ex(const char* input_path,
     for (int64_t i = 0; i < target; ++i) {
       if (!seq.SkipFrame()) break;
     }
-    openscope::FramePacket pkt;
+    openscopy::FramePacket pkt;
     if (!seq.NextFrame(pkt)) return OS_ERR_IO;
     frame = std::move(pkt.bgr);
     seq.Close();
@@ -683,8 +683,8 @@ os_status_t os_preview_frame_isp_ex(const char* input_path,
   if (frame.empty()) return OS_ERR_IO;
 
   if (auto_crop_eyepiece != 0) {
-    const auto crop = openscope::MicroIsp::DetectEyepieceCircle(frame);
-    if (crop.valid) frame = openscope::MicroIsp::CropFrame(frame, crop);
+    const auto crop = openscopy::MicroIsp::DetectEyepieceCircle(frame);
+    if (crop.valid) frame = openscopy::MicroIsp::CropFrame(frame, crop);
   }
 
   // Both A (before) and B (after) share identical cropped geometry so split-wipe aligns pixel-for-pixel.
@@ -694,13 +694,13 @@ os_status_t os_preview_frame_isp_ex(const char* input_path,
   if (enable_visual_isp != 0) {
     const int32_t fallback_preset = (isp_params && isp_params->preset > 0) ? isp_params->preset : 1;
     const auto cfg = BuildSimpleIspConfig(fallback_preset, 1, isp_params);
-    openscope::SimpleMicroIsp isp;
-    isp.SetGlobal3A(openscope::SimpleMicroIsp::EstimateGlobal3AFromFrames({frame}, cfg));
+    openscopy::SimpleMicroIsp isp;
+    isp.SetGlobal3A(openscopy::SimpleMicroIsp::EstimateGlobal3AFromFrames({frame}, cfg));
     after = isp.ProcessFrame(frame, cfg);
   }
-  openscope::CalibrationProfile cal;
+  openscopy::CalibrationProfile cal;
   cal.um_per_pixel = um_per_pixel;
-  after = openscope::ScaleBar::DrawOverlay(after, cal);
+  after = openscopy::ScaleBar::DrawOverlay(after, cal);
   if (!cv::imwrite(out_after_png, after)) return OS_ERR_IO;
   return OS_OK;
   } catch (...) {
@@ -728,7 +728,7 @@ os_status_t os_prepare_sequence_preview(const char* seq_dir_utf8,
     fs::create_directories(fs_out, ec);
 
     const double safe_fps = std::clamp(preview_fps > 0.1 ? preview_fps : 12.0, 1.0, 60.0);
-    openscope::ImageSequenceSource seq(seq_dir_utf8, 1.0 / safe_fps);
+    openscopy::ImageSequenceSource seq(seq_dir_utf8, 1.0 / safe_fps);
     if (!seq.Open()) return OS_ERR_IO;
 
     const auto meta = seq.Metadata();
@@ -777,7 +777,7 @@ os_status_t os_prepare_sequence_preview(const char* seq_dir_utf8,
     thumbs.reserve(thumb_indices.size());
     size_t next_thumb_pos = 0;
 
-    openscope::FramePacket pkt;
+    openscopy::FramePacket pkt;
     int64_t written_frames = 0;
     while (seq.NextFrame(pkt)) {
       cv::Mat raw_frame = pkt.bgr;
@@ -932,7 +932,7 @@ os_status_t os_run_pipeline(const char* input_path,
   const bool is_img = !is_dir && IsImageFileExt(fs_in);
   const bool want_ai =
       opt.enable_ai_recognize != 0 && opt.model_dir && opt.model_dir[0] != '\0' &&
-      openscope::InferSession::IsOrtEnabled();
+      openscopy::InferSession::IsOrtEnabled();
   const int total_steps = 1 + (opt.recon_mode > 0 ? 1 : 0) + (opt.enable_visual_isp ? 1 : 0) +
                           (want_ai ? 1 : 0);
   int cur_step = 1;
@@ -944,14 +944,14 @@ os_status_t os_run_pipeline(const char* input_path,
     }
   };
 
-  openscope::CalibrationProfile cal;
+  openscopy::CalibrationProfile cal;
   cal.um_per_pixel = opt.um_per_pixel;
   if (opt.objective_label) cal.objective_label = opt.objective_label;
   if (opt.illumination_label) cal.illumination_label = opt.illumination_label;
 
   // Stage 1: Deterministic geometric eyepiece ROI probe (shared upstream by both ISP and AI branches).
   notify(0.05, "几何视野检测与对齐");
-  openscope::EyepieceCrop crop;
+  openscopy::EyepieceCrop crop;
   if (opt.auto_crop_eyepiece != 0) crop = ProbeEyepieceCrop(fs_in);
   const int64_t est_in_frames =
       (opt.recon_mode == 2 || opt.recon_mode == 3) ? EstimateInputFrameCount(fs_in) : 1;
@@ -966,11 +966,11 @@ os_status_t os_run_pipeline(const char* input_path,
       notify(0.10 + 0.35 * frac,
              opt.recon_mode == 2 ? "多焦面配准与焦点堆叠" : "延时去闪烁与防漂移合成");
     }
-    return crop.valid ? openscope::MicroIsp::CropFrame(m, crop) : m;
+    return crop.valid ? openscopy::MicroIsp::CropFrame(m, crop) : m;
   };
   if (opt.auto_crop_eyepiece != 0) ++cur_step;
 
-  const openscope::SimpleIspConfig isp_cfg =
+  const openscopy::SimpleIspConfig isp_cfg =
       BuildSimpleIspConfig(opt.isp_preset, opt.enable_global_3a, &opt.isp_params);
 
   std::string primary_out;
@@ -987,7 +987,7 @@ os_status_t os_run_pipeline(const char* input_path,
   double flicker_before = 0.0, flicker_after = 0.0;
   std::ostringstream metrics_zh;
 
-  openscope::RecognizeOptions rec_opts;
+  openscopy::RecognizeOptions rec_opts;
   rec_opts.device_pref = MapDevicePref(opt.device_pref);
   rec_opts.frame_stride = std::max(1, opt.recognize_stride > 0 ? opt.recognize_stride : 2);
   rec_opts.um_per_pixel = opt.um_per_pixel;
@@ -995,14 +995,14 @@ os_status_t os_run_pipeline(const char* input_path,
   if (opt.recon_mode == 2 && !is_img && !is_dir) {
     // Stage 2B: Streaming Focus Stack on geometry-cropped natural-color frames.
     notify(0.20, "多焦面配准与焦点堆叠");
-    openscope::FocusStackConfig scfg;
+    openscopy::FocusStackConfig scfg;
     scfg.max_frames = opt.stack_max_frames > 0 ? opt.stack_max_frames : 20;
     scfg.fusion_mode =
-        opt.stack_fusion_mode == 1 ? openscope::FusionMode::kDMap : openscope::FusionMode::kPMax;
+        opt.stack_fusion_mode == 1 ? openscopy::FusionMode::kDMap : openscopy::FusionMode::kPMax;
     scfg.trim_start_sec = opt.trim_start_sec;
     scfg.trim_end_sec = opt.trim_end_sec;
 
-    auto sres = openscope::FocusStacker::StackVideo(input_path, scfg, crop_fn);
+    auto sres = openscopy::FocusStacker::StackVideo(input_path, scfg, crop_fn);
     if (sres.fused_bgr.empty()) return OS_ERR_PROCESSING;
     ++cur_step;
 
@@ -1018,12 +1018,12 @@ os_status_t os_run_pipeline(const char* input_path,
     cv::Mat disp = sres.fused_bgr;
     if (opt.enable_visual_isp != 0) {
       notify(0.65, "显微画质显影");
-      openscope::SimpleMicroIsp isp;
-      isp.SetGlobal3A(openscope::SimpleMicroIsp::EstimateGlobal3AFromFrames({sres.fused_bgr}, isp_cfg));
+      openscopy::SimpleMicroIsp isp;
+      isp.SetGlobal3A(openscopy::SimpleMicroIsp::EstimateGlobal3AFromFrames({sres.fused_bgr}, isp_cfg));
       disp = isp.ProcessFrame(sres.fused_bgr, isp_cfg);
       ++cur_step;
     }
-    disp = openscope::ScaleBar::DrawOverlay(disp, cal);
+    disp = openscopy::ScaleBar::DrawOverlay(disp, cal);
     primary_out = PathToU8(fs_out / "clean_output.png");
     cv::imwrite(primary_out, disp);
     after_prev = primary_out;
@@ -1037,13 +1037,13 @@ os_status_t os_run_pipeline(const char* input_path,
       notify(0.85, "V5 物种识别与计数");
       const fs::path ai_dir = fs_out / "ai";
       const auto rrep =
-          openscope::OfflineRecognizeJob::RunImage(stage2_nat, PathToU8(ai_dir), opt.model_dir, rec_opts);
+          openscopy::OfflineRecognizeJob::RunImage(stage2_nat, PathToU8(ai_dir), opt.model_dir, rec_opts);
       if (rrep.ok) {
         results_json = PathToU8(ai_dir / "results.json");
         if (opt.burn_annotations != 0) {
-          openscope::MicroPipeline draw_pipe;
-          if (draw_pipe.Load(opt.model_dir, rec_opts) == openscope::PackageStatus::kOk) {
-            std::vector<openscope::SpecimenDetection> dets;
+          openscopy::MicroPipeline draw_pipe;
+          if (draw_pipe.Load(opt.model_dir, rec_opts) == openscopy::PackageStatus::kOk) {
+            std::vector<openscopy::SpecimenDetection> dets;
             double ims = 0.0;
             draw_pipe.RunFrame(sres.fused_bgr, dets, nullptr, 30.0, opt.um_per_pixel, &ims);
             annotated_out = PathToU8(fs_out / "annotated_output.png");
@@ -1058,16 +1058,16 @@ os_status_t os_run_pipeline(const char* input_path,
   } else if (opt.recon_mode == 3 && !is_img) {
     // Stage 2C: Streaming Time-Lapse on geometry-cropped natural-color frames (internal duplicate ISP off).
     notify(0.20, "延时去闪烁与防漂移合成");
-    openscope::TimelapseConfig tcfg;
+    openscopy::TimelapseConfig tcfg;
     tcfg.sampling_mode = opt.timelapse_sampling == 0
-                             ? openscope::TimelapseSamplingMode::kStride
+                             ? openscopy::TimelapseSamplingMode::kStride
                              : (opt.timelapse_sampling == 2
-                                    ? openscope::TimelapseSamplingMode::kAdaptive
-                                    : openscope::TimelapseSamplingMode::kWindowAvg);
+                                    ? openscopy::TimelapseSamplingMode::kAdaptive
+                                    : openscopy::TimelapseSamplingMode::kWindowAvg);
     tcfg.stab_mode = opt.timelapse_stab_mode == 0
-                         ? openscope::TimelapseStabMode::kOff
-                         : (opt.timelapse_stab_mode == 1 ? openscope::TimelapseStabMode::kLock
-                                                         : openscope::TimelapseStabMode::kSmoothPath);
+                         ? openscopy::TimelapseStabMode::kOff
+                         : (opt.timelapse_stab_mode == 1 ? openscopy::TimelapseStabMode::kLock
+                                                         : openscopy::TimelapseStabMode::kSmoothPath);
     tcfg.target_duration_sec = opt.timelapse_target_sec > 0.0 ? opt.timelapse_target_sec : 10.0;
     tcfg.capture_interval_sec = is_dir ? 60.0 : 0.0;
     tcfg.trim_start_sec = opt.trim_start_sec;
@@ -1075,7 +1075,7 @@ os_status_t os_run_pipeline(const char* input_path,
     tcfg.show_timecode_hud = false;
 
     const std::string stage2_mp4 = PathToU8(fs_out / "stage2_timelapse_natural.mp4");
-    const auto trep = openscope::TimelapseEngine::ProcessPath(input_path, stage2_mp4, tcfg, crop_fn);
+    const auto trep = openscopy::TimelapseEngine::ProcessPath(input_path, stage2_mp4, tcfg, crop_fn);
     if (!trep.ok) return OS_ERR_PROCESSING;
     ++cur_step;
     flicker_before = trep.flicker_before;
@@ -1087,7 +1087,7 @@ os_status_t os_run_pipeline(const char* input_path,
       const fs::path ai_dir = fs_out / "ai";
       rec_opts.frame_stride = 1;
       const auto rrep =
-          openscope::OfflineRecognizeJob::RunVideo(stage2_mp4, PathToU8(ai_dir), opt.model_dir, rec_opts);
+          openscopy::OfflineRecognizeJob::RunVideo(stage2_mp4, PathToU8(ai_dir), opt.model_dir, rec_opts);
       if (rrep.ok) {
         results_json = PathToU8(ai_dir / "results.json");
         unique_tracks = rrep.unique_tracks;
@@ -1098,16 +1098,16 @@ os_status_t os_run_pipeline(const char* input_path,
 
     // Branch 3A: Visual ISP + ScaleBar on the compact (~240 frames) timelapse output.
     notify(0.80, "显微画质显影封装");
-    openscope::VideoFileSource tl_src(stage2_mp4);
+    openscopy::VideoFileSource tl_src(stage2_mp4);
     if (!tl_src.Open()) return OS_ERR_IO;
     const auto tl_meta = tl_src.Metadata();
-    openscope::SimpleMicroIsp isp;
+    openscopy::SimpleMicroIsp isp;
     if (opt.enable_visual_isp != 0 && isp_cfg.global_3a_lock) {
-      isp.SetGlobal3A(openscope::SimpleMicroIsp::EstimateGlobal3A(stage2_mp4, isp_cfg, 24));
+      isp.SetGlobal3A(openscopy::SimpleMicroIsp::EstimateGlobal3A(stage2_mp4, isp_cfg, 24));
     }
     primary_out = PathToU8(fs_out / "clean_output.mp4");
     cv::VideoWriter writer;
-    openscope::FramePacket pkt;
+    openscopy::FramePacket pkt;
     const int64_t mid_idx = std::max<int64_t>(0, tl_meta.frame_count / 2);
     int64_t fi = 0;
     const int64_t tl_total = std::max<int64_t>(1, tl_meta.frame_count);
@@ -1115,7 +1115,7 @@ os_status_t os_run_pipeline(const char* input_path,
       check_cancel();
       const cv::Mat nat = pkt.bgr;
       cv::Mat disp = (opt.enable_visual_isp != 0) ? isp.ProcessFrame(nat, isp_cfg) : nat;
-      disp = openscope::ScaleBar::DrawOverlay(disp, cal);
+      disp = openscopy::ScaleBar::DrawOverlay(disp, cal);
       if (!writer.isOpened()) {
         if (!OpenH264OrFallbackWriter(writer, primary_out, tl_meta.fps, disp.size())) return OS_ERR_IO;
         out_w = disp.cols;
@@ -1149,12 +1149,12 @@ os_status_t os_run_pipeline(const char* input_path,
     cv::Mat disp = geom;
     if (opt.enable_visual_isp != 0) {
       notify(0.45, "显微画质显影");
-      openscope::SimpleMicroIsp isp;
-      isp.SetGlobal3A(openscope::SimpleMicroIsp::EstimateGlobal3AFromFrames({geom}, isp_cfg));
+      openscopy::SimpleMicroIsp isp;
+      isp.SetGlobal3A(openscopy::SimpleMicroIsp::EstimateGlobal3AFromFrames({geom}, isp_cfg));
       disp = isp.ProcessFrame(geom, isp_cfg);
       ++cur_step;
     }
-    disp = openscope::ScaleBar::DrawOverlay(disp, cal);
+    disp = openscopy::ScaleBar::DrawOverlay(disp, cal);
     primary_out = PathToU8(fs_out / "clean_output.png");
     cv::imwrite(primary_out, disp);
     after_prev = primary_out;
@@ -1166,13 +1166,13 @@ os_status_t os_run_pipeline(const char* input_path,
       notify(0.80, "V5 物种识别");
       const fs::path ai_dir = fs_out / "ai";
       const auto rrep =
-          openscope::OfflineRecognizeJob::RunImage(before_prev, PathToU8(ai_dir), opt.model_dir, rec_opts);
+          openscopy::OfflineRecognizeJob::RunImage(before_prev, PathToU8(ai_dir), opt.model_dir, rec_opts);
       if (rrep.ok) {
         results_json = PathToU8(ai_dir / "results.json");
         if (opt.burn_annotations != 0) {
-          openscope::MicroPipeline draw_pipe;
-          if (draw_pipe.Load(opt.model_dir, rec_opts) == openscope::PackageStatus::kOk) {
-            std::vector<openscope::SpecimenDetection> dets;
+          openscopy::MicroPipeline draw_pipe;
+          if (draw_pipe.Load(opt.model_dir, rec_opts) == openscopy::PackageStatus::kOk) {
+            std::vector<openscopy::SpecimenDetection> dets;
             double ims = 0.0;
             draw_pipe.RunFrame(geom, dets, nullptr, 30.0, opt.um_per_pixel, &ims);
             annotated_out = PathToU8(fs_out / "annotated_output.png");
@@ -1185,28 +1185,28 @@ os_status_t os_run_pipeline(const char* input_path,
     if (crop.valid) metrics_zh << " · 已去目镜黑圈";
   } else {
     // Video (recon_mode == 0 None or 1 Stabilize): single streaming pass with dual branches in memory!
-    openscope::VideoFileSource src(input_path);
+    openscopy::VideoFileSource src(input_path);
     if (!src.Open()) return OS_ERR_IO;
     const auto meta = src.Metadata();
     const double fps = meta.fps > 0.1 ? meta.fps : 30.0;
     const bool use_trim = (opt.trim_end_sec > opt.trim_start_sec && opt.trim_end_sec > 0.0);
 
-    openscope::SimpleMicroIsp isp;
+    openscopy::SimpleMicroIsp isp;
     if (opt.enable_visual_isp != 0 && isp_cfg.global_3a_lock) {
-      isp.SetGlobal3A(openscope::SimpleMicroIsp::EstimateGlobal3A(
+      isp.SetGlobal3A(openscopy::SimpleMicroIsp::EstimateGlobal3A(
           input_path, isp_cfg, 28, crop.valid ? crop.roi : cv::Rect{}));
     }
-    openscope::LiveStabilizer stab;
+    openscopy::LiveStabilizer stab;
 
-    std::unique_ptr<openscope::MicroPipeline> ai_pipe;
-    openscope::IoUTracker tracker;
+    std::unique_ptr<openscopy::MicroPipeline> ai_pipe;
+    openscopy::IoUTracker tracker;
     std::vector<std::string> ai_frame_rows;
     std::map<std::string, int> cls_en_cnt, cls_zh_cnt;
     double ai_sum_ms = 0.0;
     int ai_frames = 0;
     if (want_ai) {
-      auto p = std::make_unique<openscope::MicroPipeline>();
-      if (p->Load(opt.model_dir, rec_opts) == openscope::PackageStatus::kOk) {
+      auto p = std::make_unique<openscopy::MicroPipeline>();
+      if (p->Load(opt.model_dir, rec_opts) == openscopy::PackageStatus::kOk) {
         tracker = p->MakeTracker();
         ai_pipe = std::move(p);
       }
@@ -1223,10 +1223,10 @@ os_status_t os_run_pipeline(const char* input_path,
         meta.frame_count > 0 ? meta.frame_count : static_cast<int64_t>(std::max(1.0, fps * 10.0));
     const int64_t mid_target = std::max<int64_t>(0, est_total / 4);
     bool saved_preview = false;
-    std::vector<openscope::SpecimenDetection> last_dets;
+    std::vector<openscopy::SpecimenDetection> last_dets;
     double last_infer_ms = 0.0;
 
-    openscope::FramePacket pkt;
+    openscopy::FramePacket pkt;
     int64_t raw_i = 0;
     while (src.NextFrame(pkt)) {
       check_cancel();
@@ -1236,7 +1236,7 @@ os_status_t os_run_pipeline(const char* input_path,
       if (use_trim && ts_sec > opt.trim_end_sec) break;
 
       cv::Mat geom = crop_fn(pkt.bgr, raw_i - 1);
-      openscope::CalibrationProfile fcal = cal;
+      openscopy::CalibrationProfile fcal = cal;
       if (opt.recon_mode == 1) {
         auto sf = stab.Process(geom);
         geom = std::move(sf.bgr);
@@ -1245,7 +1245,7 @@ os_status_t os_run_pipeline(const char* input_path,
 
       // Branch 3B: In-memory V5 AI on geometry-aligned natural-color frame (zero ISP domain shift).
       if (ai_pipe && (frames_proc % rec_opts.frame_stride == 0)) {
-        std::vector<openscope::SpecimenDetection> dets;
+        std::vector<openscopy::SpecimenDetection> dets;
         double ims = 0.0;
         if (ai_pipe->RunFrame(geom, dets, &tracker, fps / rec_opts.frame_stride, opt.um_per_pixel,
                               &ims)) {
@@ -1285,7 +1285,7 @@ os_status_t os_run_pipeline(const char* input_path,
 
       // Branch 3A: Visual ISP + Honest ScaleBar on the identical geometry-aligned frame.
       cv::Mat disp = (opt.enable_visual_isp != 0) ? isp.ProcessFrame(geom, isp_cfg) : geom;
-      disp = openscope::ScaleBar::DrawOverlay(disp, fcal);
+      disp = openscopy::ScaleBar::DrawOverlay(disp, fcal);
 
       if (!clean_writer.isOpened()) {
         if (!OpenH264OrFallbackWriter(clean_writer, primary_out, fps, disp.size())) return OS_ERR_IO;
@@ -1416,7 +1416,7 @@ class StabilizedRoiTracker {
     tracks_.clear();
   }
 
-  std::vector<os_live_roi_t> Update(const std::vector<openscope::SpecimenDetection>& dets,
+  std::vector<os_live_roi_t> Update(const std::vector<openscopy::SpecimenDetection>& dets,
                                     double ts_ms,
                                     int frame_w,
                                     int frame_h,
@@ -1444,7 +1444,7 @@ class StabilizedRoiTracker {
         const double pcx = tr.cx + tr.vx * dt_sec * 0.5;
         const double pcy = tr.cy + tr.vy * dt_sec * 0.5;
         const cv::Rect2d pred_box(pcx - tr.w * 0.5, pcy - tr.h * 0.5, tr.w, tr.h);
-        const double iou = openscope::MicroPipeline::BoxIoU(d.bbox_px, pred_box);
+        const double iou = openscopy::MicroPipeline::BoxIoU(d.bbox_px, pred_box);
         const double diag = std::max(12.0, std::hypot(tr.w, tr.h));
         const double dist_ratio = std::hypot(rcx - pcx, rcy - pcy) / diag;
         double match_s = iou;
@@ -1571,7 +1571,7 @@ class StabilizedRoiTracker {
 struct os_live_video_session_t {
   std::mutex mu;
   std::string model_dir;
-  openscope::DevicePreference device_pref = openscope::DevicePreference::kAuto;
+  openscopy::DevicePreference device_pref = openscopy::DevicePreference::kAuto;
   std::string provider = "None";
   std::vector<std::string> names_en;
   std::vector<std::string> names_zh;
@@ -1588,7 +1588,7 @@ struct os_live_video_session_t {
   double fps = 30.0;
   int64_t total_frames = 0;
   double duration_sec = 0.0;
-  openscope::EyepieceCrop crop;
+  openscopy::EyepieceCrop crop;
 
   int64_t decoded_idx = -1;
   cv::Mat decoded_bgr;
@@ -1599,7 +1599,7 @@ struct os_live_video_session_t {
   std::vector<os_live_roi_t> cached_rois;
   StabilizedRoiTracker stabilizer;
 
-  void SyncMetadataFromPipe(const openscope::MicroPipeline* pipe) {
+  void SyncMetadataFromPipe(const openscopy::MicroPipeline* pipe) {
     if (!pipe) return;
     provider = pipe->Provider();
     const int k = static_cast<int>(pipe->Package().taxonomy.size());
@@ -1625,7 +1625,7 @@ os_status_t os_live_video_session_create(const char* model_dir,
   auto s = std::make_unique<os_live_video_session_t>();
   if (model_dir) s->model_dir = model_dir;
   s->device_pref = MapDevicePref(device_pref);
-  if (!s->model_dir.empty() && openscope::InferSession::IsOrtEnabled()) {
+  if (!s->model_dir.empty() && openscopy::InferSession::IsOrtEnabled()) {
     std::unique_lock<std::mutex> lk;
     if (auto* pipe = AcquireSharedPipelineLocked(s->model_dir, s->device_pref, lk)) {
       s->SyncMetadataFromPipe(pipe);
@@ -1699,7 +1699,7 @@ os_status_t os_live_video_session_open(os_live_video_session_t* session,
   session->width = first_frame.cols;
   session->height = first_frame.rows;
   if (auto_crop_eyepiece != 0) {
-    session->crop = openscope::MicroIsp::DetectEyepieceCircle(first_frame);
+    session->crop = openscopy::MicroIsp::DetectEyepieceCircle(first_frame);
   }
   session->is_open = true;
   return OS_OK;
@@ -1785,11 +1785,11 @@ os_status_t os_live_video_session_step(os_live_video_session_t* session,
 
   double infer_ms = 0.0;
   if (!session->decoded_bgr.empty() && !session->model_dir.empty() &&
-      openscope::InferSession::IsOrtEnabled()) {
+      openscopy::InferSession::IsOrtEnabled()) {
     const cv::Mat roi_bgr = session->crop.valid
-                                ? openscope::MicroIsp::CropFrame(session->decoded_bgr, session->crop)
+                                ? openscopy::MicroIsp::CropFrame(session->decoded_bgr, session->crop)
                                 : session->decoded_bgr;
-    std::vector<openscope::SpecimenDetection> raw_dets;
+    std::vector<openscopy::SpecimenDetection> raw_dets;
     bool ran = false;
     {
       std::unique_lock<std::mutex> pipe_lk;

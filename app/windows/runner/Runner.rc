@@ -89,13 +89,13 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "com.openscope" "\0"
-            VALUE "FileDescription", "openscope_studio" "\0"
+            VALUE "CompanyName", "com.openscopy" "\0"
+            VALUE "FileDescription", "openscopy_studio" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "openscope_studio" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 com.openscope. All rights reserved." "\0"
-            VALUE "OriginalFilename", "openscope_studio.exe" "\0"
-            VALUE "ProductName", "openscope_studio" "\0"
+            VALUE "InternalName", "openscopy_studio" "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 com.openscopy. All rights reserved." "\0"
+            VALUE "OriginalFilename", "openscopy_studio.exe" "\0"
+            VALUE "ProductName", "openscopy_studio" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

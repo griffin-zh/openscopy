@@ -1,4 +1,4 @@
-#include "openscope/model_package.h"
+#include "openscopy/model_package.h"
 
 #include <algorithm>
 #include <array>
@@ -10,7 +10,7 @@
 #include <map>
 #include <sstream>
 
-namespace openscope {
+namespace openscopy {
 
 namespace {
 
@@ -297,7 +297,7 @@ class Sha256 {
 };
 
 bool CheckLicenseGate(bool commercial_ok, const std::string& license, bool enforce_gate, std::string* err) {
-#ifdef OPENSCOPE_COMMERCIAL_BUILD
+#ifdef OPENSCOPY_COMMERCIAL_BUILD
   enforce_gate = true;
 #endif
   if (!enforce_gate) return true;
@@ -496,4 +496,4 @@ PackageStatus LoadDetectorPackage(const std::string& dir_utf8,
   return PackageStatus::kOk;
 }
 
-}  // namespace openscope
+}  // namespace openscopy

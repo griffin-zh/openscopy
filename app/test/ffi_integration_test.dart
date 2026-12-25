@@ -2,13 +2,13 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
-import 'package:openscope_studio/ffi/openscope_engine.dart';
+import 'package:openscopy_studio/ffi/openscopy_engine.dart';
 
 void main() {
-  final engine = NativeOpenScopeEngine();
-  final repoOpenscope = p.normalize(p.join(Directory.current.path, '..'));
-  final dataDir = p.join(repoOpenscope, 'data');
-  final modelDir = p.join(repoOpenscope, 'models', 'v5_acc_1024');
+  final engine = NativeOpenScopyEngine();
+  final repoOpenscopy = p.normalize(p.join(Directory.current.path, '..'));
+  final dataDir = p.join(repoOpenscopy, 'data');
+  final modelDir = p.join(repoOpenscopy, 'models', 'v5_acc_1024');
 
   test(
       'Native dart:ffi validates live stabilized ROI session, Camera-Raw preview, and Dual-Branch pipeline',
@@ -26,7 +26,7 @@ void main() {
       return;
     }
 
-    final tmp = Directory.systemTemp.createTempSync('openscope_ffi_v4_qa_');
+    final tmp = Directory.systemTemp.createTempSync('openscopy_ffi_v4_qa_');
     addTearDown(() => tmp.deleteSync(recursive: true));
     final useModel = Directory(modelDir).existsSync() ? modelDir : '';
 

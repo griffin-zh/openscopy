@@ -4,13 +4,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
-import 'package:openscope_studio/ffi/openscope_engine.dart';
-import 'package:openscope_studio/main.dart';
-import 'package:openscope_studio/models/calibration_profile.dart';
-import 'package:openscope_studio/models/media_tree_node.dart';
-import 'package:openscope_studio/models/triage_models.dart';
-import 'package:openscope_studio/state/live_color_matrix.dart';
-import 'package:openscope_studio/state/workbench_controller.dart';
+import 'package:openscopy_studio/ffi/openscopy_engine.dart';
+import 'package:openscopy_studio/main.dart';
+import 'package:openscopy_studio/models/calibration_profile.dart';
+import 'package:openscopy_studio/models/media_tree_node.dart';
+import 'package:openscopy_studio/models/triage_models.dart';
+import 'package:openscopy_studio/state/live_color_matrix.dart';
+import 'package:openscopy_studio/state/workbench_controller.dart';
 
 class _FakeLiveRecognizerSession implements LiveRecognizerSession {
   String openedPath = '';
@@ -61,7 +61,7 @@ class _FakeLiveRecognizerSession implements LiveRecognizerSession {
   Future<void> dispose() async {}
 }
 
-class _FakeOpenScopeEngine implements OpenScopeEngine {
+class _FakeOpenScopyEngine implements OpenScopyEngine {
   int analyzeCalls = 0;
   int pipelineCalls = 0;
   int previewIspCalls = 0;
@@ -78,7 +78,7 @@ class _FakeOpenScopeEngine implements OpenScopeEngine {
   bool get isAvailable => true;
 
   @override
-  String get libraryPath => 'fake_openscope_c_api.dll';
+  String get libraryPath => 'fake_openscopy_c_api.dll';
 
   @override
   Future<LiveRecognizerSession> createLiveRecognizer({
@@ -404,7 +404,7 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
 
-    final tmpDir = Directory.systemTemp.createTempSync('openscope_ui_v4_test_');
+    final tmpDir = Directory.systemTemp.createTempSync('openscopy_ui_v4_test_');
     addTearDown(() => tmpDir.deleteSync(recursive: true));
 
     // Build a multi-level folder tree with 2 video folders + 1 10-frame _seq folder.
@@ -421,7 +421,7 @@ void main() {
       File(p.join(dirSeq.path, 't00$i.tif')).writeAsStringSync('seq_frame');
     }
 
-    final engine = _FakeOpenScopeEngine()..triageDelay = const Duration(milliseconds: 120);
+    final engine = _FakeOpenScopyEngine()..triageDelay = const Duration(milliseconds: 120);
     final calFile = p.join(tmpDir.path, 'cal.json');
     final controller = WorkbenchController(
       engine: engine,
@@ -433,7 +433,7 @@ void main() {
     addTearDown(controller.dispose);
 
     await tester.pumpWidget(
-      OpenScopeStudioApp(controller: controller, enableEmbeddedVideoPlayer: false),
+      OpenScopyStudioApp(controller: controller, enableEmbeddedVideoPlayer: false),
     );
 
     // 1. Recursive folder tree scan aggregates 10-frame _seq folder into 1 sequence node.
@@ -518,7 +518,7 @@ void main() {
 
   test('Focus Stack hot-recovers when initial workRootDir denies directory creation (Low-IL errno=5 guard)',
       () async {
-    final tmpDir = Directory.systemTemp.createTempSync('openscope_lowil_guard_');
+    final tmpDir = Directory.systemTemp.createTempSync('openscopy_lowil_guard_');
     addTearDown(() => tmpDir.deleteSync(recursive: true));
 
     // Create a regular file where a directory is expected so Directory.createSync throws FileSystemException!
@@ -528,7 +528,7 @@ void main() {
 
     final resolved = resolveWritableWorkRoot(
       candidates: [
-        p.join(blockedFileAsDir.path, 'openscope_studio_workspace'),
+        p.join(blockedFileAsDir.path, 'openscopy_studio_workspace'),
         validFallback,
       ],
     );
@@ -536,10 +536,10 @@ void main() {
 
     final pollenVid = p.join(tmpDir.path, 'pollen_sweep.mp4');
     File(pollenVid).writeAsStringSync('vid');
-    final engine = _FakeOpenScopeEngine();
+    final engine = _FakeOpenScopyEngine();
     final controller = WorkbenchController(
       engine: engine,
-      workRootDir: p.join(blockedFileAsDir.path, 'openscope_studio_workspace'),
+      workRootDir: p.join(blockedFileAsDir.path, 'openscopy_studio_workspace'),
       defaultModelDir: tmpDir.path,
       sampleDataDir: '',
       calibrationStore: CalibrationStore(p.join(tmpDir.path, 'cal.json')),
@@ -553,7 +553,7 @@ void main() {
     expect(controller.errorMessage, isEmpty);
     expect(controller.hasStaticResultOutput, isTrue);
     expect(controller.showStaticResultModal, isTrue);
-    expect(p.equals(controller.workRootDir, p.join(blockedFileAsDir.path, 'openscope_studio_workspace')),
+    expect(p.equals(controller.workRootDir, p.join(blockedFileAsDir.path, 'openscopy_studio_workspace')),
         isFalse);
   });
 
@@ -564,13 +564,13 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
 
-    final tmpDir = Directory.systemTemp.createTempSync('openscope_ui_guided_scroll_');
+    final tmpDir = Directory.systemTemp.createTempSync('openscopy_ui_guided_scroll_');
     addTearDown(() => tmpDir.deleteSync(recursive: true));
 
     final clipPath = p.join(tmpDir.path, 'tardigrade_live.mp4');
     File(clipPath).writeAsStringSync('vid');
 
-    final engine = _FakeOpenScopeEngine();
+    final engine = _FakeOpenScopyEngine();
     final controller = WorkbenchController(
       engine: engine,
       workRootDir: tmpDir.path,
@@ -581,7 +581,7 @@ void main() {
     addTearDown(controller.dispose);
 
     await tester.pumpWidget(
-      OpenScopeStudioApp(controller: controller, enableEmbeddedVideoPlayer: false),
+      OpenScopyStudioApp(controller: controller, enableEmbeddedVideoPlayer: false),
     );
     await controller.loadMedia(clipPath);
     await tester.pumpAndSettle();
@@ -677,12 +677,12 @@ void main() {
     expect(delta![6], greaterThan(1.2));
 
     // Widget integration: adjusting Exposure & WB in Pro Pipeline video playback keeps videoPlayer mode.
-    final tmpDir = Directory.systemTemp.createTempSync('openscope_ui_live_wb_');
+    final tmpDir = Directory.systemTemp.createTempSync('openscopy_ui_live_wb_');
     addTearDown(() => tmpDir.deleteSync(recursive: true));
     final clipPath = p.join(tmpDir.path, 'tardigrade_live.mp4');
     File(clipPath).writeAsStringSync('vid');
 
-    final engine = _FakeOpenScopeEngine();
+    final engine = _FakeOpenScopyEngine();
     final controller = WorkbenchController(
       engine: engine,
       workRootDir: tmpDir.path,
@@ -693,7 +693,7 @@ void main() {
     addTearDown(controller.dispose);
 
     await tester.pumpWidget(
-      OpenScopeStudioApp(controller: controller, enableEmbeddedVideoPlayer: false),
+      OpenScopyStudioApp(controller: controller, enableEmbeddedVideoPlayer: false),
     );
     await controller.loadMedia(clipPath);
     await tester.pumpAndSettle();
@@ -740,14 +740,14 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
 
-    final tmpDir = Directory.systemTemp.createTempSync('openscope_ui_seq_filmstrip_');
+    final tmpDir = Directory.systemTemp.createTempSync('openscopy_ui_seq_filmstrip_');
     addTearDown(() => tmpDir.deleteSync(recursive: true));
     final seqDir = Directory(p.join(tmpDir.path, '04_ctc_seq'))..createSync();
     for (var i = 0; i < 10; i++) {
       File(p.join(seqDir.path, 't00$i.tif')).writeAsStringSync('frame_$i');
     }
 
-    final engine = _FakeOpenScopeEngine();
+    final engine = _FakeOpenScopyEngine();
     final controller = WorkbenchController(
       engine: engine,
       workRootDir: tmpDir.path,
@@ -758,7 +758,7 @@ void main() {
     addTearDown(controller.dispose);
 
     await tester.pumpWidget(
-      OpenScopeStudioApp(controller: controller, enableEmbeddedVideoPlayer: false),
+      OpenScopyStudioApp(controller: controller, enableEmbeddedVideoPlayer: false),
     );
     await controller.loadMedia(seqDir.path);
     await tester.pumpAndSettle();
@@ -784,7 +784,7 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
 
-    final tmpDir = Directory.systemTemp.createTempSync('openscope_ui_nonblocking_');
+    final tmpDir = Directory.systemTemp.createTempSync('openscopy_ui_nonblocking_');
     addTearDown(() => tmpDir.deleteSync(recursive: true));
     final rootMedia = Directory(p.join(tmpDir.path, 'media'))..createSync();
     final pollenPath = p.join(rootMedia.path, 'pollen_sweep.mp4');
@@ -793,7 +793,7 @@ void main() {
     File(tardigradePath).writeAsStringSync('vid_b');
 
     final hold = Completer<void>();
-    final engine = _FakeOpenScopeEngine()..pipelineHold = hold;
+    final engine = _FakeOpenScopyEngine()..pipelineHold = hold;
     final controller = WorkbenchController(
       engine: engine,
       workRootDir: tmpDir.path,
@@ -804,7 +804,7 @@ void main() {
     addTearDown(controller.dispose);
 
     await tester.pumpWidget(
-      OpenScopeStudioApp(controller: controller, enableEmbeddedVideoPlayer: false),
+      OpenScopyStudioApp(controller: controller, enableEmbeddedVideoPlayer: false),
     );
     await controller.importFolderTree(rootMedia.path, autoSelectFirst: true);
     await tester.pumpAndSettle();
@@ -848,7 +848,7 @@ void main() {
   });
 
   test('MediaTreeNode keeps unrelated specimen photo folder expanded while folding numbered sequences', () {
-    final tmpDir = Directory.systemTemp.createTempSync('openscope_tree_seq_guard_');
+    final tmpDir = Directory.systemTemp.createTempSync('openscopy_tree_seq_guard_');
     addTearDown(() => tmpDir.deleteSync(recursive: true));
 
     final goldenInputs = Directory(p.join(tmpDir.path, 'golden_inputs'))..createSync();
@@ -888,14 +888,14 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
 
-    final tmpDir = Directory.systemTemp.createTempSync('openscope_ui_progress_cancel_');
+    final tmpDir = Directory.systemTemp.createTempSync('openscopy_ui_progress_cancel_');
     addTearDown(() => tmpDir.deleteSync(recursive: true));
     final rootMedia = Directory(p.join(tmpDir.path, 'media'))..createSync();
     final clipPath = p.join(rootMedia.path, 'tardigrade_clip.mp4');
     File(clipPath).writeAsStringSync('vid');
 
     final hold = Completer<void>();
-    final engine = _FakeOpenScopeEngine()..pipelineHold = hold;
+    final engine = _FakeOpenScopyEngine()..pipelineHold = hold;
     final controller = WorkbenchController(
       engine: engine,
       workRootDir: tmpDir.path,
@@ -906,7 +906,7 @@ void main() {
     addTearDown(controller.dispose);
 
     await tester.pumpWidget(
-      OpenScopeStudioApp(controller: controller, enableEmbeddedVideoPlayer: false),
+      OpenScopyStudioApp(controller: controller, enableEmbeddedVideoPlayer: false),
     );
     await controller.importFolderTree(rootMedia.path, autoSelectFirst: true);
     await tester.pumpAndSettle();

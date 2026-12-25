@@ -1,6 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../ffi/openscope_engine.dart';
+import '../ffi/openscopy_engine.dart';
 import '../state/workbench_controller.dart';
 import 'render_progress_card.dart';
 

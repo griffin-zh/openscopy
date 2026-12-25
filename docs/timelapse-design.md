@@ -46,7 +46,7 @@ flowchart LR
 
 ---
 
-## 3. 机器可验证验收指标（`openscope_tests` 50/50 PASS + 6 组真实素材）
+## 3. 机器可验证验收指标（`openscopy_tests` 50/50 PASS + 6 组真实素材）
 
 1. **单元与回归测试（50/50 PASS，`2.25s`，MSVC `/W4` 零警告）**：
    - 合成 `±18%` 闪屏经 EV 防闪烁后帧间抖动下降 `≥ 70%`；
@@ -55,7 +55,7 @@ flowchart LR
    - `5 分区刚性共识` 准确锁定单向热漂移，且在多细胞反方向迁移负向测试中保持 `zoom = 1.000` 零误裁；
    - `1.0x -> 2.0x` 对数缓动推镜验证逐帧 `ScaleBar` 刻度与像素长度动态联动准确；
    - `ImageSequenceSource` 16-bit 自然排序与全局拉伸、`window_avg` 降噪 `≥ 40%`、`adaptive` 精准命中目标帧数、`MM:SS` / `T+HHh MMm` 格式化全绿通过。
-2. **真实素材验收（`openscope/data/06_timelapse_scale/` 全部 6 组实测通过）**：
+2. **真实素材验收（`openscopy/data/06_timelapse_scale/` 全部 6 组实测通过）**：
 
 | 素材 | 物理跨度 / 原始帧数 | 测试配置（v2） | 耗时 | 亮度抖动 `ΔL*` | 色度抖动 `ΔChroma` | 轨迹加速度 (`px/f²`) | 动态变焦范围 |
 |---|---|---|---:|---|---|---|---|

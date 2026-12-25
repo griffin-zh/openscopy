@@ -1,4 +1,4 @@
-#include "openscope/micro_isp.h"
+#include "openscopy/micro_isp.h"
 
 #include <algorithm>
 #include <cmath>
@@ -6,7 +6,7 @@
 
 #include <opencv2/imgproc.hpp>
 
-namespace openscope {
+namespace openscopy {
 
 bool MicroIsp::SetFlatFieldReference(const cv::Mat& flat_bgr, std::string* error_msg) {
   if (flat_bgr.empty() || flat_bgr.type() != CV_8UC3) {
@@ -282,4 +282,4 @@ cv::Mat MicroIsp::Process(const cv::Mat& bgr, const IspConfig& cfg) const {
   return cur;
 }
 
-}  // namespace openscope
+}  // namespace openscopy

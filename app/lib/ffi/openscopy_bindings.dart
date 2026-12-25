@@ -1,7 +1,7 @@
 import 'dart:ffi';
 import 'package:ffi/ffi.dart';
 
-// Exact mirrors of openscope/include/openscope/openscope_c_api.h structs.
+// Exact mirrors of openscopy/include/openscopy/openscopy_c_api.h structs.
 
 final class OsStackOptions extends Struct {
   @Int32()
@@ -538,8 +538,8 @@ typedef OsLiveSessionClassNameDart = Pointer<Utf8> Function(Pointer<Void>, int, 
 typedef OsLiveSessionDestroyNative = Void Function(Pointer<Void>);
 typedef OsLiveSessionDestroyDart = void Function(Pointer<Void>);
 
-class OpenScopeBindings {
-  OpenScopeBindings(DynamicLibrary lib)
+class OpenScopyBindings {
+  OpenScopyBindings(DynamicLibrary lib)
       : stackVideoEx = lib.lookupFunction<OsStackExNative, OsStackExDart>('os_stack_video_ex'),
         enhanceVideo = lib.lookupFunction<OsEnhanceNative, OsEnhanceDart>('os_enhance_video'),
         buildTimelapse =

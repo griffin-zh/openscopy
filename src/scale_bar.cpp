@@ -1,4 +1,4 @@
-#include "openscope/scale_bar.h"
+#include "openscopy/scale_bar.h"
 
 #include <algorithm>
 #include <array>
@@ -8,7 +8,7 @@
 
 #include <opencv2/imgproc.hpp>
 
-namespace openscope {
+namespace openscopy {
 
 ScaleBarLayout ScaleBar::ComputeLayout(const CalibrationProfile& profile, int image_width) {
   ScaleBarLayout layout;
@@ -119,4 +119,4 @@ cv::Mat ScaleBar::DrawOverlay(const cv::Mat& bgr, const CalibrationProfile& prof
   return out;
 }
 
-}  // namespace openscope
+}  // namespace openscopy

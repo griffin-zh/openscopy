@@ -1,4 +1,4 @@
-name: OpenScope C++ Core & Desktop UI CI
+name: OpenScopy C++ Core & Desktop UI CI
 
 on:
   push:
@@ -76,16 +76,16 @@ jobs:
           gh release download $env:CI_ASSETS_TAG --dir $dlDir --pattern "*.zip" 2>&1 | Write-Host
           $ErrorActionPreference = 'Stop'
 
-          $modZip = Join-Path $dlDir "openscope_v5_int8_model.zip"
+          $modZip = Join-Path $dlDir "openscopy_v5_int8_model.zip"
           if (Test-Path $modZip) {
             New-Item -ItemType Directory -Force -Path "models/v5_acc_1024" | Out-Null
             Expand-Archive -Path $modZip -DestinationPath "models/v5_acc_1024" -Force
             Write-Host "Loaded real V5 model bundle from Release $env:CI_ASSETS_TAG"
           } else {
-            Write-Host "::notice::Release asset openscope_v5_int8_model.zip not yet uploaded under tag '$env:CI_ASSETS_TAG'. Run scripts/package_ci_assets.ps1 to publish real-model CI assets."
+            Write-Host "::notice::Release asset openscopy_v5_int8_model.zip not yet uploaded under tag '$env:CI_ASSETS_TAG'. Run scripts/package_ci_assets.ps1 to publish real-model CI assets."
           }
 
-          $dataZip = Join-Path $dlDir "openscope_ci_mini_data.zip"
+          $dataZip = Join-Path $dlDir "openscopy_ci_mini_data.zip"
           if (Test-Path $dataZip) {
             New-Item -ItemType Directory -Force -Path "data" | Out-Null
             Expand-Archive -Path $dataZip -DestinationPath "data" -Force
@@ -99,12 +99,12 @@ jobs:
           New-Item -ItemType Directory -Force -Path "test_results" | Out-Null
 
           cmake -S . -B build-installed `
-            -DCMAKE_TOOLCHAIN_FILE="$tc" -DOPENSCOPE_WITH_ORT=OFF -DCMAKE_BUILD_TYPE=Release
+            -DCMAKE_TOOLCHAIN_FILE="$tc" -DOPENSCOPY_WITH_ORT=OFF -DCMAKE_BUILD_TYPE=Release
           cmake --build build-installed --config Release
           ctest --test-dir build-installed -C Release --output-on-failure
 
           cmake -S . -B build-ort-dml `
-            -DCMAKE_TOOLCHAIN_FILE="$tc" -DOPENSCOPE_WITH_ORT=ON -DOPENSCOPE_ORT_FLAVOR=directml -DCMAKE_BUILD_TYPE=Release
+            -DCMAKE_TOOLCHAIN_FILE="$tc" -DOPENSCOPY_WITH_ORT=ON -DOPENSCOPY_ORT_FLAVOR=directml -DCMAKE_BUILD_TYPE=Release
           cmake --build build-ort-dml --config Release
           ctest --test-dir build-ort-dml -C Release --output-on-failure
 
@@ -114,7 +114,7 @@ jobs:
       - name: Upload C++ Native Runtime Bundle
         uses: actions/upload-artifact@v4
         with:
-          name: openscope-native-win64
+          name: openscopy-native-win64
           path: |
             build-ort-dml/*.dll
             build-ort-dml/*.exe
@@ -137,7 +137,7 @@ jobs:
       - name: Download C++ Native Runtime Bundle
         uses: actions/download-artifact@v4
         with:
-          name: openscope-native-win64
+          name: openscopy-native-win64
           path: build-ort-dml
 
       - name: Pull V5 model & mini sample bundle from GitHub Release (if published)
@@ -151,12 +151,12 @@ jobs:
           gh release download $env:CI_ASSETS_TAG --dir $dlDir --pattern "*.zip" 2>&1 | Write-Host
           $ErrorActionPreference = 'Stop'
 
-          $modZip = Join-Path $dlDir "openscope_v5_int8_model.zip"
+          $modZip = Join-Path $dlDir "openscopy_v5_int8_model.zip"
           if (Test-Path $modZip) {
             New-Item -ItemType Directory -Force -Path "models/v5_acc_1024" | Out-Null
             Expand-Archive -Path $modZip -DestinationPath "models/v5_acc_1024" -Force
           }
-          $dataZip = Join-Path $dlDir "openscope_ci_mini_data.zip"
+          $dataZip = Join-Path $dlDir "openscopy_ci_mini_data.zip"
           if (Test-Path $dataZip) {
             New-Item -ItemType Directory -Force -Path "data" | Out-Null
             Expand-Archive -Path $dataZip -DestinationPath "data" -Force
@@ -182,7 +182,7 @@ jobs:
         run: |
           flutter build windows --release
           $rel = "build/windows/x64/runner/Release"
-          foreach ($f in @("openscope_studio.exe", "openscope_c_api.dll", "libmpv-2.dll")) {
+          foreach ($f in @("openscopy_studio.exe", "openscopy_c_api.dll", "libmpv-2.dll")) {
             if (-not (Test-Path (Join-Path $rel $f))) {
               throw "Missing expected Release bundle binary: $f"
             }
@@ -191,7 +191,7 @@ jobs:
       - name: Upload Release Portable App & Stress Test Reports
         uses: actions/upload-artifact@v4
         with:
-          name: openscope-studio-windows-x64-release
+          name: openscopy-studio-windows-x64-release
           path: |
             app/build/windows/x64/runner/Release/**
             app/test_results/**

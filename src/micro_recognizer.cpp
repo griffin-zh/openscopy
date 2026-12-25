@@ -1,4 +1,4 @@
-#include "openscope/micro_recognizer.h"
+#include "openscopy/micro_recognizer.h"
 
 #include <algorithm>
 #include <cctype>
@@ -22,9 +22,9 @@
 #include <opencv2/imgproc.hpp>
 #include <opencv2/videoio.hpp>
 
-#include "openscope/frame_source.h"
+#include "openscopy/frame_source.h"
 
-namespace openscope {
+namespace openscopy {
 
 namespace fs = std::filesystem;
 
@@ -788,4 +788,4 @@ LiveRecognizeStats LiveRecognizeWorker::Stats() const {
   return s;
 }
 
-}  // namespace openscope
+}  // namespace openscopy

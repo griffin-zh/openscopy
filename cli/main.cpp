@@ -14,30 +14,30 @@
 #include <opencv2/imgproc.hpp>
 #include <opencv2/videoio.hpp>
 
-#include "openscope/focus_stacker.h"
-#include "openscope/frame_source.h"
-#include "openscope/live_stabilizer.h"
-#include "openscope/media_advisor.h"
-#include "openscope/micro_isp.h"
-#include "openscope/micro_recognizer.h"
-#include "openscope/openscope_c_api.h"
-#include "openscope/scale_bar.h"
-#include "openscope/simple_isp.h"
-#include "openscope/timelapse_engine.h"
+#include "openscopy/focus_stacker.h"
+#include "openscopy/frame_source.h"
+#include "openscopy/live_stabilizer.h"
+#include "openscopy/media_advisor.h"
+#include "openscopy/micro_isp.h"
+#include "openscopy/micro_recognizer.h"
+#include "openscopy/openscopy_c_api.h"
+#include "openscopy/scale_bar.h"
+#include "openscopy/simple_isp.h"
+#include "openscopy/timelapse_engine.h"
 
 namespace {
 
 void PrintUsage() {
   std::cout
-      << "openscope_cli - High-performance C++20 Microscopy Video & Image Engine\n"
+      << "openscopy_cli - High-performance C++20 Microscopy Video & Image Engine\n"
       << "Usage:\n"
-      << "  openscope_cli inspect --input <video>\n"
-      << "  openscope_cli advise  --input <video_or_img_or_seq> [--model <dir>]\n"
+      << "  openscopy_cli inspect --input <video>\n"
+      << "  openscopy_cli advise  --input <video_or_img_or_seq> [--model <dir>]\n"
       << "                        [--um-per-px 0.0] [--preview-dir <dir>] [--json <out.json>] [--device auto|gpu|cpu]\n"
-      << "  openscope_cli stack   --input <video> --out <out.png> [--compare <cmp.png>]\n"
+      << "  openscopy_cli stack   --input <video> --out <out.png> [--compare <cmp.png>]\n"
       << "                        [--max-frames 25] [--fusion pmax|dmap] [--no-align] [--no-micro-align]\n"
       << "                        [--no-crop] [--dump-dir <dir>] [--um-per-px 0.0] [--objective 40x]\n"
-      << "  openscope_cli enhance --input <video> --out <out.mp4> [--preview <cmp.png>]\n"
+      << "  openscopy_cli enhance --input <video> --out <out.mp4> [--preview <cmp.png>]\n"
       << "                        [--preset brightfield|pseudo_phase|darkfield|rheinberg|gfp]\n"
       << "                        [--no-dpc] [--no-lsc] [--no-cac] [--no-ae] [--no-awb]\n"
       << "                        [--no-texture] [--no-chroma] [--no-global-3a]\n"
@@ -45,17 +45,17 @@ void PrintUsage() {
       << "                        [--blind-flat] [--flat-ref <img.png>] [--auto-crop] [--awb]\n"
       << "                        [--stabilize] [--peaking] [--timelapse 1] [--max-frames 0]\n"
       << "                        [--um-per-px 0.0] [--objective 40x] [--illum Darkfield]\n"
-      << "  openscope_cli timelapse --input <video_or_seq_dir> --out <out.mp4> [--preview <cmp.png>]\n"
+      << "  openscopy_cli timelapse --input <video_or_seq_dir> --out <out.mp4> [--preview <cmp.png>]\n"
       << "                          [--mode stride|window_avg|adaptive] [--target-sec 10] [--fps 24]\n"
       << "                          [--interval-sec 0] [--avg-frames 4] [--no-deflicker] [--no-color-smooth]\n"
       << "                          [--stab lock|smooth|off] [--stab-window 25] [--color-window 31]\n"
       << "                          [--zoom-start 1.0] [--zoom-end 1.0] [--zoom-anchor 0.5,0.5] [--linear-zoom]\n"
       << "                          [--auto-crop] [--blind-flat] [--awb] [--no-hud] [--dump-dir <dir>]\n"
       << "                          [--um-per-px 0.0] [--objective 20x] [--illum Phase]\n"
-      << "  openscope_cli recognize --model <dir> --input <img|dir|video> --out <dir>\n"
+      << "  openscopy_cli recognize --model <dir> --input <img|dir|video> --out <dir>\n"
       << "                          [--device auto|gpu|cpu] [--conf <f>] [--track] [--live-sim]\n"
       << "                          [--stride 1] [--max-frames 0] [--um-per-px 0.0]\n"
-      << "  openscope_cli bench   --input <video> [--frames 120] [--preset brightfield|pseudo_phase|darkfield]\n"
+      << "  openscopy_cli bench   --input <video> [--frames 120] [--preset brightfield|pseudo_phase|darkfield]\n"
       << "                        [--blind-flat] [--peaking] [--stabilize]\n"
       << "                        [--with-recognize --model <dir> --device auto|gpu|cpu --live-sim]\n";
 }
@@ -121,14 +121,14 @@ int CmdInspect(int argc, char** argv) {
     std::cerr << "Missing --input\n";
     return 2;
   }
-  openscope::VideoFileSource src(input);
+  openscopy::VideoFileSource src(input);
   if (!src.Open()) {
     std::cerr << "Failed to open: " << input << "\n";
     return 1;
   }
   const auto meta = src.Metadata();
-  openscope::FramePacket pkt;
-  openscope::EyepieceCrop crop;
+  openscopy::FramePacket pkt;
+  openscopy::EyepieceCrop crop;
   double min_s = 1e18, max_s = 0.0, sum_s = 0.0;
   int sampled = 0;
   const int stride = std::max(1, static_cast<int>(meta.frame_count / 24));
@@ -142,8 +142,8 @@ int CmdInspect(int argc, char** argv) {
       continue;
     }
     if (!src.NextFrame(pkt)) break;
-    if (idx == 0) crop = openscope::MicroIsp::DetectEyepieceCircle(pkt.bgr);
-    const double s = openscope::MicroIsp::ComputeSharpness(pkt.bgr);
+    if (idx == 0) crop = openscopy::MicroIsp::DetectEyepieceCircle(pkt.bgr);
+    const double s = openscopy::MicroIsp::ComputeSharpness(pkt.bgr);
     min_s = std::min(min_s, s);
     max_s = std::max(max_s, s);
     sum_s += s;
@@ -245,31 +245,31 @@ int CmdStack(int argc, char** argv) {
     return 2;
   }
 
-  openscope::FocusStackConfig cfg;
+  openscopy::FocusStackConfig cfg;
   const std::string mf = GetArg(argc, argv, "--max-frames");
   if (!mf.empty()) cfg.max_frames = std::stoi(mf);
   if (HasFlag(argc, argv, "--no-align")) cfg.align_frames = false;
   if (HasFlag(argc, argv, "--no-micro-align")) cfg.enable_micro_motion_compensation = false;
   if (HasFlag(argc, argv, "--no-crop")) cfg.auto_crop_valid_roi = false;
   const std::string fusion = GetArg(argc, argv, "--fusion", "pmax");
-  cfg.fusion_mode = (fusion == "dmap") ? openscope::FusionMode::kDMap : openscope::FusionMode::kPMax;
+  cfg.fusion_mode = (fusion == "dmap") ? openscopy::FusionMode::kDMap : openscopy::FusionMode::kPMax;
   const std::string max_res = GetArg(argc, argv, "--max-residual");
   if (!max_res.empty()) cfg.max_alignment_residual = std::stod(max_res);
   cfg.debug_dump_dir = GetArg(argc, argv, "--dump-dir");
 
-  openscope::CalibrationProfile cal;
+  openscopy::CalibrationProfile cal;
   const std::string ump = GetArg(argc, argv, "--um-per-px");
   if (!ump.empty()) cal.um_per_pixel = std::stod(ump);
   cal.objective_label = GetArg(argc, argv, "--objective");
   cal.illumination_label = GetArg(argc, argv, "--illum");
 
-  auto res = openscope::FocusStacker::StackVideo(input, cfg);
+  auto res = openscopy::FocusStacker::StackVideo(input, cfg);
   if (res.fused_bgr.empty()) {
     std::cerr << "Stack failed: " << res.note << "\n";
     return 1;
   }
 
-  cv::Mat final_img = openscope::ScaleBar::DrawOverlay(res.fused_bgr, cal);
+  cv::Mat final_img = openscopy::ScaleBar::DrawOverlay(res.fused_bgr, cal);
   if (!cv::imwrite(out, final_img)) {
     std::cerr << "Failed to write output: " << out << "\n";
     return 1;
@@ -280,7 +280,7 @@ int CmdStack(int argc, char** argv) {
     cv::imwrite(cmp, side);
   }
 
-  std::cout << "Stack Complete (" << (cfg.fusion_mode == openscope::FusionMode::kDMap ? "DMap" : "PMax") << "):\n"
+  std::cout << "Stack Complete (" << (cfg.fusion_mode == openscopy::FusionMode::kDMap ? "DMap" : "PMax") << "):\n"
             << "  Frames read      : " << res.total_frames_read << " (blur dropped=" << res.blur_frames_dropped << ")\n"
             << "  Keyframes fused  : " << res.keyframes_selected << "\n"
             << "  Motion lock area : " << std::fixed << std::setprecision(1)
@@ -320,7 +320,7 @@ int CmdEnhance(int argc, char** argv) {
     return 2;
   }
 
-  openscope::VideoFileSource src(input);
+  openscopy::VideoFileSource src(input);
   if (!src.Open()) {
     std::cerr << "Failed to open: " << input << "\n";
     return 1;
@@ -331,17 +331,17 @@ int CmdEnhance(int argc, char** argv) {
   const int dump_frame_idx = std::stoi(GetArg(argc, argv, "--dump-frame", "15"));
   const bool use_simple_isp = !preset_str.empty() || !dump_stages_dir.empty();
 
-  openscope::MicroIsp isp;
-  openscope::IspConfig isp_cfg;
+  openscopy::MicroIsp isp;
+  openscopy::IspConfig isp_cfg;
   isp_cfg.enable_blind_flat_field = HasFlag(argc, argv, "--blind-flat");
   isp_cfg.enable_auto_white_balance = HasFlag(argc, argv, "--awb");
   isp_cfg.enable_darkfield_denoise = HasFlag(argc, argv, "--darkfield");
   isp_cfg.enable_focus_peaking = HasFlag(argc, argv, "--peaking");
 
-  openscope::SimpleMicroIsp simple_isp;
-  openscope::SimpleIspConfig simple_cfg = openscope::SimpleIspConfig::FromPreset(
-      preset_str.empty() ? openscope::IspPreset::kBrightfieldClean
-                         : openscope::SimpleIspConfig::ParsePreset(preset_str));
+  openscopy::SimpleMicroIsp simple_isp;
+  openscopy::SimpleIspConfig simple_cfg = openscopy::SimpleIspConfig::FromPreset(
+      preset_str.empty() ? openscopy::IspPreset::kBrightfieldClean
+                         : openscopy::SimpleIspConfig::ParsePreset(preset_str));
   if (use_simple_isp) {
     if (HasFlag(argc, argv, "--no-dpc")) simple_cfg.enable_dpc = false;
     if (HasFlag(argc, argv, "--no-lsc")) simple_cfg.enable_lsc = false;
@@ -372,35 +372,35 @@ int CmdEnhance(int argc, char** argv) {
   const int max_frames = std::stoi(GetArg(argc, argv, "--max-frames", "0"));
 
   // Detect eyepiece crop BEFORE Global 3A so blind LSC & AE/AWB never measure black outer borders.
-  openscope::EyepieceCrop crop;
+  openscopy::EyepieceCrop crop;
   if (auto_crop) {
-    openscope::VideoFileSource probe_src(input);
-    openscope::FramePacket first_pkt;
+    openscopy::VideoFileSource probe_src(input);
+    openscopy::FramePacket first_pkt;
     if (probe_src.Open() && probe_src.NextFrame(first_pkt)) {
-      crop = openscope::MicroIsp::DetectEyepieceCircle(first_pkt.bgr);
+      crop = openscopy::MicroIsp::DetectEyepieceCircle(first_pkt.bgr);
     }
     probe_src.Close();
   }
 
   if (use_simple_isp && simple_cfg.global_3a_lock) {
-    const auto g3a = openscope::SimpleMicroIsp::EstimateGlobal3A(
+    const auto g3a = openscopy::SimpleMicroIsp::EstimateGlobal3A(
         input, simple_cfg, 28, crop.valid ? crop.roi : cv::Rect{});
     simple_isp.SetGlobal3A(g3a);
   }
 
-  openscope::CalibrationProfile cal;
+  openscopy::CalibrationProfile cal;
   const std::string ump = GetArg(argc, argv, "--um-per-px");
   if (!ump.empty()) cal.um_per_pixel = std::stod(ump);
   cal.objective_label = GetArg(argc, argv, "--objective");
   cal.illumination_label = GetArg(argc, argv, "--illum");
 
-  openscope::LiveStabilizer stab;
+  openscopy::LiveStabilizer stab;
   cv::VideoWriter writer;
   const auto meta = src.Metadata();
   std::vector<double> proc_ms;
   std::vector<double> stage_sum_ms;
   std::vector<std::string> stage_names;
-  openscope::FramePacket pkt;
+  openscopy::FramePacket pkt;
   int processed = 0;
   bool preview_saved = false;
   bool dumped_stages = false;
@@ -414,13 +414,13 @@ int CmdEnhance(int argc, char** argv) {
 
     cv::Mat frame = raw_orig;
     if (processed == 0 && auto_crop) {
-      crop = openscope::MicroIsp::DetectEyepieceCircle(frame);
+      crop = openscopy::MicroIsp::DetectEyepieceCircle(frame);
     }
-    if (crop.valid) frame = openscope::MicroIsp::CropFrame(frame, crop);
+    if (crop.valid) frame = openscopy::MicroIsp::CropFrame(frame, crop);
     const cv::Mat pre_isp = frame;
 
     if (use_simple_isp) {
-      openscope::SimpleIspConfig fcfg = simple_cfg;
+      openscopy::SimpleIspConfig fcfg = simple_cfg;
       const bool dump_now =
           !dump_stages_dir.empty() && !dumped_stages &&
           processed >= std::min(dump_frame_idx, std::max(0, max_frames > 0 ? max_frames - 1 : dump_frame_idx));
@@ -428,7 +428,7 @@ int CmdEnhance(int argc, char** argv) {
         fcfg.debug_dump_dir = dump_stages_dir;
         dumped_stages = true;
       }
-      openscope::IspRunReport rep;
+      openscopy::IspRunReport rep;
       frame = simple_isp.ProcessFrame(frame, fcfg, &rep);
       if (stage_sum_ms.empty()) {
         stage_sum_ms.assign(rep.stage_timings.size(), 0.0);
@@ -443,13 +443,13 @@ int CmdEnhance(int argc, char** argv) {
       frame = isp.Process(frame, isp_cfg);
     }
 
-    openscope::CalibrationProfile frame_cal = cal;
+    openscopy::CalibrationProfile frame_cal = cal;
     if (stabilize) {
       auto sf = stab.Process(frame);
       frame = std::move(sf.bgr);
       frame_cal.zoom_factor = sf.zoom_factor;
     }
-    frame = openscope::ScaleBar::DrawOverlay(frame, frame_cal);
+    frame = openscopy::ScaleBar::DrawOverlay(frame, frame_cal);
 
     const double dt =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -518,11 +518,11 @@ int CmdTimelapse(int argc, char** argv) {
     return 2;
   }
 
-  openscope::TimelapseConfig cfg;
+  openscopy::TimelapseConfig cfg;
   const std::string mode = GetArg(argc, argv, "--mode", "window_avg");
-  if (mode == "stride") cfg.sampling_mode = openscope::TimelapseSamplingMode::kStride;
-  else if (mode == "adaptive") cfg.sampling_mode = openscope::TimelapseSamplingMode::kAdaptive;
-  else cfg.sampling_mode = openscope::TimelapseSamplingMode::kWindowAvg;
+  if (mode == "stride") cfg.sampling_mode = openscopy::TimelapseSamplingMode::kStride;
+  else if (mode == "adaptive") cfg.sampling_mode = openscopy::TimelapseSamplingMode::kAdaptive;
+  else cfg.sampling_mode = openscopy::TimelapseSamplingMode::kWindowAvg;
 
   cfg.target_duration_sec = std::stod(GetArg(argc, argv, "--target-sec", "10.0"));
   cfg.output_fps = std::stod(GetArg(argc, argv, "--fps", "24.0"));
@@ -532,16 +532,16 @@ int CmdTimelapse(int argc, char** argv) {
   if (HasFlag(argc, argv, "--no-color-smooth")) cfg.enable_color_smooth = false;
   if (HasFlag(argc, argv, "--no-drift-lock")) {
     cfg.enable_drift_lock = false;
-    cfg.stab_mode = openscope::TimelapseStabMode::kOff;
+    cfg.stab_mode = openscopy::TimelapseStabMode::kOff;
   }
   const std::string stab = GetArg(argc, argv, "--stab", "lock");
   if (stab == "off") {
     cfg.enable_drift_lock = false;
-    cfg.stab_mode = openscope::TimelapseStabMode::kOff;
+    cfg.stab_mode = openscopy::TimelapseStabMode::kOff;
   } else if (stab == "smooth") {
-    cfg.stab_mode = openscope::TimelapseStabMode::kSmoothPath;
+    cfg.stab_mode = openscopy::TimelapseStabMode::kSmoothPath;
   } else {
-    cfg.stab_mode = openscope::TimelapseStabMode::kLock;
+    cfg.stab_mode = openscopy::TimelapseStabMode::kLock;
   }
   cfg.stab_smooth_window = std::stoi(GetArg(argc, argv, "--stab-window", "25"));
   cfg.color_smooth_window = std::stoi(GetArg(argc, argv, "--color-window", "31"));
@@ -566,7 +566,7 @@ int CmdTimelapse(int argc, char** argv) {
   cfg.preview_compare_path = GetArg(argc, argv, "--preview");
   cfg.debug_dump_dir = GetArg(argc, argv, "--dump-dir");
 
-  const auto rep = openscope::TimelapseEngine::ProcessPath(input, out, cfg);
+  const auto rep = openscopy::TimelapseEngine::ProcessPath(input, out, cfg);
   if (!rep.ok) {
     std::cerr << "Timelapse failed: " << rep.note << "\n";
     return 1;
@@ -578,7 +578,7 @@ int CmdTimelapse(int argc, char** argv) {
             << std::fixed << std::setprecision(1) << rep.output_duration_sec << "s @ "
             << cfg.output_fps << "fps)\n"
             << "  Physical span    : "
-            << openscope::TimelapseEngine::FormatPhysicalTime(rep.physical_duration_sec,
+            << openscopy::TimelapseEngine::FormatPhysicalTime(rep.physical_duration_sec,
                                                               rep.physical_duration_sec)
             << " (" << std::setprecision(1) << rep.effective_speedup << "x)\n"
             << "  Flicker (dL*)    : " << std::setprecision(2) << rep.flicker_before << " -> "
@@ -594,10 +594,10 @@ int CmdTimelapse(int argc, char** argv) {
   return 0;
 }
 
-openscope::DevicePreference ParseDevicePref(const std::string& s) {
-  if (s == "gpu") return openscope::DevicePreference::kGpu;
-  if (s == "cpu") return openscope::DevicePreference::kCpu;
-  return openscope::DevicePreference::kAuto;
+openscopy::DevicePreference ParseDevicePref(const std::string& s) {
+  if (s == "gpu") return openscopy::DevicePreference::kGpu;
+  if (s == "cpu") return openscopy::DevicePreference::kCpu;
+  return openscopy::DevicePreference::kAuto;
 }
 
 bool IsVideoPath(const std::string& p) {
@@ -616,7 +616,7 @@ int CmdRecognize(int argc, char** argv) {
     return 2;
   }
 
-  openscope::RecognizeOptions opts;
+  openscopy::RecognizeOptions opts;
   opts.device_pref = ParseDevicePref(GetArg(argc, argv, "--device", "auto"));
   const std::string conf_s = GetArg(argc, argv, "--conf");
   if (!conf_s.empty()) opts.conf_override = std::stof(conf_s);
@@ -626,13 +626,13 @@ int CmdRecognize(int argc, char** argv) {
   if (!ump.empty()) opts.um_per_pixel = std::stod(ump);
 
   if (HasFlag(argc, argv, "--live-sim") && IsVideoPath(input)) {
-    auto pipe = std::make_shared<openscope::MicroPipeline>();
+    auto pipe = std::make_shared<openscopy::MicroPipeline>();
     std::string err;
-    if (pipe->Load(model, opts, &err) != openscope::PackageStatus::kOk) {
+    if (pipe->Load(model, opts, &err) != openscopy::PackageStatus::kOk) {
       std::cerr << "Load failed: " << err << "\n";
       return 1;
     }
-    openscope::VideoFileSource src(input);
+    openscopy::VideoFileSource src(input);
     if (!src.Open()) {
       std::cerr << "Failed to open video: " << input << "\n";
       return 1;
@@ -644,13 +644,13 @@ int CmdRecognize(int argc, char** argv) {
     cv::VideoWriter writer(mp4, cv::VideoWriter::fourcc('m', 'p', '4', 'v'), fps,
                            cv::Size(meta.width, meta.height));
 
-    openscope::SimpleMicroIsp isp;
-    const auto isp_cfg = openscope::SimpleIspConfig::FromPreset(openscope::IspPreset::kBrightfieldClean);
-    openscope::LiveRecognizeWorker worker;
+    openscopy::SimpleMicroIsp isp;
+    const auto isp_cfg = openscopy::SimpleIspConfig::FromPreset(openscopy::IspPreset::kBrightfieldClean);
+    openscopy::LiveRecognizeWorker worker;
     worker.Start(pipe, opts.um_per_pixel);
 
     std::vector<double> main_ms;
-    openscope::FramePacket pkt;
+    openscopy::FramePacket pkt;
     int count = 0;
     const auto wall_start = std::chrono::steady_clock::now();
     while (src.NextFrame(pkt)) {
@@ -686,11 +686,11 @@ int CmdRecognize(int argc, char** argv) {
   }
 
   const auto rep = std::filesystem::is_directory(input)
-                       ? openscope::OfflineRecognizeJob::RunImageDir(input, out, model, opts,
+                       ? openscopy::OfflineRecognizeJob::RunImageDir(input, out, model, opts,
                                                                      HasFlag(argc, argv, "--track"))
                        : (IsVideoPath(input)
-                              ? openscope::OfflineRecognizeJob::RunVideo(input, out, model, opts)
-                              : openscope::OfflineRecognizeJob::RunImage(input, out, model, opts));
+                              ? openscopy::OfflineRecognizeJob::RunVideo(input, out, model, opts)
+                              : openscopy::OfflineRecognizeJob::RunImage(input, out, model, opts));
   if (!rep.ok) {
     std::cerr << "Recognize failed: " << rep.note << "\n";
     return 1;
@@ -713,14 +713,14 @@ int CmdAdvise(int argc, char** argv) {
     std::cerr << "Missing --input\n";
     return 2;
   }
-  openscope::MediaAdviseOptions opts;
+  openscopy::MediaAdviseOptions opts;
   opts.model_dir = GetArg(argc, argv, "--model");
   opts.preview_dir = GetArg(argc, argv, "--preview-dir");
   const std::string ump = GetArg(argc, argv, "--um-per-px");
   if (!ump.empty()) opts.um_per_pixel = std::stod(ump);
   opts.device_pref = ParseDevicePref(GetArg(argc, argv, "--device", "auto"));
 
-  const auto rep = openscope::MediaAdvisor::Analyze(input, opts);
+  const auto rep = openscopy::MediaAdvisor::Analyze(input, opts);
   if (!rep.ok) {
     std::cerr << "Advise failed: " << rep.error << "\n";
     return 1;
@@ -760,10 +760,10 @@ int CmdPipeline(int argc, char** argv) {
   opt.burn_annotations = HasFlag(argc, argv, "--burn-annotations") ? 1 : 0;
 
   if (HasFlag(argc, argv, "--auto-plan")) {
-    openscope::MediaAdviseOptions aopts;
+    openscopy::MediaAdviseOptions aopts;
     aopts.model_dir = model;
     aopts.um_per_pixel = um_per_px;
-    const auto rep = openscope::MediaAdvisor::Analyze(input, aopts);
+    const auto rep = openscopy::MediaAdvisor::Analyze(input, aopts);
     if (rep.ok) {
       opt.auto_crop_eyepiece = rep.pipeline_plan.auto_crop_eyepiece ? 1 : 0;
       if (rep.pipeline_plan.recon_mode == "stabilize") opt.recon_mode = 1;
@@ -771,7 +771,7 @@ int CmdPipeline(int argc, char** argv) {
       else if (rep.pipeline_plan.recon_mode == "timelapse") opt.recon_mode = 3;
       opt.stack_fusion_mode = rep.pipeline_plan.stack_fusion_mode;
       opt.isp_preset = static_cast<int32_t>(
-          openscope::SimpleIspConfig::ParsePreset(rep.pipeline_plan.isp_preset));
+          openscopy::SimpleIspConfig::ParsePreset(rep.pipeline_plan.isp_preset));
       opt.enable_ai_recognize = rep.pipeline_plan.enable_ai_recognize ? 1 : 0;
     }
   }
@@ -785,7 +785,7 @@ int CmdPipeline(int argc, char** argv) {
 
   const std::string preset = GetArg(argc, argv, "--preset");
   if (!preset.empty()) {
-    opt.isp_preset = static_cast<int32_t>(openscope::SimpleIspConfig::ParsePreset(preset));
+    opt.isp_preset = static_cast<int32_t>(openscopy::SimpleIspConfig::ParsePreset(preset));
   }
 
   // Optional Camera-Raw fine-grained Micro-ISP parameter overrides.
@@ -807,8 +807,8 @@ int CmdPipeline(int argc, char** argv) {
       HasFlag(argc, argv, "--no-ae") || HasFlag(argc, argv, "--no-awb") ||
       HasFlag(argc, argv, "--no-global-3a");
   if (has_custom_isp) {
-    const auto base = openscope::SimpleIspConfig::FromPreset(
-        static_cast<openscope::IspPreset>(std::clamp(opt.isp_preset > 0 ? opt.isp_preset : 1, 1, 5)));
+    const auto base = openscopy::SimpleIspConfig::FromPreset(
+        static_cast<openscopy::IspPreset>(std::clamp(opt.isp_preset > 0 ? opt.isp_preset : 1, 1, 5)));
     os_isp_params_t& ip = opt.isp_params;
     ip.use_custom_params = 1;
     ip.preset = opt.isp_preset;
@@ -865,7 +865,7 @@ int CmdBench(int argc, char** argv) {
   }
   const int max_frames = std::stoi(GetArg(argc, argv, "--frames", "120"));
 
-  openscope::VideoFileSource src(input);
+  openscopy::VideoFileSource src(input);
   if (!src.Open()) {
     std::cerr << "Failed to open: " << input << "\n";
     return 1;
@@ -876,46 +876,46 @@ int CmdBench(int argc, char** argv) {
   const bool with_recognize = HasFlag(argc, argv, "--with-recognize");
   const bool live_sim = HasFlag(argc, argv, "--live-sim");
 
-  std::shared_ptr<openscope::MicroPipeline> pipe;
-  openscope::LiveRecognizeWorker worker;
+  std::shared_ptr<openscopy::MicroPipeline> pipe;
+  openscopy::LiveRecognizeWorker worker;
   if (with_recognize) {
     const std::string model = GetArg(argc, argv, "--model");
     if (model.empty()) {
       std::cerr << "--with-recognize requires --model\n";
       return 2;
     }
-    openscope::RecognizeOptions ropts;
+    openscopy::RecognizeOptions ropts;
     ropts.device_pref = ParseDevicePref(GetArg(argc, argv, "--device", "auto"));
-    pipe = std::make_shared<openscope::MicroPipeline>();
+    pipe = std::make_shared<openscopy::MicroPipeline>();
     std::string err;
-    if (pipe->Load(model, ropts, &err) != openscope::PackageStatus::kOk) {
+    if (pipe->Load(model, ropts, &err) != openscopy::PackageStatus::kOk) {
       std::cerr << "Failed to load recognizer: " << err << "\n";
       return 1;
     }
     worker.Start(pipe);
   }
 
-  openscope::MicroIsp isp;
-  openscope::IspConfig cfg;
+  openscopy::MicroIsp isp;
+  openscopy::IspConfig cfg;
   cfg.enable_blind_flat_field = HasFlag(argc, argv, "--blind-flat");
   cfg.enable_auto_white_balance = true;
   cfg.enable_focus_peaking = HasFlag(argc, argv, "--peaking");
 
-  openscope::SimpleMicroIsp simple_isp;
-  openscope::SimpleIspConfig simple_cfg;
+  openscopy::SimpleMicroIsp simple_isp;
+  openscopy::SimpleIspConfig simple_cfg;
   if (use_simple) {
-    simple_cfg = openscope::SimpleIspConfig::FromPreset(
-        openscope::SimpleIspConfig::ParsePreset(preset_str));
+    simple_cfg = openscopy::SimpleIspConfig::FromPreset(
+        openscopy::SimpleIspConfig::ParsePreset(preset_str));
     if (HasFlag(argc, argv, "--peaking")) simple_cfg.enable_focus_peaking = true;
-    simple_isp.SetGlobal3A(openscope::SimpleMicroIsp::EstimateGlobal3A(input, simple_cfg));
+    simple_isp.SetGlobal3A(openscopy::SimpleMicroIsp::EstimateGlobal3A(input, simple_cfg));
   }
   const bool stabilize = HasFlag(argc, argv, "--stabilize");
 
-  openscope::LiveStabilizer stab;
+  openscopy::LiveStabilizer stab;
   std::vector<double> times_ms;
   std::vector<double> stage_sum_ms;
   std::vector<std::string> stage_names;
-  openscope::FramePacket pkt;
+  openscopy::FramePacket pkt;
   int count = 0;
   double acc_sharp = 0.0;
   const auto meta = src.Metadata();
@@ -930,7 +930,7 @@ int CmdBench(int argc, char** argv) {
     }
     cv::Mat out;
     if (use_simple) {
-      openscope::IspRunReport rep;
+      openscopy::IspRunReport rep;
       out = simple_isp.ProcessFrame(pkt.bgr, simple_cfg, &rep);
       if (stage_sum_ms.empty()) {
         stage_sum_ms.assign(rep.stage_timings.size(), 0.0);
@@ -950,7 +950,7 @@ int CmdBench(int argc, char** argv) {
     const double dt =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     times_ms.push_back(dt);
-    acc_sharp += openscope::MicroIsp::ComputeSharpness(out);
+    acc_sharp += openscopy::MicroIsp::ComputeSharpness(out);
     ++count;
     if (live_sim) {
       const auto target_t =

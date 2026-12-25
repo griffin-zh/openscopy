@@ -11,11 +11,11 @@
 
 #include <opencv2/core.hpp>
 
-#include "openscope/infer_session.h"
-#include "openscope/model_package.h"
-#include "openscope/simple_isp.h"
+#include "openscopy/infer_session.h"
+#include "openscopy/model_package.h"
+#include "openscopy/simple_isp.h"
 
-namespace openscope {
+namespace openscopy {
 
 struct LetterboxInfo {
   double scale = 1.0;
@@ -215,4 +215,4 @@ class LiveRecognizeWorker {
   std::thread worker_;
 };
 
-}  // namespace openscope
+}  // namespace openscopy

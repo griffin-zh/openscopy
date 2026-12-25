@@ -6,7 +6,7 @@
 
 #include <opencv2/core.hpp>
 
-namespace openscope {
+namespace openscopy {
 
 enum class IspPreset {
   kCustom = 0,
@@ -184,4 +184,4 @@ class SimpleMicroIsp {
   cv::Vec3d ema_awb_gains_ = {1.0, 1.0, 1.0};
 };
 
-}  // namespace openscope
+}  // namespace openscopy

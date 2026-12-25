@@ -32,7 +32,7 @@ class _StaticResultModalState extends State<StaticResultModal> {
 
   Future<void> _saveImageAs(String srcPath) async {
     final defaultName =
-        'openscope_stacked_${DateTime.now().millisecondsSinceEpoch}${p.extension(srcPath).isEmpty ? ".png" : p.extension(srcPath)}';
+        'openscopy_stacked_${DateTime.now().millisecondsSinceEpoch}${p.extension(srcPath).isEmpty ? ".png" : p.extension(srcPath)}';
     final loc = await getSaveLocation(
       suggestedName: defaultName,
       acceptedTypeGroups: const [

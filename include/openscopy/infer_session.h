@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-namespace openscope {
+namespace openscopy {
 
 enum class DevicePreference {
   kAuto = 0,
@@ -87,4 +87,4 @@ class InferSession {
   std::unique_ptr<Impl> impl_;
 };
 
-}  // namespace openscope
+}  // namespace openscopy

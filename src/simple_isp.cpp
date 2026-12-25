@@ -1,4 +1,4 @@
-#include "openscope/simple_isp.h"
+#include "openscopy/simple_isp.h"
 
 #include <algorithm>
 #include <array>
@@ -12,9 +12,9 @@
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 
-#include "openscope/frame_source.h"
+#include "openscopy/frame_source.h"
 
-namespace openscope {
+namespace openscopy {
 
 namespace {
 
@@ -1343,4 +1343,4 @@ cv::Mat SimpleMicroIsp::ProcessFrame(const cv::Mat& bgr,
   return cur;
 }
 
-}  // namespace openscope
+}  // namespace openscopy

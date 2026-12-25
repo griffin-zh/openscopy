@@ -1,4 +1,4 @@
-#include "openscope/media_advisor.h"
+#include "openscopy/media_advisor.h"
 
 #include <algorithm>
 #include <array>
@@ -15,9 +15,9 @@
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 
-#include "openscope/frame_source.h"
+#include "openscopy/frame_source.h"
 
-namespace openscope {
+namespace openscopy {
 
 namespace {
 
@@ -750,7 +750,7 @@ MediaTriageReport MediaAdvisor::Analyze(const std::string& input_path_utf8,
       r.tier = ActionTier::kLocked;
       r.score = 8;
       r.reason_zh = "当前未加载本地 ONNX 识别模型包。";
-      r.unlock_tip_zh = "解锁方法：在设置中指定或下载 OpenScope 本地 V5 识别模型包（models/v5_acc_1024）。";
+      r.unlock_tip_zh = "解锁方法：在设置中指定或下载 OpenScopy 本地 V5 识别模型包（models/v5_acc_1024）。";
     }
     rep.recipes.push_back(std::move(r));
   }
@@ -901,4 +901,4 @@ MediaTriageReport MediaAdvisor::Analyze(const std::string& input_path_utf8,
   return rep;
 }
 
-}  // namespace openscope
+}  // namespace openscopy

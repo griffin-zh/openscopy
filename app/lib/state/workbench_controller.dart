@@ -5,7 +5,7 @@ import 'dart:ui' show Offset;
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
-import '../ffi/openscope_engine.dart';
+import '../ffi/openscopy_engine.dart';
 import '../models/calibration_profile.dart';
 import '../models/media_tree_node.dart';
 import '../models/triage_models.dart';
@@ -29,15 +29,15 @@ String resolveWritableWorkRoot({
   final normExclude = exclude.map(p.normalize).toSet();
   final dirs = candidates ??
       <String>[
-        if ((env['OPENSCOPE_WORK_ROOT'] ?? '').trim().isNotEmpty)
-          env['OPENSCOPE_WORK_ROOT']!.trim(),
+        if ((env['OPENSCOPY_WORK_ROOT'] ?? '').trim().isNotEmpty)
+          env['OPENSCOPY_WORK_ROOT']!.trim(),
         p.join(p.dirname(Platform.resolvedExecutable), 'workspace'),
         if ((env['LOCALAPPDATA'] ?? '').isNotEmpty)
-          p.join(env['LOCALAPPDATA']!, 'OpenScopeStudio'),
+          p.join(env['LOCALAPPDATA']!, 'OpenScopyStudio'),
         if ((env['USERPROFILE'] ?? '').isNotEmpty)
-          p.join(env['USERPROFILE']!, 'AppData', 'LocalLow', 'OpenScopeStudio'),
-        p.join(Directory.current.path, 'openscope_workspace'),
-        p.join(Directory.systemTemp.path, 'openscope_studio_workspace'),
+          p.join(env['USERPROFILE']!, 'AppData', 'LocalLow', 'OpenScopyStudio'),
+        p.join(Directory.current.path, 'openscopy_workspace'),
+        p.join(Directory.systemTemp.path, 'openscopy_studio_workspace'),
       ];
   for (final dirPath in dirs) {
     if (dirPath.trim().isEmpty || normExclude.contains(p.normalize(dirPath))) {
@@ -104,7 +104,7 @@ class WorkbenchController extends ChangeNotifier {
     _activeProfile = _profiles.first;
   }
 
-  final OpenScopeEngine engine;
+  final OpenScopyEngine engine;
   String _workRootDir;
   String get workRootDir => _workRootDir;
   final CalibrationStore _calStore;

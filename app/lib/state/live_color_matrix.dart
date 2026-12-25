@@ -1,6 +1,6 @@
 import 'dart:math' as math;
 
-import '../ffi/openscope_engine.dart';
+import '../ffi/openscopy_engine.dart';
 import '../models/triage_models.dart';
 
 const List<double> kIdentityColorMatrix = <double>[

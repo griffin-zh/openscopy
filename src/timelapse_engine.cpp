@@ -1,4 +1,4 @@
-#include "openscope/timelapse_engine.h"
+#include "openscopy/timelapse_engine.h"
 
 #include <algorithm>
 #include <array>
@@ -17,10 +17,10 @@
 #include <opencv2/video/tracking.hpp>
 #include <opencv2/videoio.hpp>
 
-#include "openscope/frame_source.h"
-#include "openscope/micro_isp.h"
+#include "openscopy/frame_source.h"
+#include "openscopy/micro_isp.h"
 
-namespace openscope {
+namespace openscopy {
 
 namespace {
 
@@ -1097,4 +1097,4 @@ TimelapseResult TimelapseEngine::ProcessPath(const std::string& input_path,
   return rep;
 }
 
-}  // namespace openscope
+}  // namespace openscopy

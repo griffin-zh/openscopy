@@ -1,6 +1,6 @@
 # Simple Micro-ISP — 中低端显微镜轻量级画质增强引擎工程方案（LIVE · 2026-12-23）
 
-> **TL;DR**：参考 `inf-isp` 的模块化管线范式（统一 Stage 基类 + 上下文 + 逐级 Debug Dump），在 OpenScope 内构建纯 C++20、零重依赖的 6 级轻量级显微画质引擎 `SimpleMicroIsp`，严格按 **`DPC → LSC → CAC → AE-AWB → Contrast-Texture Enhance → Chroma Enhance`** 顺序在线性光域完成光学与传感器退化还原，在 `YCrCb` 域完成亮度/色度解耦增强与显微特效叠加，满足 720p 60 fps 实时预算（P95 `≤ 16.67 ms`）。
+> **TL;DR**：参考 `inf-isp` 的模块化管线范式（统一 Stage 基类 + 上下文 + 逐级 Debug Dump），在 OpenScopy 内构建纯 C++20、零重依赖的 6 级轻量级显微画质引擎 `SimpleMicroIsp`，严格按 **`DPC → LSC → CAC → AE-AWB → Contrast-Texture Enhance → Chroma Enhance`** 顺序在线性光域完成光学与传感器退化还原，在 `YCrCb` 域完成亮度/色度解耦增强与显微特效叠加，满足 720p 60 fps 实时预算（P95 `≤ 16.67 ms`）。
 
 > **专业术语说明**：
 > - **动态坏点校正（Dynamic Dead Pixel Correction, DPC）**：不依赖出厂坏点表，逐帧检测并修复传感器在高增益/暗场下冒出的孤立热噪点（亮点）与死点（黑点），同时保护 1 像素宽的细小鞭毛与纤毛。
@@ -30,7 +30,7 @@
 | 决策点 | 选定方案（Simple Micro-ISP） | 参考原型（`inf-isp`）与取舍原因 |
 |---|---|---|
 | **管线架构** | 统一 `IIspStage` 基类 + `IspFrameContext` + `SimpleMicroIsp` 编排器 + `stage_timings_ms` + `debug_dump_dir` | 直接吸收 `inf-isp` 的 `ISPModuleBase` 与 `debug_dump` 范式，零外部重依赖（用纯 C++20 结构体与 `IspPreset` 替代 `yaml-cpp`） |
-| **输入信号域** | 8-bit sRGB 查表线性化（`Linear RGB f32`）为默认入口，保留 `LinearInput` 钩子供未来 Mode 1 RAW 接入 | `inf-isp` 强绑定 16-bit Bayer RAW / DNG；OpenScope Mode 2 面向 MP4/UVC 视频，必须先去伽马再做 DPC/LSC/CAC/3A |
+| **输入信号域** | 8-bit sRGB 查表线性化（`Linear RGB f32`）为默认入口，保留 `LinearInput` 钩子供未来 Mode 1 RAW 接入 | `inf-isp` 强绑定 16-bit Bayer RAW / DNG；OpenScopy Mode 2 面向 MP4/UVC 视频，必须先去伽马再做 DPC/LSC/CAC/3A |
 | **主序定序** | **`DPC → LSC → CAC → AE-AWB → Contrast-Texture → Chroma`** | 把 `CAC` 前置到 `LSC` 之后、`AE-AWB` 与纹理增强之前：先修镜头光学色差，防止锐化放大紫边，且不污染白平衡统计；亮度降噪内聚于 Stage 5，色度降噪内聚于 Stage 6 |
 | **降噪与对比度** | 1/2 尺度 `O(N)` 快速导向滤波（基底层 CLAHE + 细节层噪声门控锐化 + 联合色度滤波） | 否定 `inf-isp` 的手写双层 NLM（实时不可用）与 `// TODO` 空壳 LDCI/DPC，保证 720p 60 fps |
 

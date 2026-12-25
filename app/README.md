@@ -1,4 +1,4 @@
-# openscope_studio
+# openscopy_studio
 
 A new Flutter project.
 

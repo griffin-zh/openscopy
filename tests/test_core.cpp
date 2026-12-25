@@ -11,18 +11,18 @@
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 
-#include "openscope/focus_stacker.h"
-#include "openscope/frame_source.h"
-#include "openscope/infer_session.h"
-#include "openscope/live_stabilizer.h"
-#include "openscope/media_advisor.h"
-#include "openscope/micro_isp.h"
-#include "openscope/micro_recognizer.h"
-#include "openscope/model_package.h"
-#include "openscope/openscope_c_api.h"
-#include "openscope/scale_bar.h"
-#include "openscope/simple_isp.h"
-#include "openscope/timelapse_engine.h"
+#include "openscopy/focus_stacker.h"
+#include "openscopy/frame_source.h"
+#include "openscopy/infer_session.h"
+#include "openscopy/live_stabilizer.h"
+#include "openscopy/media_advisor.h"
+#include "openscopy/micro_isp.h"
+#include "openscopy/micro_recognizer.h"
+#include "openscopy/model_package.h"
+#include "openscopy/openscopy_c_api.h"
+#include "openscopy/scale_bar.h"
+#include "openscopy/simple_isp.h"
+#include "openscopy/timelapse_engine.h"
 
 namespace {
 
@@ -55,7 +55,7 @@ cv::Mat MakeRichTexture(int w, int h) {
 void TestFlatFieldRejectionAndCorrection() {
   // 1. Sample-contaminated flat reference must be rejected.
   const cv::Mat sample = MakeRichTexture(320, 240);
-  openscope::MicroIsp isp;
+  openscopy::MicroIsp isp;
   std::string err;
   const bool accepted_bad = isp.SetFlatFieldReference(sample, &err);
   Check(!accepted_bad, "FlatField rejects sample-contaminated reference", err);
@@ -94,14 +94,14 @@ void TestFlatFieldRejectionAndCorrection() {
 void TestEyepieceCircleDetection() {
   cv::Mat frame = cv::Mat::zeros(480, 640, CV_8UC3);
   cv::circle(frame, cv::Point(330, 235), 185, cv::Scalar(170, 185, 175), cv::FILLED);
-  const auto crop = openscope::MicroIsp::DetectEyepieceCircle(frame);
+  const auto crop = openscopy::MicroIsp::DetectEyepieceCircle(frame);
   Check(crop.valid, "Eyepiece circle detected on dark-bordered frame");
   Check(std::abs(crop.center.x - 330.0f) < 8.0f && std::abs(crop.center.y - 235.0f) < 8.0f,
         "Eyepiece center accuracy < 8 px");
 
   // Full-frame illuminated microscopy video must NOT be falsely cropped.
   cv::Mat full_frame(480, 640, CV_8UC3, cv::Scalar(180, 185, 190));
-  const auto full_crop = openscope::MicroIsp::DetectEyepieceCircle(full_frame);
+  const auto full_crop = openscopy::MicroIsp::DetectEyepieceCircle(full_frame);
   Check(!full_crop.valid, "Full-frame video is not falsely eyepiece-cropped");
 }
 
@@ -132,10 +132,10 @@ void TestFocusStackTiltedSpecimenGain() {
     sweep.push_back(std::move(frame));
   }
 
-  openscope::FocusStackConfig cfg;
+  openscopy::FocusStackConfig cfg;
   cfg.align_frames = true;
   cfg.max_alignment_residual = 0.25;
-  const auto res = openscope::FocusStacker::StackFrames(sweep, cfg);
+  const auto res = openscopy::FocusStacker::StackFrames(sweep, cfg);
   Check(!res.fallback_triggered, "Tilted specimen stack succeeded without fallback");
   Check(res.sharpness_gain >= 3.0, "Tilted specimen stack sharpness gain >= 3.0x",
         "gain=" + std::to_string(res.sharpness_gain));
@@ -147,7 +147,7 @@ void TestFocusStackTiltedSpecimenGain() {
   spliced.push_back(noisy_tail);
   spliced.push_back(noisy_tail.clone());
   cfg.max_alignment_residual = 0.08;
-  const auto spliced_res = openscope::FocusStacker::StackFrames(spliced, cfg);
+  const auto spliced_res = openscopy::FocusStacker::StackFrames(spliced, cfg);
   Check(!spliced_res.fallback_triggered && spliced_res.keyframes_selected == num_frames,
         "Dominant focus-sweep segment ignores spliced noisy tail clip",
         "kf=" + std::to_string(spliced_res.keyframes_selected));
@@ -156,9 +156,9 @@ void TestFocusStackTiltedSpecimenGain() {
         "gain=" + std::to_string(spliced_res.sharpness_gain));
 
   // DMap fusion mode must also extend DOF and produce a valid colorized depth map.
-  openscope::FocusStackConfig dmap_cfg = cfg;
-  dmap_cfg.fusion_mode = openscope::FusionMode::kDMap;
-  const auto dmap_res = openscope::FocusStacker::StackFrames(sweep, dmap_cfg);
+  openscopy::FocusStackConfig dmap_cfg = cfg;
+  dmap_cfg.fusion_mode = openscopy::FusionMode::kDMap;
+  const auto dmap_res = openscopy::FocusStacker::StackFrames(sweep, dmap_cfg);
   Check(!dmap_res.fallback_triggered && !dmap_res.depth_map_vis.empty(),
         "DMap fusion produces valid depth visualization");
   Check(dmap_res.sharpness_gain >= 2.2,
@@ -212,13 +212,13 @@ void TestFocusStackTremorBreathingAndFlicker() {
     sweep.push_back(std::move(flickered));
   }
 
-  openscope::FocusStackConfig cfg;
+  openscopy::FocusStackConfig cfg;
   cfg.align_frames = true;
   cfg.enable_photometric_norm = true;
   cfg.enable_micro_motion_compensation = true;
   cfg.auto_crop_valid_roi = true;
   cfg.max_alignment_residual = 0.12;
-  const auto res = openscope::FocusStacker::StackFrames(sweep, cfg);
+  const auto res = openscopy::FocusStacker::StackFrames(sweep, cfg);
   Check(!res.fallback_triggered && res.keyframes_selected == num_frames,
         "Coarse-to-fine 4-DOF ECC aligns tremor + breathing + AE flicker",
         "kf=" + std::to_string(res.keyframes_selected) +
@@ -244,11 +244,11 @@ void TestFocusStackLocalMicroMotionAndPassingCreature() {
     cv::circle(f, cv::Point(50 + i * 20, 60), 10, cv::Scalar(15, 15, 20), cv::FILLED);
     frames.push_back(std::move(f));
   }
-  openscope::FocusStackConfig cfg;
+  openscopy::FocusStackConfig cfg;
   cfg.align_frames = true;
   cfg.enable_micro_motion_compensation = true;
   cfg.max_alignment_residual = 0.12;
-  const auto res = openscope::FocusStacker::StackFrames(frames, cfg);
+  const auto res = openscopy::FocusStacker::StackFrames(frames, cfg);
   Check(!res.fallback_triggered,
         "Small localized passing organism keeps static background stackable");
   Check(res.motion_locked_ratio > 0.005 && res.motion_locked_ratio < 0.35,
@@ -265,10 +265,10 @@ void TestFocusStackMotionFallback() {
   cv::bitwise_not(base, inverted);
   frames.push_back(inverted);
 
-  openscope::FocusStackConfig cfg;
+  openscopy::FocusStackConfig cfg;
   cfg.align_frames = true;
   cfg.max_alignment_residual = 0.08;
-  const auto res = openscope::FocusStacker::StackFrames(frames, cfg);
+  const auto res = openscopy::FocusStacker::StackFrames(frames, cfg);
   Check(res.fallback_triggered, "Extreme motion triggers safe single-frame fallback");
   Check(!res.fused_bgr.empty(), "Fallback still returns valid sharpest frame");
 
@@ -281,23 +281,23 @@ void TestFocusStackMotionFallback() {
                 cv::Scalar(55, 65, 70), cv::FILLED);
     live_frames.push_back(std::move(f));
   }
-  const auto live_res = openscope::FocusStacker::StackFrames(live_frames, cfg);
+  const auto live_res = openscopy::FocusStacker::StackFrames(live_frames, cfg);
   Check(live_res.fallback_triggered,
         "Moving organism on static brightfield background triggers fallback");
 }
 
 void TestScaleBarInvariantAndCApi() {
   // Uncalibrated profile must suppress fake scale bar.
-  openscope::CalibrationProfile uncal;
+  openscopy::CalibrationProfile uncal;
   uncal.um_per_pixel = 0.0;
-  Check(!openscope::ScaleBar::ComputeLayout(uncal, 1920).valid,
+  Check(!openscopy::ScaleBar::ComputeLayout(uncal, 1920).valid,
         "Uncalibrated profile suppresses fake scale bar");
 
   // Calibrated profile with stabilizer uniform zoom must stay within <= 1 px.
-  openscope::CalibrationProfile cal;
+  openscopy::CalibrationProfile cal;
   cal.um_per_pixel = 0.5;
   cal.zoom_factor = 1.12;
-  const auto layout = openscope::ScaleBar::ComputeLayout(cal, 1920);
+  const auto layout = openscopy::ScaleBar::ComputeLayout(cal, 1920);
   Check(layout.valid, "Calibrated profile computes valid scale bar");
   const double expected_px = layout.bar_um / (cal.um_per_pixel / cal.zoom_factor);
   Check(std::abs(layout.bar_pixels - expected_px) <= 1.0,
@@ -313,7 +313,7 @@ void TestScaleBarInvariantAndCApi() {
 
 void TestLiveStabilizerSuppressesJitter() {
   const cv::Mat base = MakeRichTexture(320, 240);
-  openscope::LiveStabilizer stab;
+  openscopy::LiveStabilizer stab;
   double max_applied = 0.0;
   for (int i = 0; i < 10; ++i) {
     const double jx = (i % 2 == 0) ? 5.0 : -5.0;
@@ -351,15 +351,15 @@ void TestTimelapseDeflickerDriftAndSampling() {
     ts.push_back(i * 600.0);  // 10 min/frame -> 5 hours
   }
 
-  openscope::TimelapseConfig cfg;
+  openscopy::TimelapseConfig cfg;
   cfg.target_duration_sec = 2.0;
   cfg.output_fps = 15.0;  // 30 frames -> keep all 30
   cfg.enable_deflicker = true;
   cfg.enable_drift_lock = true;
   cfg.show_timecode_hud = true;
   cfg.calibration.um_per_pixel = 0.5;
-  openscope::TimelapseResult rep;
-  const auto out = openscope::TimelapseEngine::ProcessFrameSequence(flick_seq, ts, cfg, &rep);
+  openscopy::TimelapseResult rep;
+  const auto out = openscopy::TimelapseEngine::ProcessFrameSequence(flick_seq, ts, cfg, &rep);
 
   Check(rep.ok && static_cast<int>(out.size()) == 30, "Timelapse processes 30-frame sequence");
   const double flicker_drop = 1.0 - (rep.flicker_after / std::max(rep.flicker_before, 1e-6));
@@ -382,8 +382,8 @@ void TestTimelapseDeflickerDriftAndSampling() {
     bio_seq.push_back(std::move(f));
     bio_ts.push_back(i * 900.0);
   }
-  openscope::TimelapseResult bio_rep;
-  openscope::TimelapseEngine::ProcessFrameSequence(bio_seq, bio_ts, cfg, &bio_rep);
+  openscopy::TimelapseResult bio_rep;
+  openscopy::TimelapseEngine::ProcessFrameSequence(bio_seq, bio_ts, cfg, &bio_rep);
   Check(bio_rep.ok && bio_rep.max_drift_px < 2.0 && bio_rep.zoom_factor == 1.0,
         "Multi-patch rigidity consensus rejects non-rigid biological cell migration",
         "max_drift=" + std::to_string(bio_rep.max_drift_px));
@@ -402,15 +402,15 @@ void TestTimelapseDeflickerDriftAndSampling() {
     noisy_seq.push_back(std::move(u8));
     noisy_ts.push_back(i / 30.0);
   }
-  openscope::TimelapseConfig avg_cfg;
-  avg_cfg.sampling_mode = openscope::TimelapseSamplingMode::kWindowAvg;
+  openscopy::TimelapseConfig avg_cfg;
+  avg_cfg.sampling_mode = openscopy::TimelapseSamplingMode::kWindowAvg;
   avg_cfg.window_avg_frames = 4;
   avg_cfg.target_duration_sec = 1.0;
   avg_cfg.output_fps = 10.0;
   avg_cfg.enable_deflicker = false;
   avg_cfg.enable_drift_lock = false;
   avg_cfg.show_timecode_hud = false;
-  const auto avg_out = openscope::TimelapseEngine::ProcessFrameSequence(noisy_seq, noisy_ts, avg_cfg);
+  const auto avg_out = openscopy::TimelapseEngine::ProcessFrameSequence(noisy_seq, noisy_ts, avg_cfg);
   cv::Scalar m0, s0, m1, s1;
   cv::meanStdDev(noisy_seq[0], m0, s0);
   cv::meanStdDev(avg_out[0], m1, s1);
@@ -432,15 +432,15 @@ void TestTimelapseDeflickerDriftAndSampling() {
     act_seq.push_back(std::move(f));
     act_ts.push_back(static_cast<double>(i));
   }
-  openscope::TimelapseConfig adp_cfg;
-  adp_cfg.sampling_mode = openscope::TimelapseSamplingMode::kAdaptive;
+  openscopy::TimelapseConfig adp_cfg;
+  adp_cfg.sampling_mode = openscopy::TimelapseSamplingMode::kAdaptive;
   adp_cfg.target_duration_sec = 1.0;
   adp_cfg.output_fps = 20.0;
   adp_cfg.enable_deflicker = false;
   adp_cfg.enable_drift_lock = false;
   adp_cfg.show_timecode_hud = false;
-  openscope::TimelapseResult adp_rep;
-  const auto adp_out = openscope::TimelapseEngine::ProcessFrameSequence(act_seq, act_ts, adp_cfg, &adp_rep);
+  openscopy::TimelapseResult adp_rep;
+  const auto adp_out = openscopy::TimelapseEngine::ProcessFrameSequence(act_seq, act_ts, adp_cfg, &adp_rep);
   Check(adp_rep.ok && static_cast<int>(adp_out.size()) == 20, "Adaptive mode hits target frame count");
 
   // 4. ImageSequenceSource natural ordering + 16-bit global contrast stretch.
@@ -454,10 +454,10 @@ void TestTimelapseDeflickerDriftAndSampling() {
     cv::circle(u16, cv::Point(32, 32), 12, cv::Scalar(12000), cv::FILLED);
     cv::imwrite((tmp_dir / ("t" + std::to_string(idx) + ".tif")).string(), u16);
   }
-  openscope::ImageSequenceSource seq_src(tmp_dir.string(), 900.0);
+  openscopy::ImageSequenceSource seq_src(tmp_dir.string(), 900.0);
   Check(seq_src.Open() && seq_src.Metadata().frame_count == 3,
         "ImageSequenceSource opens 16-bit TIFF sequence");
-  openscope::FramePacket p0, p1, p2;
+  openscopy::FramePacket p0, p1, p2;
   const bool read_ok = seq_src.NextFrame(p0) && seq_src.NextFrame(p1) && seq_src.NextFrame(p2);
   Check(read_ok && p0.bgr.type() == CV_8UC3 && p2.timestamp_ms == 1800000.0,
         "ImageSequenceSource maps 16-bit to 8-bit BGR with exact physical timestamps");
@@ -466,9 +466,9 @@ void TestTimelapseDeflickerDriftAndSampling() {
   fs::remove_all(tmp_dir, ec);
 
   // 5. Physical timecode formatting.
-  Check(openscope::TimelapseEngine::FormatPhysicalTime(375.0, 600.0) == "06:15",
+  Check(openscopy::TimelapseEngine::FormatPhysicalTime(375.0, 600.0) == "06:15",
         "Timecode formats minute-scale video as MM:SS");
-  Check(openscope::TimelapseEngine::FormatPhysicalTime(51600.0, 54000.0) == "T+14h 20m",
+  Check(openscopy::TimelapseEngine::FormatPhysicalTime(51600.0, 54000.0) == "T+14h 20m",
         "Timecode formats hour-scale sequence as T+HHh MMm");
 
   // 6. v2: CIE Lab chromaticity smoothing suppresses alternating AWB pink/blue flicker >= 70%.
@@ -482,15 +482,15 @@ void TestTimelapseDeflickerDriftAndSampling() {
     chroma_seq.push_back(std::move(f));
     chroma_ts.push_back(i * 10.0);
   }
-  openscope::TimelapseConfig col_cfg;
+  openscopy::TimelapseConfig col_cfg;
   col_cfg.target_duration_sec = 2.0;
   col_cfg.output_fps = 15.0;
   col_cfg.enable_deflicker = true;
   col_cfg.enable_color_smooth = true;
   col_cfg.enable_drift_lock = false;
   col_cfg.show_timecode_hud = false;
-  openscope::TimelapseResult col_rep;
-  openscope::TimelapseEngine::ProcessFrameSequence(chroma_seq, chroma_ts, col_cfg, &col_rep);
+  openscopy::TimelapseResult col_rep;
+  openscopy::TimelapseEngine::ProcessFrameSequence(chroma_seq, chroma_ts, col_cfg, &col_rep);
   const double chroma_drop =
       1.0 - (col_rep.color_jitter_after / std::max(col_rep.color_jitter_before, 1e-6));
   Check(col_rep.ok && chroma_drop >= 0.70,
@@ -517,17 +517,17 @@ void TestTimelapseDeflickerDriftAndSampling() {
     path_seq.push_back(std::move(warped));
     path_ts.push_back(i * 1.0);
   }
-  openscope::TimelapseConfig sp_cfg;
+  openscopy::TimelapseConfig sp_cfg;
   sp_cfg.target_duration_sec = 2.0;
   sp_cfg.output_fps = 18.0;
   sp_cfg.enable_deflicker = false;
   sp_cfg.enable_color_smooth = false;
   sp_cfg.enable_drift_lock = true;
-  sp_cfg.stab_mode = openscope::TimelapseStabMode::kSmoothPath;
+  sp_cfg.stab_mode = openscopy::TimelapseStabMode::kSmoothPath;
   sp_cfg.stab_smooth_window = 15;
   sp_cfg.show_timecode_hud = false;
-  openscope::TimelapseResult sp_rep;
-  openscope::TimelapseEngine::ProcessFrameSequence(path_seq, path_ts, sp_cfg, &sp_rep);
+  openscopy::TimelapseResult sp_rep;
+  openscopy::TimelapseEngine::ProcessFrameSequence(path_seq, path_ts, sp_cfg, &sp_rep);
   const double traj_drop =
       1.0 - (sp_rep.traj_jitter_after / std::max(sp_rep.traj_jitter_before, 1e-6));
   Check(sp_rep.ok && sp_rep.traj_jitter_before > 3.0 && traj_drop >= 0.65,
@@ -536,7 +536,7 @@ void TestTimelapseDeflickerDriftAndSampling() {
             " after=" + std::to_string(sp_rep.traj_jitter_after));
 
   // 8. v2: Logarithmic push-pull zoom + per-frame dynamic ScaleBar coupling.
-  openscope::TimelapseConfig z_cfg;
+  openscopy::TimelapseConfig z_cfg;
   z_cfg.target_duration_sec = 1.0;
   z_cfg.output_fps = 20.0;
   z_cfg.enable_deflicker = false;
@@ -552,14 +552,14 @@ void TestTimelapseDeflickerDriftAndSampling() {
   std::vector<cv::Mat> z_in(20, base.clone());
   std::vector<double> z_ts(20);
   for (int i = 0; i < 20; ++i) z_ts[i] = i * 1.0;
-  openscope::TimelapseResult z_rep;
-  const auto z_out = openscope::TimelapseEngine::ProcessFrameSequence(z_in, z_ts, z_cfg, &z_rep);
-  openscope::CalibrationProfile cal_start = z_cfg.calibration;
+  openscopy::TimelapseResult z_rep;
+  const auto z_out = openscopy::TimelapseEngine::ProcessFrameSequence(z_in, z_ts, z_cfg, &z_rep);
+  openscopy::CalibrationProfile cal_start = z_cfg.calibration;
   cal_start.zoom_factor = z_rep.min_zoom_factor;
-  openscope::CalibrationProfile cal_end = z_cfg.calibration;
+  openscopy::CalibrationProfile cal_end = z_cfg.calibration;
   cal_end.zoom_factor = z_rep.max_zoom_factor;
-  const auto bar_start = openscope::ScaleBar::ComputeLayout(cal_start, base.cols);
-  const auto bar_end = openscope::ScaleBar::ComputeLayout(cal_end, base.cols);
+  const auto bar_start = openscopy::ScaleBar::ComputeLayout(cal_start, base.cols);
+  const auto bar_end = openscopy::ScaleBar::ComputeLayout(cal_end, base.cols);
   Check(z_rep.ok && std::abs(z_rep.min_zoom_factor - 1.0) < 1e-3 &&
             std::abs(z_rep.max_zoom_factor - 2.0) < 1e-3 && bar_start.bar_um > bar_end.bar_um,
         "Logarithmic smooth zoom (1.0x->2.0x) dynamically updates ScaleBar step");
@@ -569,7 +569,7 @@ void TestTimelapseDeflickerDriftAndSampling() {
 
 void TestSimpleMicroIspPipeline() {
   std::cout << "\n--- Test: Simple Micro-ISP (DPC->LSC->CAC->AE/AWB->ContrastTexture->Chroma) ---\n";
-  openscope::SimpleMicroIsp isp;
+  openscopy::SimpleMicroIsp isp;
 
   // 1. Verify exact 6-stage canonical ordering and per-stage observability dump.
   cv::Mat clean(240, 320, CV_8UC3, cv::Scalar(160, 160, 160));
@@ -588,7 +588,7 @@ void TestSimpleMicroIspPipeline() {
     impulses.emplace_back(x, y);
   }
 
-  openscope::SimpleIspConfig dpc_cfg;
+  openscopy::SimpleIspConfig dpc_cfg;
   dpc_cfg.enable_dpc = true;
   dpc_cfg.dpc_threshold = 0.06f;
   dpc_cfg.enable_lsc = false;
@@ -597,7 +597,7 @@ void TestSimpleMicroIspPipeline() {
   dpc_cfg.enable_awb = false;
   dpc_cfg.enable_contrast_texture = false;
   dpc_cfg.enable_chroma_enhance = false;
-  openscope::IspRunReport dpc_rep;
+  openscopy::IspRunReport dpc_rep;
   cv::Mat dpc_out = isp.ProcessFrame(corrupted, dpc_cfg, &dpc_rep);
   Check(dpc_rep.ok && dpc_rep.stage_timings.size() == 6 &&
             dpc_rep.stage_timings[0].name == "01_dpc" &&
@@ -630,7 +630,7 @@ void TestSimpleMicroIspPipeline() {
       vig.at<cv::Vec3b>(y, x) = cv::Vec3b(v, v, v);
     }
   }
-  openscope::SimpleIspConfig lsc_cfg = dpc_cfg;
+  openscopy::SimpleIspConfig lsc_cfg = dpc_cfg;
   lsc_cfg.enable_dpc = false;
   lsc_cfg.enable_lsc = true;
   lsc_cfg.enable_blind_lsc = true;
@@ -664,7 +664,7 @@ void TestSimpleMicroIspPipeline() {
   cv::Mat ca_in;
   cv::merge(ca_ch, ca_in);
 
-  openscope::SimpleIspConfig cac_cfg = dpc_cfg;
+  openscopy::SimpleIspConfig cac_cfg = dpc_cfg;
   cac_cfg.enable_dpc = false;
   cac_cfg.enable_cac = true;
   cac_cfg.cac_auto_lateral = true;
@@ -692,14 +692,14 @@ void TestSimpleMicroIspPipeline() {
     cv::circle(f, cv::Point(90 + i * 10, 90), 22, cv::Scalar(40, 50, 55), cv::FILLED);
     warm_seq.push_back(std::move(f));
   }
-  openscope::SimpleIspConfig g3a_cfg = openscope::SimpleIspConfig::FromPreset(
-      openscope::IspPreset::kBrightfieldClean);
+  openscopy::SimpleIspConfig g3a_cfg = openscopy::SimpleIspConfig::FromPreset(
+      openscopy::IspPreset::kBrightfieldClean);
   g3a_cfg.enable_dpc = false;
   g3a_cfg.enable_lsc = false;
   g3a_cfg.enable_cac = false;
   g3a_cfg.enable_contrast_texture = false;
   g3a_cfg.enable_chroma_enhance = false;
-  const auto g3a = openscope::SimpleMicroIsp::EstimateGlobal3AFromFrames(warm_seq, g3a_cfg);
+  const auto g3a = openscopy::SimpleMicroIsp::EstimateGlobal3AFromFrames(warm_seq, g3a_cfg);
   isp.SetGlobal3A(g3a);
   cv::Mat wb0 = isp.ProcessFrame(warm_seq[0], g3a_cfg);
   cv::Mat wb1 = isp.ProcessFrame(warm_seq[5], g3a_cfg);
@@ -722,8 +722,8 @@ void TestSimpleMicroIspPipeline() {
   cv::add(noisy_s16, noise, noisy_s16);
   noisy_s16.convertTo(noisy_u8, CV_8UC3);
 
-  openscope::SimpleIspConfig nr_cfg =
-      openscope::SimpleIspConfig::FromPreset(openscope::IspPreset::kBrightfieldClean);
+  openscopy::SimpleIspConfig nr_cfg =
+      openscopy::SimpleIspConfig::FromPreset(openscopy::IspPreset::kBrightfieldClean);
   nr_cfg.enable_dpc = false;
   nr_cfg.enable_lsc = false;
   nr_cfg.enable_cac = false;
@@ -751,13 +751,13 @@ void TestSimpleMicroIspPipeline() {
   cv::Mat low_c(240, 320, CV_8UC3, cv::Scalar(175, 175, 175));
   cv::ellipse(low_c, cv::Point(160, 120), cv::Size(50, 30), 20.0, 0, 360, cv::Scalar(150, 152, 150), 3);
   cv::circle(low_c, cv::Point(150, 118), 8, cv::Scalar(142, 145, 142), 2);
-  openscope::SimpleIspConfig pp_cfg =
-      openscope::SimpleIspConfig::FromPreset(openscope::IspPreset::kPseudoPhase);
+  openscopy::SimpleIspConfig pp_cfg =
+      openscopy::SimpleIspConfig::FromPreset(openscopy::IspPreset::kPseudoPhase);
   pp_cfg.enable_ae = false;
   pp_cfg.enable_awb = false;
   cv::Mat pp_out = isp.ProcessFrame(low_c, pp_cfg);
-  const double sh_before = openscope::MicroIsp::ComputeSharpness(low_c);
-  const double sh_after = openscope::MicroIsp::ComputeSharpness(pp_out);
+  const double sh_before = openscopy::MicroIsp::ComputeSharpness(low_c);
+  const double sh_after = openscopy::MicroIsp::ComputeSharpness(pp_out);
   Check(sh_after >= sh_before * 1.15,
         "PseudoPhase enhances low-contrast transparent specimen sharpness >= 1.15x",
         "before=" + std::to_string(sh_before) + " after=" + std::to_string(sh_after));
@@ -767,8 +767,8 @@ void TestSimpleMicroIspPipeline() {
   const fs::path dump_dir = fs::current_path() / "qa_tmp_isp_dump";
   std::error_code ec;
   fs::remove_all(dump_dir, ec);
-  openscope::SimpleIspConfig dump_cfg =
-      openscope::SimpleIspConfig::FromPreset(openscope::IspPreset::kBrightfieldClean);
+  openscopy::SimpleIspConfig dump_cfg =
+      openscopy::SimpleIspConfig::FromPreset(openscopy::IspPreset::kBrightfieldClean);
   dump_cfg.debug_dump_dir = dump_dir.string();
   isp.ProcessFrame(clean, dump_cfg);
   Check(fs::exists(dump_dir / "01_dpc.png") && fs::exists(dump_dir / "03_cac.png") &&
@@ -792,7 +792,7 @@ std::filesystem::path FindModelsDir() {
   const std::vector<fs::path> candidates = {
       fs::current_path() / "models",
       fs::current_path() / ".." / "models",
-      fs::current_path() / "openscope" / "models",
+      fs::current_path() / "openscopy" / "models",
   };
   for (const auto& p : candidates) {
     if (fs::is_regular_file(p / "v5_acc_1024" / "model_manifest.json")) {
@@ -803,15 +803,15 @@ std::filesystem::path FindModelsDir() {
 }
 
 void TestRecognizerPureLogicAndPackageGates() {
-  using openscope::DetectorPackage;
-  using openscope::IoUTracker;
-  using openscope::LetterboxInfo;
-  using openscope::MicroPipeline;
-  using openscope::PackageStatus;
-  using openscope::PostprocessConfig;
-  using openscope::SpecimenDetection;
-  using openscope::TensorBuffer;
-  using openscope::TrackerConfig;
+  using openscopy::DetectorPackage;
+  using openscopy::IoUTracker;
+  using openscopy::LetterboxInfo;
+  using openscopy::MicroPipeline;
+  using openscopy::PackageStatus;
+  using openscopy::PostprocessConfig;
+  using openscopy::SpecimenDetection;
+  using openscopy::TensorBuffer;
+  using openscopy::TrackerConfig;
 
   // 1. Letterbox geometry & padding (landscape, portrait, upscale).
   {
@@ -973,7 +973,7 @@ void TestRecognizerPureLogicAndPackageGates() {
     Check(obs.valid && obs.foreground_rois.size() == 1 && obs.roi_class_ids[0] == 4 &&
               std::abs(obs.foreground_area_ratio - 0.04f) < 1e-4f,
           "SceneObservation captures specimen ROIs and area ratio");
-    openscope::SimpleMicroIsp isp;
+    openscopy::SimpleMicroIsp isp;
     isp.SetSceneObservation(obs);
     Check(isp.GetSceneObservation().valid && isp.GetSceneObservation().frame_index == 7,
           "SimpleMicroIsp stores and exposes SceneObservation for 3A");
@@ -988,9 +988,9 @@ void TestRecognizerPureLogicAndPackageGates() {
     fs::create_directories(tmp);
     {
       std::ofstream f(tmp / "dummy.onnx", std::ios::binary);
-      f << "openscope_dummy_v5_onnx_bytes";
+      f << "openscopy_dummy_v5_onnx_bytes";
     }
-    const std::string good_sha = openscope::ComputeFileSha256((tmp / "dummy.onnx").string());
+    const std::string good_sha = openscopy::ComputeFileSha256((tmp / "dummy.onnx").string());
     Check(good_sha.size() == 64, "ComputeFileSha256 produces 64-hex digest");
 
     {
@@ -1005,11 +1005,11 @@ void TestRecognizerPureLogicAndPackageGates() {
     }
     DetectorPackage pkg;
     std::string err;
-    Check(openscope::LoadDetectorPackage(tmp.string(), &pkg, &err, true) ==
+    Check(openscopy::LoadDetectorPackage(tmp.string(), &pkg, &err, true) ==
               PackageStatus::kLicenseBlocked,
           "Commercial license gate blocks commercial_ok=false / AGPL package", err);
 
-    Check(openscope::LoadDetectorPackage(tmp.string(), &pkg, &err, false) == PackageStatus::kOk &&
+    Check(openscopy::LoadDetectorPackage(tmp.string(), &pkg, &err, false) == PackageStatus::kOk &&
               pkg.taxonomy.size() == 2 && pkg.taxonomy[0].name == "ciliate" &&
               pkg.input_size == 1024 && std::abs(pkg.postprocess.min_roi_px - 100.0) < 1e-6,
           "Dev build loads V5 schema_version=2 DetectorPackage and sorts taxonomy", err);
@@ -1019,9 +1019,9 @@ void TestRecognizerPureLogicAndPackageGates() {
       std::ofstream f(tmp / "dummy.onnx", std::ios::binary | std::ios::app);
       f << "X";
     }
-    openscope::ModelVariant chosen;
+    openscopy::ModelVariant chosen;
     std::string mpath;
-    Check(openscope::ResolveModelVariant(tmp.string(), pkg.variants, false, &chosen, &mpath, &err) ==
+    Check(openscopy::ResolveModelVariant(tmp.string(), pkg.variants, false, &chosen, &mpath, &err) ==
               PackageStatus::kChecksumMismatch,
           "ResolveModelVariant rejects corrupted SHA-256 model file", err);
 
@@ -1030,7 +1030,7 @@ void TestRecognizerPureLogicAndPackageGates() {
       std::ofstream mf(tmp / "model_manifest.json", std::ios::binary);
       mf << R"({"schema_version":1,"name":"legacy","task":"detect","variants":[]})";
     }
-    Check(openscope::LoadDetectorPackage(tmp.string(), &pkg, &err, false) ==
+    Check(openscopy::LoadDetectorPackage(tmp.string(), &pkg, &err, false) ==
               PackageStatus::kInvalidManifest,
           "LoadDetectorPackage rejects legacy schema_version=1 manifest");
 
@@ -1039,13 +1039,13 @@ void TestRecognizerPureLogicAndPackageGates() {
 }
 
 void TestOrtRecognizerEndToEndAndFallback() {
-  if (!openscope::InferSession::IsOrtEnabled()) {
-    std::cout << "[SKIP] ORT runtime tests (OPENSCOPE_WITH_ORT=OFF)\n";
+  if (!openscopy::InferSession::IsOrtEnabled()) {
+    std::cout << "[SKIP] ORT runtime tests (OPENSCOPY_WITH_ORT=OFF)\n";
     return;
   }
   const auto models_dir = FindModelsDir();
   if (models_dir.empty()) {
-    std::cout << "[SKIP] ORT runtime tests (openscope/models/v5_acc_1024 not found)\n";
+    std::cout << "[SKIP] ORT runtime tests (openscopy/models/v5_acc_1024 not found)\n";
     return;
   }
   const std::string model_dir = (models_dir / "v5_acc_1024").string();
@@ -1059,15 +1059,15 @@ void TestOrtRecognizerEndToEndAndFallback() {
 
   // 1. Deterministic fault injection -> CPU fallback.
   {
-    SetEnvVar("OPENSCOPE_ORT_FAIL_EP", "gpu");
-    openscope::MicroPipeline pipe;
-    openscope::RecognizeOptions opts;
-    opts.device_pref = openscope::DevicePreference::kAuto;
+    SetEnvVar("OPENSCOPY_ORT_FAIL_EP", "gpu");
+    openscopy::MicroPipeline pipe;
+    openscopy::RecognizeOptions opts;
+    opts.device_pref = openscopy::DevicePreference::kAuto;
     std::string err;
     const auto st = pipe.Load(model_dir, opts, &err);
-    SetEnvVar("OPENSCOPE_ORT_FAIL_EP", "");
+    SetEnvVar("OPENSCOPY_ORT_FAIL_EP", "");
 
-    Check(st == openscope::PackageStatus::kOk, "Fallback load succeeds under injected GPU failure",
+    Check(st == openscopy::PackageStatus::kOk, "Fallback load succeeds under injected GPU failure",
           err);
     Check(pipe.Provider() == "CPU", "Injected GPU failure falls back cleanly to CPU",
           pipe.Provider());
@@ -1077,7 +1077,7 @@ void TestOrtRecognizerEndToEndAndFallback() {
     Check(!pipe.FallbackReason().empty(), "FallbackReason reports injected GPU failure",
           pipe.FallbackReason());
 
-    std::vector<openscope::SpecimenDetection> dets;
+    std::vector<openscopy::SpecimenDetection> dets;
     double ms = 0.0;
     Check(pipe.RunFrame(bgr, dets, nullptr, 30.0, 0.0, &ms, &err),
           "CPU fallback pipeline executes V5 single-stage inference", err);
@@ -1088,12 +1088,12 @@ void TestOrtRecognizerEndToEndAndFallback() {
 
   // 2. Auto device load + uncalibrated invariant.
   {
-    openscope::MicroPipeline auto_pipe;
-    openscope::RecognizeOptions auto_opts;
-    auto_opts.device_pref = openscope::DevicePreference::kAuto;
+    openscopy::MicroPipeline auto_pipe;
+    openscopy::RecognizeOptions auto_opts;
+    auto_opts.device_pref = openscopy::DevicePreference::kAuto;
     std::string err;
     const auto st = auto_pipe.Load(model_dir, auto_opts, &err);
-    Check(st == openscope::PackageStatus::kOk, "Auto device V5 pipeline loads cleanly", err);
+    Check(st == openscopy::PackageStatus::kOk, "Auto device V5 pipeline loads cleanly", err);
     if (auto_pipe.IsGpu()) {
       Check(auto_pipe.Variant() == "fp16",
             "GPU ExecutionProvider selects native fp16 variant from dual-variant manifest",
@@ -1103,7 +1103,7 @@ void TestOrtRecognizerEndToEndAndFallback() {
               << "), fallback="
               << (auto_pipe.FallbackReason().empty() ? "none" : auto_pipe.FallbackReason()) << "\n";
 
-    std::vector<openscope::SpecimenDetection> auto_dets;
+    std::vector<openscopy::SpecimenDetection> auto_dets;
     double ms = 0.0;
     Check(auto_pipe.RunFrame(bgr, auto_dets, nullptr, 30.0, 0.0, &ms, &err),
           "Auto device pipeline runs on real golden frame", err);
@@ -1129,9 +1129,9 @@ void TestOrtRecognizerEndToEndAndFallback() {
     const auto u8s = zh_model.u8string();
     const std::string utf8_path(reinterpret_cast<const char*>(u8s.data()), u8s.size());
 
-    openscope::InferSession sess;
-    openscope::SessionConfig scfg;
-    scfg.device_pref = openscope::DevicePreference::kCpu;
+    openscopy::InferSession sess;
+    openscopy::SessionConfig scfg;
+    scfg.device_pref = openscopy::DevicePreference::kCpu;
     std::string err;
     Check(sess.Create(utf8_path, scfg, &err), "InferSession loads ONNX from Chinese UTF-8 path",
           err);
@@ -1168,12 +1168,12 @@ void TestOrtRecognizerEndToEndAndFallback() {
 
   // 5. LiveRecognizeWorker non-blocking async mailbox test.
   {
-    auto pipe = std::make_shared<openscope::MicroPipeline>();
-    openscope::RecognizeOptions opts;
-    opts.device_pref = openscope::DevicePreference::kAuto;
+    auto pipe = std::make_shared<openscopy::MicroPipeline>();
+    openscopy::RecognizeOptions opts;
+    opts.device_pref = openscopy::DevicePreference::kAuto;
     std::string err;
-    if (pipe->Load(model_dir, opts, &err) == openscope::PackageStatus::kOk) {
-      openscope::LiveRecognizeWorker worker;
+    if (pipe->Load(model_dir, opts, &err) == openscopy::PackageStatus::kOk) {
+      openscopy::LiveRecognizeWorker worker;
       Check(worker.Start(pipe), "LiveRecognizeWorker starts cleanly");
       double max_submit_ms = 0.0;
       for (int i = 0; i < 8; ++i) {
@@ -1211,9 +1211,9 @@ void TestMediaAdvisorAndSharedCApi() {
   const fs::path eye_path = tmp / "eyepiece.png";
   cv::imwrite(eye_path.string(), eye_img);
 
-  openscope::MediaAdviseOptions opts;
+  openscopy::MediaAdviseOptions opts;
   opts.preview_dir = (tmp / "prev").string();
-  const auto rep = openscope::MediaAdvisor::Analyze(eye_path.string(), opts);
+  const auto rep = openscopy::MediaAdvisor::Analyze(eye_path.string(), opts);
   Check(rep.ok && rep.eyepiece_detected && !rep.calibrated,
         "MediaAdvisor detects eyepiece circle and uncalibrated state");
   Check(fs::is_regular_file(tmp / "prev" / "preview_raw.png") &&
@@ -1222,21 +1222,21 @@ void TestMediaAdvisorAndSharedCApi() {
 
   bool enhance_rec = false, stack_locked = false, measure_locked = false;
   for (const auto& r : rep.recipes) {
-    if (r.action_id == "quick_enhance" && r.tier == openscope::ActionTier::kRecommended &&
+    if (r.action_id == "quick_enhance" && r.tier == openscopy::ActionTier::kRecommended &&
         r.auto_crop) {
       enhance_rec = true;
     }
-    if (r.action_id == "focus_stack" && r.tier == openscope::ActionTier::kLocked) {
+    if (r.action_id == "focus_stack" && r.tier == openscopy::ActionTier::kLocked) {
       stack_locked = true;
     }
-    if (r.action_id == "measure_scale" && r.tier == openscope::ActionTier::kLocked) {
+    if (r.action_id == "measure_scale" && r.tier == openscopy::ActionTier::kLocked) {
       measure_locked = true;
     }
   }
   Check(enhance_rec && stack_locked && measure_locked,
         "MediaAdvisor routes single eyepiece image: recommend enhance+crop, lock stack & uncalibrated measure");
 
-  // 2. C ABI os_analyze_media round-trip via shared openscope_c_api.dll.
+  // 2. C ABI os_analyze_media round-trip via shared openscopy_c_api.dll.
   std::vector<char> buf(65536, 0);
   int32_t written = 0;
   os_advise_options_t copts{};
@@ -1246,7 +1246,7 @@ void TestMediaAdvisorAndSharedCApi() {
   const std::string json_str(buf.data());
   Check(st == OS_OK && written > 100 && json_str.find("\"calibrated\": true") != std::string::npos &&
             json_str.find("\"measure_scale\"") != std::string::npos,
-        "C ABI os_analyze_media returns valid JSON report from openscope_c_api.dll");
+        "C ABI os_analyze_media returns valid JSON report from openscopy_c_api.dll");
 
   // 3. Buffer-too-small contract check.
   char tiny[8]{};
@@ -1260,7 +1260,7 @@ void TestMediaAdvisorAndSharedCApi() {
             rep.pipeline_plan.auto_crop_eyepiece && rep.pipeline_plan.enable_visual_isp,
         "MediaAdvisor emits ordered pipeline_plan and sharpness_curve");
 
-  // 4. Unified Dual-Branch Pipeline + Instant Frame ISP Preview via openscope_c_api.dll.
+  // 4. Unified Dual-Branch Pipeline + Instant Frame ISP Preview via openscopy_c_api.dll.
   {
     const fs::path prev_b = tmp / "instant_before.png";
     const fs::path prev_a = tmp / "instant_after.png";
@@ -1451,10 +1451,10 @@ void TestMediaAdvisorAndSharedCApi() {
         vw_move.write(mv);
       }
     }
-    const auto rep_thin = openscope::MediaAdvisor::Analyze(thin_sweep_vid.string());
-    const auto rep_deep = openscope::MediaAdvisor::Analyze(deep_3d_sweep_vid.string());
-    const auto rep_flat = openscope::MediaAdvisor::Analyze(flat_static_vid.string());
-    const auto rep_move = openscope::MediaAdvisor::Analyze(moving_scene_vid.string());
+    const auto rep_thin = openscopy::MediaAdvisor::Analyze(thin_sweep_vid.string());
+    const auto rep_deep = openscopy::MediaAdvisor::Analyze(deep_3d_sweep_vid.string());
+    const auto rep_flat = openscopy::MediaAdvisor::Analyze(flat_static_vid.string());
+    const auto rep_move = openscopy::MediaAdvisor::Analyze(moving_scene_vid.string());
     Check(rep_thin.ok && rep_thin.pipeline_plan.recon_mode == "focus_stack",
           "MediaAdvisor detects steady thin-specimen Z-sweep as focus_stack",
           rep_thin.pipeline_plan.recon_mode);
@@ -1507,7 +1507,7 @@ void TestMediaAdvisorAndSharedCApi() {
     cv::imwrite((mixed_dir / "02_b.png").string(), cv::Mat(1080, 608, CV_8UC3, cv::Scalar(110, 130, 150)));
     cv::imwrite((mixed_dir / "03_c.png").string(), cv::Mat(720, 720, CV_8UC3, cv::Scalar(100, 120, 140)));
     cv::imwrite((mixed_dir / "04_d.png").string(), cv::Mat(958, 720, CV_8UC3, cv::Scalar(90, 110, 130)));
-    const auto rep_mixed = openscope::MediaAdvisor::Analyze(mixed_dir.string());
+    const auto rep_mixed = openscopy::MediaAdvisor::Analyze(mixed_dir.string());
     Check(rep_mixed.ok && rep_mixed.frame_count == 4,
           "MediaAdvisor handles mixed-resolution image folder without throwing");
     int32_t mwritten = 0;
@@ -1552,7 +1552,7 @@ int main() {
   TestMediaAdvisorAndSharedCApi();
 
   if (g_failures == 0) {
-    std::cout << "\nALL OPENSCOPE CORE TESTS PASSED.\n";
+    std::cout << "\nALL OPENSCOPY CORE TESTS PASSED.\n";
     return 0;
   }
   std::cerr << "\nTESTS FAILED: " << g_failures << "\n";

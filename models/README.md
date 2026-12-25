@@ -1,4 +1,4 @@
-# OpenScope Models Directory
+# OpenScopy Models Directory
 
 本目录用于本地开发与自动化验证期间存放模型包，**所有 ONNX 模型权重包均被 `.gitignore` 忽略，不随开源代码库直接提交**（CI 通过 GitHub Release 资产包按需拉取；测试金标图位于 `data/golden_v5/`）。
 
@@ -16,4 +16,4 @@ models/
 
 ## 授权合规门禁
 
-当模型包 `model_manifest.json` 标记 `commercial_ok: false` 或包含 `AGPL-3.0` 许可声明时，开启 `OPENSCOPE_COMMERCIAL_BUILD=ON` 编译的商业发行构建会自动拒绝加载该模型包（返回 `OS_ERR_LICENSE_BLOCKED`）。
+当模型包 `model_manifest.json` 标记 `commercial_ok: false` 或包含 `AGPL-3.0` 许可声明时，开启 `OPENSCOPY_COMMERCIAL_BUILD=ON` 编译的商业发行构建会自动拒绝加载该模型包（返回 `OS_ERR_LICENSE_BLOCKED`）。

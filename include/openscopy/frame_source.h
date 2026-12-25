@@ -7,7 +7,7 @@
 #include <opencv2/core.hpp>
 #include <opencv2/videoio.hpp>
 
-namespace openscope {
+namespace openscopy {
 
 struct VideoMetadata {
   int width = 0;
@@ -81,4 +81,4 @@ class ImageSequenceSource final : public IFrameSource {
   double global_high_ = 65535.0;
 };
 
-}  // namespace openscope
+}  // namespace openscopy

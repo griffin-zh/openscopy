@@ -6,7 +6,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:path/path.dart' as p;
 
-import '../ffi/openscope_engine.dart';
+import '../ffi/openscopy_engine.dart';
 import '../models/triage_models.dart';
 import '../state/live_color_matrix.dart';
 import '../state/workbench_controller.dart';

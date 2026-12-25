@@ -43,7 +43,7 @@ void showArtifactGuideDialog(BuildContext context) {
             ),
             const SizedBox(height: 4),
             const Text(
-              '合规声明：OpenScope 仅用于科普显微观察与图像处理，严禁用于人体体液、寄生虫等临床医疗诊断。',
+              '合规声明：OpenScopy 仅用于科普显微观察与图像处理，严禁用于人体体液、寄生虫等临床医疗诊断。',
               style: TextStyle(fontSize: 12, color: Color(0xFFFBBF24)),
             ),
           ],

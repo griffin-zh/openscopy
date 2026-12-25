@@ -5,31 +5,31 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
-import 'package:openscope_studio/ffi/openscope_engine.dart';
-import 'package:openscope_studio/main.dart';
-import 'package:openscope_studio/models/calibration_profile.dart';
-import 'package:openscope_studio/models/media_tree_node.dart';
-import 'package:openscope_studio/state/workbench_controller.dart';
+import 'package:openscopy_studio/ffi/openscopy_engine.dart';
+import 'package:openscopy_studio/main.dart';
+import 'package:openscopy_studio/models/calibration_profile.dart';
+import 'package:openscopy_studio/models/media_tree_node.dart';
+import 'package:openscopy_studio/state/workbench_controller.dart';
 
-// Full UI + Native FFI + Real-Time Stabilized ML ROI Stress Test over openscope/data.
+// Full UI + Native FFI + Real-Time Stabilized ML ROI Stress Test over openscopy/data.
 void main() {
   testWidgets(
-      'UI stress suite: recursive tree scan, rapid preemptive video switching, and live ML ROI stability across openscope/data',
+      'UI stress suite: recursive tree scan, rapid preemptive video switching, and live ML ROI stability across openscopy/data',
       (WidgetTester tester) async {
     tester.view.physicalSize = const Size(1520, 940);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
 
     final env = Platform.environment;
-    final repoOpenscope = p.normalize(p.join(Directory.current.path, '..'));
-    final defaultDataDir = p.join(repoOpenscope, 'data');
-    final modelDir = env['OPENSCOPE_STRESS_MODEL_DIR'] ??
-        p.join(repoOpenscope, 'models', 'v5_acc_1024');
+    final repoOpenscopy = p.normalize(p.join(Directory.current.path, '..'));
+    final defaultDataDir = p.join(repoOpenscopy, 'data');
+    final modelDir = env['OPENSCOPY_STRESS_MODEL_DIR'] ??
+        p.join(repoOpenscopy, 'models', 'v5_acc_1024');
 
-    final ownedTmp = (env['OPENSCOPE_STRESS_WORKDIR'] ?? '').isEmpty;
+    final ownedTmp = (env['OPENSCOPY_STRESS_WORKDIR'] ?? '').isEmpty;
     final workDir = !ownedTmp
-        ? (Directory(env['OPENSCOPE_STRESS_WORKDIR']!)..createSync(recursive: true))
-        : Directory.systemTemp.createTempSync('openscope_ui_stress_round_');
+        ? (Directory(env['OPENSCOPY_STRESS_WORKDIR']!)..createSync(recursive: true))
+        : Directory.systemTemp.createTempSync('openscopy_ui_stress_round_');
     if (ownedTmp) {
       addTearDown(() async {
         for (var i = 0; i < 10; i++) {
@@ -43,8 +43,8 @@ void main() {
       });
     }
 
-    // Use real openscope/data when videos exist; otherwise synthesize valid multi-folder fixtures for clean CI.
-    var targetDataDir = env['OPENSCOPE_STRESS_DATA_DIR'] ?? defaultDataDir;
+    // Use real openscopy/data when videos exist; otherwise synthesize valid multi-folder fixtures for clean CI.
+    var targetDataDir = env['OPENSCOPY_STRESS_DATA_DIR'] ?? defaultDataDir;
     var usingRealDataset = false;
     final scannedReal = MediaTreeNode.scanDirectory(targetDataDir);
     if (scannedReal != null &&
@@ -57,7 +57,7 @@ void main() {
       targetDataDir = synthRoot.path;
     }
 
-    final engine = NativeOpenScopeEngine();
+    final engine = NativeOpenScopyEngine();
     expect(engine.isAvailable, isTrue, reason: 'Missing native DLL at ${engine.libraryPath}');
 
     final controller = WorkbenchController(
@@ -69,7 +69,7 @@ void main() {
     );
 
     await tester.pumpWidget(
-      OpenScopeStudioApp(controller: controller, enableEmbeddedVideoPlayer: false),
+      OpenScopyStudioApp(controller: controller, enableEmbeddedVideoPlayer: false),
     );
 
     // Phase 1: Recursive directory tree import & smart _seq folder aggregation check.
@@ -214,7 +214,7 @@ void main() {
     final maxSwitchMs = switchLatenciesMs.reduce((a, b) => a > b ? a : b);
     expect(maxSwitchMs, lessThan(50.0));
 
-    final reportPath = env['OPENSCOPE_STRESS_REPORT_JSON'] ??
+    final reportPath = env['OPENSCOPY_STRESS_REPORT_JSON'] ??
         p.join(workDir.path, 'ui_stress_round_report.json');
     File(reportPath)
       ..parent.createSync(recursive: true)
@@ -250,8 +250,8 @@ Future<void> _buildSyntheticStressDataset(String rootPath) async {
   for (var i = 0; i < 10; i++) {
     File(p.join(seqDir.path, 'frame_0$i.png')).writeAsBytesSync(pngBytes);
   }
-  // Use openscope_c_api timelapse builder to synthesize a real playable .mp4 from the 10 PNG frames!
-  final engine = NativeOpenScopeEngine();
+  // Use openscopy_c_api timelapse builder to synthesize a real playable .mp4 from the 10 PNG frames!
+  final engine = NativeOpenScopyEngine();
   final vidDir = Directory(p.join(rootPath, '02_video_samples'))..createSync(recursive: true);
   await engine.buildTimelapse(
     inputPath: seqDir.path,

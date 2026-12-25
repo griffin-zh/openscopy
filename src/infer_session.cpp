@@ -1,4 +1,4 @@
-#include "openscope/infer_session.h"
+#include "openscopy/infer_session.h"
 
 #include <algorithm>
 #include <cctype>
@@ -7,14 +7,14 @@
 #include <sstream>
 #include <thread>
 
-#ifdef OPENSCOPE_WITH_ORT
+#ifdef OPENSCOPY_WITH_ORT
 #include <onnxruntime_cxx_api.h>
-#if defined(_WIN32) && defined(OPENSCOPE_ORT_HAS_DML)
+#if defined(_WIN32) && defined(OPENSCOPY_ORT_HAS_DML)
 #include <dml_provider_factory.h>
 #endif
 #endif
 
-namespace openscope {
+namespace openscopy {
 
 namespace {
 
@@ -33,7 +33,7 @@ std::string ToLower(std::string s) {
 
 // Deterministic fault-injection hook for fallback verification (disabled unless env var is set).
 bool IsInjectedFailure(ExecutionProviderKind kind) {
-  const char* env = std::getenv("OPENSCOPE_ORT_FAIL_EP");
+  const char* env = std::getenv("OPENSCOPY_ORT_FAIL_EP");
   if (!env || env[0] == '\0') return false;
   std::string token;
   if (kind == ExecutionProviderKind::kDirectML) token = "dml";
@@ -49,10 +49,10 @@ bool IsInjectedFailure(ExecutionProviderKind kind) {
   return false;
 }
 
-#ifdef OPENSCOPE_WITH_ORT
+#ifdef OPENSCOPY_WITH_ORT
 // Process-wide immortal singleton Env avoids duplicate ORT pools and DLL_PROCESS_DETACH teardown races.
 Ort::Env& SharedOrtEnv() {
-  static Ort::Env* env = new Ort::Env(ORT_LOGGING_LEVEL_WARNING, "openscope_ort");
+  static Ort::Env* env = new Ort::Env(ORT_LOGGING_LEVEL_WARNING, "openscopy_ort");
   return *env;
 }
 
@@ -78,7 +78,7 @@ struct InferSession::Impl {
   std::vector<TensorSpec> inputs;
   std::vector<TensorSpec> outputs;
 
-#ifdef OPENSCOPE_WITH_ORT
+#ifdef OPENSCOPY_WITH_ORT
   std::unique_ptr<Ort::Session> session;
   Ort::MemoryInfo mem_info{Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault)};
   std::vector<std::string> input_names;
@@ -90,16 +90,16 @@ struct InferSession::Impl {
     if (pref == DevicePreference::kCpu) return {ExecutionProviderKind::kCpu};
     std::vector<ExecutionProviderKind> chain;
 #if defined(_WIN32)
-#if defined(OPENSCOPE_ORT_HAS_DML)
+#if defined(OPENSCOPY_ORT_HAS_DML)
     chain.push_back(ExecutionProviderKind::kDirectML);
 #endif
-#if defined(OPENSCOPE_ORT_HAS_CUDA)
+#if defined(OPENSCOPY_ORT_HAS_CUDA)
     chain.push_back(ExecutionProviderKind::kCuda);
 #endif
 #elif defined(__APPLE__)
     chain.push_back(ExecutionProviderKind::kCoreML);
 #else
-#if defined(OPENSCOPE_ORT_HAS_CUDA)
+#if defined(OPENSCOPY_ORT_HAS_CUDA)
     chain.push_back(ExecutionProviderKind::kCuda);
 #endif
 #endif
@@ -109,7 +109,7 @@ struct InferSession::Impl {
 
   bool TryCreateForProvider(ExecutionProviderKind kind, std::string& fail_reason) {
     if (IsInjectedFailure(kind)) {
-      fail_reason = ProviderToString(kind) + ": injected failure via OPENSCOPE_ORT_FAIL_EP";
+      fail_reason = ProviderToString(kind) + ": injected failure via OPENSCOPY_ORT_FAIL_EP";
       return false;
     }
 
@@ -119,7 +119,7 @@ struct InferSession::Impl {
       opts.SetIntraOpNumThreads(ResolveIntraThreads(cfg.intra_op_threads));
 
       if (kind == ExecutionProviderKind::kDirectML) {
-#if defined(_WIN32) && defined(OPENSCOPE_ORT_HAS_DML)
+#if defined(_WIN32) && defined(OPENSCOPY_ORT_HAS_DML)
         // DirectML requires sequential execution and disabled mem-pattern to avoid D3D12 crashes.
         opts.DisableMemPattern();
         opts.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
@@ -140,7 +140,7 @@ struct InferSession::Impl {
         return false;
 #endif
       } else if (kind == ExecutionProviderKind::kCuda) {
-#if defined(OPENSCOPE_ORT_HAS_CUDA)
+#if defined(OPENSCOPY_ORT_HAS_CUDA)
         if (!HasAvailableProvider("CUDAExecutionProvider")) {
           fail_reason = "CUDA: provider not registered in ORT binary";
           return false;
@@ -267,7 +267,7 @@ InferSession::InferSession(InferSession&&) noexcept = default;
 InferSession& InferSession::operator=(InferSession&&) noexcept = default;
 
 bool InferSession::IsOrtEnabled() {
-#ifdef OPENSCOPE_WITH_ORT
+#ifdef OPENSCOPY_WITH_ORT
   return true;
 #else
   return false;
@@ -295,7 +295,7 @@ bool InferSession::Create(const std::string& onnx_path_utf8,
   Destroy();
   impl_->model_path_utf8 = onnx_path_utf8;
   impl_->cfg = cfg;
-#ifdef OPENSCOPE_WITH_ORT
+#ifdef OPENSCOPY_WITH_ORT
   const auto chain = impl_->BuildCandidateChain(cfg.device_pref);
   for (auto kind : chain) {
     std::string reason;
@@ -307,13 +307,13 @@ bool InferSession::Create(const std::string& onnx_path_utf8,
 #else
   (void)onnx_path_utf8;
   (void)cfg;
-  if (err) *err = "ONNX Runtime support disabled (build with -DOPENSCOPE_WITH_ORT=ON)";
+  if (err) *err = "ONNX Runtime support disabled (build with -DOPENSCOPY_WITH_ORT=ON)";
   return false;
 #endif
 }
 
 void InferSession::Destroy() {
-#ifdef OPENSCOPE_WITH_ORT
+#ifdef OPENSCOPY_WITH_ORT
   impl_->session.reset();
   impl_->input_names.clear();
   impl_->output_names.clear();
@@ -330,7 +330,7 @@ void InferSession::Destroy() {
 bool InferSession::Run(const std::vector<TensorView>& inputs,
                        std::vector<TensorBuffer>& outputs,
                        std::string* err) {
-#ifdef OPENSCOPE_WITH_ORT
+#ifdef OPENSCOPY_WITH_ORT
   if (!impl_->session) {
     if (err) *err = "Session not initialized";
     return false;
@@ -367,7 +367,7 @@ bool InferSession::Run(const std::vector<TensorView>& inputs,
 }
 
 bool InferSession::IsReady() const {
-#ifdef OPENSCOPE_WITH_ORT
+#ifdef OPENSCOPY_WITH_ORT
   return impl_->session != nullptr;
 #else
   return false;
@@ -394,4 +394,4 @@ std::string InferSession::FallbackReason() const {
 const std::vector<TensorSpec>& InferSession::Inputs() const { return impl_->inputs; }
 const std::vector<TensorSpec>& InferSession::Outputs() const { return impl_->outputs; }
 
-}  // namespace openscope
+}  // namespace openscopy

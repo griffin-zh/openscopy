@@ -1,4 +1,4 @@
-# OpenScope Studio — 产品与功能设计文档（教育类双方向规划 & 纯素材后处理规格）
+# OpenScopy Studio — 产品与功能设计文档（教育类双方向规划 & 纯素材后处理规格）
 
 > **文档状态**：LIVE（2026-12-22 补齐 · 与 Phase 0 代码实现及 `research/` 调研结论对齐）  
 > **上游依据**：`research/2026-12-03-AI显微镜调研报告.html`、`research/2026-12-19-显微镜app规划汇总：教育任务链与工业记录双轨评估.md`、`research/2026-12-20-教育爱好者显微镜app调研：Foldscope对标与任务链空白.md`、`research/2026-12-22-教育类显微镜全量子分类深度数据分析报告.md`  
@@ -28,14 +28,14 @@
 
 ## 1. 教育类显微镜 App 双方向定位与边界对照
 
-| 维度 | 方向 1：软硬件联动协同（采集交互与功能增强） | 方向 2：纯素材离线后处理（OpenScope 首发） |
+| 维度 | 方向 1：软硬件联动协同（采集交互与功能增强） | 方向 2：纯素材离线后处理（OpenScopy 首发） |
 |---|---|---|
 | **输入源形态** | 实时硬件流：USB 免驱相机、ToupTek/C-mount 相机、手机对目镜实时取景、电动 Z 轴控制闭环 | 离线素材文件：本地显微视频（MP4/MOV）、单图、连拍序列、可选空视野平场参考图 |
 | **核心解决痛点** | 手机自动切微距镜头、曝光闪烁、40x/100x 对焦难与顶碎玻片、聚光镜调光误区、消费入门档普遍无自动对焦（¥228–¥2,000 参照机缺失） | 拍完素材满屏黑圈/灰尘/偏色/手抖、扫焦视频无法一键堆叠、桌面工具收费或门槛过高（Helicon/ImageJ）、缺乏真实微米比例尺 |
 | **覆盖社区人群** | 计划购机/已购 USB 相机/电动 Z 轴改造极客（10.1% 专用相机 + 4.3% DIY 改装 + 未来自有硬件买家） | 全部已有拍摄能力的存量爱好者（51.8% 手机对目镜 + 33.2% 微单/单反 + 10.1% 专用相机，覆盖 **>95%** 创作者） |
 | **核心功能集合** | ① **UVC 标准免驱优先** + macOS（Apple Silicon）/移动端原生支持（避开 AmScope/Dino-Lite 驱动黑屏坑）；<br>② 相机参数锁定（主摄/曝光/白平衡）与实时对焦峰值；<br>③ **Real-Time EDF（边拧微调焦边实时堆叠）与 Live Stitching（带红/黄/绿追踪框的手动移台实时拼图）**；<br>④ 软件自动对焦（判焦 + 电动 Z 轴步进控制）与自动扫焦采集；<br>⑤ 实时空视野平场、30 秒光学排障向导，并预留未来自有硬件的自动倍率上报（类 AMR）与分区 LED 控光（类 FLC）接口 | ① 素材自动体检（黑圈/扫焦/活体路由）；<br>② 目镜黑圈自动裁剪 + 双轨平场/自动白平衡/暗场去噪；<br>③ 扫焦视频一键焦点堆叠（PMax/DMap + 深度图）；<br>④ 活体视频稳像 + 延时加速 + **单键零弹窗秒录**；<br>⑤ **跨分辨率/缩放自动换算**的诚实微米比例尺 + **内嵌元数据** + 前后对比图/参数海报外发；<br>⑥ 可选水样活体 AI 初筛与 7 日任务链 |
 | **工程与推广门槛** | 需处理多厂商相机驱动/协议差异、移动端外设权限、电动 Z 轴串口协议，验证周期长 | 纯软件、零驱动、零外设依赖，用户拖入一段已有视频 10 秒即可看到效果对比 |
-| **共用的底层资产** | 两者共享同一套 `openscope_core`（`MicroIsp` / `FocusStacker` / `LiveStabilizer` / `ScaleBar` / 标定预设 / ONNX 推理槽），仅在最前端帧源 `IFrameSource` 分叉 | 同左；方向 2 在 Phase 0 先把全部画质、稳像、堆叠、标定算法打磨到实时吞吐（`≥60 fps`），方向 1 直接复用 |
+| **共用的底层资产** | 两者共享同一套 `openscopy_core`（`MicroIsp` / `FocusStacker` / `LiveStabilizer` / `ScaleBar` / 标定预设 / ONNX 推理槽），仅在最前端帧源 `IFrameSource` 分叉 | 同左；方向 2 在 Phase 0 先把全部画质、稳像、堆叠、标定算法打磨到实时吞吐（`≥60 fps`），方向 1 直接复用 |
 | **商业与战略角色** | 中长期主变现载体：建立软硬协同体验壁垒，承接自有快速自动对焦硬件与电动 Z 轴套件转化 | 短期低成本拉新与口碑入口：建立社区装机量、反虚标信任、测微台尺/光学滤片配套变现与合法样本数据飞轮 |
 
 ---
@@ -44,7 +44,7 @@
 
 ### 2.1 六大典型教育素材工况（对齐实拍验证集）
 
-产品功能严格围绕 `r/microscopy` 真实高频素材设计，而非实验室理想静态样张（对应 [openscope/data/manifest.json](../data/manifest.json) 的 6 类 27 条实拍素材）：
+产品功能严格围绕 `r/microscopy` 真实高频素材设计，而非实验室理想静态样张（对应 [openscopy/data/manifest.json](../data/manifest.json) 的 6 类 27 条实拍素材）：
 
 | 工况编号 | 素材类型 | 常见拍摄问题 | 期望一键产出 |
 |---|---|---|---|
@@ -152,14 +152,14 @@ flowchart TD
 
 | 功能模块 | 设计规格项 | Phase 0 代码落点（当前状态） | Phase 1/2 待建设项 |
 |---|---|---|---|
-| **帧源抽象** | 统一 `IFrameSource` 预留方向 1 | ✅ [frame_source.h](../include/openscope/frame_source.h)（`VideoFileSource` 已实现） | 方向 1：`UvcCameraSource`、ToupTek SDK 源、手机局域网扫码推流源、电动 Z 轴控制器 |
-| **F1 自动体检** | 元数据/黑圈/锐度曲线/扫焦路由判定 | ✅ [cli/main.cpp](../cli/main.cpp) `inspect` 子命令已落地 | 下沉为 `openscope_core` 独立 API + C ABI，供 UI 拖入素材后自动推荐工作流 |
-| **F2 目镜裁剪** | 圆视野检测与满幅防误裁 | ✅ [micro_isp.h](../include/openscope/micro_isp.h) `DetectEyepieceCircle` / `CropFrame` | UI 层支持手动微调圆心/半径与一键回退满幅 |
-| **F3 显微 ISP** | 参考平场（含污染拒绝）、盲平场、AWB、暗场去噪、对焦峰值 | ✅ [micro_isp.h](../include/openscope/micro_isp.h) `MicroIsp` 全套已落地 | 增加暗场/偏振专属保护预设、实时滑块参数调优 |
-| **F4 视频堆叠** | v3 6 阶段管线、4-DOF 配准、DIS 光流去重影、PMax/DMap、自动裁边 | ✅ [focus_stacker.h](../include/openscope/focus_stacker.h) + [openscope_c_api.h](../include/openscope/openscope_c_api.h) `os_stack_video` | GPU Compute Shader 加速 4K 实时预览；可选局部笔刷人工修正 |
-| **F5 稳像延时** | 相位相关稳像、等比缩放透传、延时抽帧 | ✅ [live_stabilizer.h](../include/openscope/live_stabilizer.h) + `os_enhance_video` | 支持长时间延时自动切片与帧率/目标时长设定 |
-| **F6 物理标定** | 诚实比例尺、未标定抑制、缩放误差 `<=1px`、参数角标 | ✅ [scale_bar.h](../include/openscope/scale_bar.h) + `os_scale_bar_pixels` | UI 两点测微台尺标定向导 + 多设备/物镜 JSON 预设持久化 |
-| **F7 导出对比** | PNG/MP4 输出、左右对比图、诊断包 | ✅ `openscope_cli` `--out / --compare / --preview / --dump-dir` | 跨平台薄展示壳（Flutter/Qt6）交互式拖拽对比滑杆与一键参数海报模板 |
+| **帧源抽象** | 统一 `IFrameSource` 预留方向 1 | ✅ [frame_source.h](../include/openscopy/frame_source.h)（`VideoFileSource` 已实现） | 方向 1：`UvcCameraSource`、ToupTek SDK 源、手机局域网扫码推流源、电动 Z 轴控制器 |
+| **F1 自动体检** | 元数据/黑圈/锐度曲线/扫焦路由判定 | ✅ [cli/main.cpp](../cli/main.cpp) `inspect` 子命令已落地 | 下沉为 `openscopy_core` 独立 API + C ABI，供 UI 拖入素材后自动推荐工作流 |
+| **F2 目镜裁剪** | 圆视野检测与满幅防误裁 | ✅ [micro_isp.h](../include/openscopy/micro_isp.h) `DetectEyepieceCircle` / `CropFrame` | UI 层支持手动微调圆心/半径与一键回退满幅 |
+| **F3 显微 ISP** | 参考平场（含污染拒绝）、盲平场、AWB、暗场去噪、对焦峰值 | ✅ [micro_isp.h](../include/openscopy/micro_isp.h) `MicroIsp` 全套已落地 | 增加暗场/偏振专属保护预设、实时滑块参数调优 |
+| **F4 视频堆叠** | v3 6 阶段管线、4-DOF 配准、DIS 光流去重影、PMax/DMap、自动裁边 | ✅ [focus_stacker.h](../include/openscopy/focus_stacker.h) + [openscopy_c_api.h](../include/openscopy/openscopy_c_api.h) `os_stack_video` | GPU Compute Shader 加速 4K 实时预览；可选局部笔刷人工修正 |
+| **F5 稳像延时** | 相位相关稳像、等比缩放透传、延时抽帧 | ✅ [live_stabilizer.h](../include/openscopy/live_stabilizer.h) + `os_enhance_video` | 支持长时间延时自动切片与帧率/目标时长设定 |
+| **F6 物理标定** | 诚实比例尺、未标定抑制、缩放误差 `<=1px`、参数角标 | ✅ [scale_bar.h](../include/openscopy/scale_bar.h) + `os_scale_bar_pixels` | UI 两点测微台尺标定向导 + 多设备/物镜 JSON 预设持久化 |
+| **F7 导出对比** | PNG/MP4 输出、左右对比图、诊断包 | ✅ `openscopy_cli` `--out / --compare / --preview / --dump-dir` | 跨平台薄展示壳（Flutter/Qt6）交互式拖拽对比滑杆与一键参数海报模板 |
 | **F8 插件与内容** | ONNX 水样初筛、医疗免责硬拦截、7 日任务链 | ⏳ 架构接口预留，尚未接入推理与 UI | 独立模型包加载器（校验 `commercial_ok`）、医疗拦截弹窗、伪影图鉴与任务链内容包 |
 
 ---
@@ -170,12 +170,12 @@ flowchart TD
 
 | 验收维度 | 验收项 | 量化判据 / 不变量 | 验证入口 |
 |---|---|---|---|
-| **平场安全与效果** | 污染参考图拦截 | 传入高纹理样本图时 `SetFlatFieldReference` 返回 `false` 且不污染内部状态 | `openscope_tests` (`TestFlatFieldRejectionAndCorrection`) |
-| **平场均匀化** | 暗角与灰尘抑制 | 干净带暗角+灰尘平场校正后背景亮度标准差下降 `>= 60%` | `openscope_tests` |
-| **目镜裁剪防误伤** | 圆视野定位 & 满幅保护 | 黑边圆视野圆心误差 `< 8 px`；满幅均匀画面必须返回 `valid = false` | `openscope_tests` (`TestEyepieceCircleDetection`) |
-| **焦点堆叠清晰度** | 倾斜样本景深扩展 | `PMax` 锐度增益 `>= 3.0x`，`DMap` 锐度增益 `>= 2.2x` 且产出有效深度图 | `openscope_tests` (`TestFocusStackTiltedSpecimenGain`) |
-| **堆叠鲁棒性** | 切镜/手抖/呼吸缩放/曝光闪烁/微移 | 尾段切镜不抢锚点；`±24 px` 手抖 + `3%` 缩放 + `±16%` 曝光闪烁下仍收敛；剧烈活体安全锁定或降级不产鬼影 | `openscope_tests` + `openscope/data/03_focus_stack` 实拍集 |
-| **诚实比例尺** | 未标定抑制 & 稳像联动精度 | `um_per_pixel <= 0` 时 `valid = false`；稳像缩放后比例尺长度误差 `<= 1 px` | `openscope_tests` + `os_scale_bar_pixels` |
-| **实时与离线性能** | 吞吐红线 | `720p/1080p` 实时 ISP + 稳像 `P95 <= 16.67 ms`；20 帧堆叠 `<= 3.0 s` | `openscope_cli bench` & `openscope_cli stack` |
-| **跨端边界** | C ABI 一致性 | 通过纯 C 接口调用堆叠/增强/比例尺与 C++ 核心结果一致 | `openscope_tests` |
-| **真实工况回归** | 6 大真实场景覆盖 | 在 `openscope/data/` 6 类 27 条实拍视频上无崩溃、对比图与指标均通过门禁 | `openscope_cli inspect / stack / enhance` 批跑脚本 |
+| **平场安全与效果** | 污染参考图拦截 | 传入高纹理样本图时 `SetFlatFieldReference` 返回 `false` 且不污染内部状态 | `openscopy_tests` (`TestFlatFieldRejectionAndCorrection`) |
+| **平场均匀化** | 暗角与灰尘抑制 | 干净带暗角+灰尘平场校正后背景亮度标准差下降 `>= 60%` | `openscopy_tests` |
+| **目镜裁剪防误伤** | 圆视野定位 & 满幅保护 | 黑边圆视野圆心误差 `< 8 px`；满幅均匀画面必须返回 `valid = false` | `openscopy_tests` (`TestEyepieceCircleDetection`) |
+| **焦点堆叠清晰度** | 倾斜样本景深扩展 | `PMax` 锐度增益 `>= 3.0x`，`DMap` 锐度增益 `>= 2.2x` 且产出有效深度图 | `openscopy_tests` (`TestFocusStackTiltedSpecimenGain`) |
+| **堆叠鲁棒性** | 切镜/手抖/呼吸缩放/曝光闪烁/微移 | 尾段切镜不抢锚点；`±24 px` 手抖 + `3%` 缩放 + `±16%` 曝光闪烁下仍收敛；剧烈活体安全锁定或降级不产鬼影 | `openscopy_tests` + `openscopy/data/03_focus_stack` 实拍集 |
+| **诚实比例尺** | 未标定抑制 & 稳像联动精度 | `um_per_pixel <= 0` 时 `valid = false`；稳像缩放后比例尺长度误差 `<= 1 px` | `openscopy_tests` + `os_scale_bar_pixels` |
+| **实时与离线性能** | 吞吐红线 | `720p/1080p` 实时 ISP + 稳像 `P95 <= 16.67 ms`；20 帧堆叠 `<= 3.0 s` | `openscopy_cli bench` & `openscopy_cli stack` |
+| **跨端边界** | C ABI 一致性 | 通过纯 C 接口调用堆叠/增强/比例尺与 C++ 核心结果一致 | `openscopy_tests` |
+| **真实工况回归** | 6 大真实场景覆盖 | 在 `openscopy/data/` 6 类 27 条实拍视频上无崩溃、对比图与指标均通过门禁 | `openscopy_cli inspect / stack / enhance` 批跑脚本 |
