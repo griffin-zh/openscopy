@@ -1,0 +1,39 @@
+# ============================================================
+# OpenScope Open-Source Repository .gitignore
+# ============================================================
+
+# Curated sample videos & image sequences (keep manifest.json only)
+/data/*
+!/data/manifest.json
+
+# Local ONNX model packages & golden dumps (keep schema README only)
+/models/*
+!/models/README.md
+
+# Prebuilt third-party SDKs (vcpkg, ONNX Runtime, DirectML, CUDA)
+/third_party/
+
+# C++ CMake build & test output directories
+/build/
+/build-*/
+/out/
+/test_results/
+CMakeUserPresets.json
+
+# Flutter Desktop Workstation build, ephemeral, and local stress reports
+/app/build/
+/app/.dart_tool/
+/app/windows/flutter/ephemeral/
+/app/test_results/
+
+# Scratch / ad-hoc local media & compiler artifacts
+/cli/*.mp4
+*.obj
+*.pdb
+*.tmp
+**/__pycache__/
+*.py[cod]
+
+# OS metadata
+.DS_Store
+Thumbs.db

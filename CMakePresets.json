@@ -1,0 +1,86 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "windows-installed-release",
+      "displayName": "Windows MSVC Ninja (vcpkg installed, Release, No ORT)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-installed",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_TOOLCHAIN_FILE": "D:/tools/vcpkg/scripts/buildsystems/vcpkg.cmake",
+        "VCPKG_MANIFEST_MODE": "OFF",
+        "VCPKG_TARGET_TRIPLET": "x64-windows",
+        "OPENSCOPE_WITH_ORT": "OFF"
+      }
+    },
+    {
+      "name": "windows-ort-directml-release",
+      "displayName": "Windows MSVC Ninja (ORT DirectML Default GPU + CPU fallback)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-ort-dml",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_TOOLCHAIN_FILE": "D:/tools/vcpkg/scripts/buildsystems/vcpkg.cmake",
+        "VCPKG_MANIFEST_MODE": "OFF",
+        "VCPKG_TARGET_TRIPLET": "x64-windows",
+        "OPENSCOPE_WITH_ORT": "ON",
+        "OPENSCOPE_ORT_FLAVOR": "directml",
+        "OPENSCOPE_ORT_ROOT": "${sourceDir}/third_party/onnxruntime-directml"
+      }
+    },
+    {
+      "name": "windows-ort-cuda-release",
+      "displayName": "Windows MSVC Ninja (ORT CUDA Optional GPU + CPU fallback)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-ort-cuda",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_TOOLCHAIN_FILE": "D:/tools/vcpkg/scripts/buildsystems/vcpkg.cmake",
+        "VCPKG_MANIFEST_MODE": "OFF",
+        "VCPKG_TARGET_TRIPLET": "x64-windows",
+        "OPENSCOPE_WITH_ORT": "ON",
+        "OPENSCOPE_ORT_FLAVOR": "cuda",
+        "OPENSCOPE_ORT_ROOT": "D:/work/dev/gridflow/3rd/prebuilt/x64-windows/onnxruntime-win-x64-gpu-1.23.2",
+        "OPENSCOPE_CUDA_RUNTIME_DIR": "D:/work/dev/gridflow/3rd/prebuilt/x64-windows/cuda-runtime-lib/release"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "windows-installed-release",
+      "configurePreset": "windows-installed-release"
+    },
+    {
+      "name": "windows-ort-directml-release",
+      "configurePreset": "windows-ort-directml-release"
+    },
+    {
+      "name": "windows-ort-cuda-release",
+      "configurePreset": "windows-ort-cuda-release"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "windows-installed-release",
+      "configurePreset": "windows-installed-release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "windows-ort-directml-release",
+      "configurePreset": "windows-ort-directml-release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "windows-ort-cuda-release",
+      "configurePreset": "windows-ort-cuda-release",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}

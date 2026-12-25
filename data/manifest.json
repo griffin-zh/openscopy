@@ -1,0 +1,742 @@
+{
+  "version": "2.0",
+  "source": "r/microscopy local kb (non-commercial test fixtures)",
+  "categories": {
+    "01_simple_isp": {
+      "zh": "Simple Micro-ISP 轻量级画质增强（明场/伪相衬/中低端视频还原）",
+      "count": 4,
+      "recommended_cli": "enhance --preset brightfield --um-per-px 0.45 --objective 40x --illum Brightfield",
+      "items": [
+        {
+          "rel_path": "01_simple_isp/01_1nm1u44_tardigrade_waving_at_you.mp4",
+          "size_mb": 5.25,
+          "ml_class": "",
+          "reddit_source": {
+            "subreddit": "r/microscopy",
+            "post_id": "1nm1u44",
+            "title": "Tardigrade Waving at You",
+            "flair": "Photo/Video Share",
+            "score": 2655
+          },
+          "inspect": {
+            "Resolution": "720x1280",
+            "FPS": "30.00",
+            "Frames": "1246",
+            "Eyepiece": "none (full frame)",
+            "Sharpness": "min=76.09 mean=265.33 max=1983.47 (sampled 63 frames)"
+          }
+        },
+        {
+          "rel_path": "01_simple_isp/02_1ng5u1i_tardigrades_up_close_microsc.mp4",
+          "size_mb": 6.38,
+          "ml_class": "",
+          "reddit_source": {
+            "subreddit": "r/microscopy",
+            "post_id": "1ng5u1i",
+            "title": "Tardigrades Up Close: Microscopic Life Revealed",
+            "flair": "Photo/Video Share",
+            "score": 1443
+          },
+          "inspect": {
+            "Resolution": "720x1280",
+            "FPS": "30.00",
+            "Frames": "879",
+            "Eyepiece": "none (full frame)",
+            "Sharpness": "min=0.00 mean=5705.07 max=48543.25 (sampled 63 frames)"
+          }
+        },
+        {
+          "rel_path": "01_simple_isp/03_1k857xl_i_found_my_first_ever_tardig.mp4",
+          "size_mb": 4.04,
+          "ml_class": "",
+          "reddit_source": {
+            "subreddit": "r/microscopy",
+            "post_id": "1k857xl",
+            "title": "I FOUND MY FIRST EVER TARDIGRADE!!!",
+            "flair": "Photo/Video Share",
+            "score": 1198
+          },
+          "inspect": {
+            "Resolution": "854x480",
+            "FPS": "30.00",
+            "Frames": "1056",
+            "Eyepiece": "none (full frame)",
+            "Sharpness": "min=1664.22 mean=2416.27 max=2925.10 (sampled 63 frames)"
+          }
+        },
+        {
+          "rel_path": "01_simple_isp/04_1m8yb9k_marine_tardigrades.mp4",
+          "size_mb": 7.22,
+          "ml_class": "",
+          "reddit_source": {
+            "subreddit": "r/microscopy",
+            "post_id": "1m8yb9k",
+            "title": "Marine tardigrades!",
+            "flair": "Photo/Video Share",
+            "score": 1114
+          },
+          "inspect": {
+            "Resolution": "720x1280",
+            "FPS": "30.00",
+            "Frames": "1868",
+            "Eyepiece": "none (full frame)",
+            "Sharpness": "min=4236.53 mean=6829.19 max=11969.48 (sampled 61 frames)"
+          }
+        }
+      ]
+    },
+    "02_eyepiece_crop": {
+      "zh": "手机对目镜圆黑边自动裁剪",
+      "count": 4,
+      "recommended_cli": "enhance --auto-crop --blind-flat --awb --stabilize",
+      "items": [
+        {
+          "rel_path": "02_eyepiece_crop/01_1vvde5q_my_first_tardigrade.mp4",
+          "size_mb": 4.84,
+          "ml_class": "",
+          "reddit_source": {
+            "subreddit": "r/microscopy",
+            "post_id": "1vvde5q",
+            "title": "my first tardigrade 🐣",
+            "flair": "Photo/Video Share",
+            "score": 276
+          },
+          "inspect": {
+            "Resolution": "720x1280",
+            "FPS": "30.00",
+            "Frames": "571",
+            "Eyepiece": "detected roi=588x588",
+            "Sharpness": "min=3090.35 mean=4215.76 max=4845.90 (sampled 64 frames)"
+          }
+        },
+        {
+          "rel_path": "02_eyepiece_crop/02_1wmf2m1_are_these_bacteria_lake_wate.mp4",
+          "size_mb": 4.81,
+          "ml_class": "",
+          "reddit_source": {
+            "subreddit": "r/microscopy",
+            "post_id": "1wmf2m1",
+            "title": "Are these bacteria?? Lake water sample through unilab microscope. Magnification 300x (3 x 100 digital Magnification)",
+            "flair": "ID Needed!",
+            "score": 165
+          },
+          "inspect": {
+            "Resolution": "720x1280",
+            "FPS": "30.00",
+            "Frames": "753",
+            "Eyepiece": "detected roi=712x740",
+            "Sharpness": "min=3525.61 mean=4961.73 max=5959.63 (sampled 63 frames)"
+          }
+        },
+        {
+          "rel_path": "02_eyepiece_crop/03_lq2wot_i_got_my_first_microscope_to.mp4",
+          "size_mb": 2.21,
+          "ml_class": "",
+          "reddit_source": {
+            "subreddit": "r/microscopy",
+            "post_id": "lq2wot",
+            "title": "I got my first microscope today for my b day!",
+            "flair": "",
+            "score": 143
+          },
+          "inspect": {
+            "Resolution": "608x1080",
+            "FPS": "30.00",
+            "Frames": "122",
+            "Eyepiece": "detected roi=482x482",
+            "Sharpness": "min=1353.35 mean=1857.39 max=1924.56 (sampled 61 frames)"
+          }
+        },
+        {
+          "rel_path": "02_eyepiece_crop/04_1y2talw_magnesium_sulfate_heptahydra.mp4",
+          "size_mb": 2.63,
+          "ml_class": "",
+          "reddit_source": {
+            "subreddit": "r/microscopy",
+            "post_id": "1y2talw",
+            "title": "Magnesium Sulfate Heptahydrate (Epsom Salt) Crystal Growth Timelapse",
+            "flair": "Photo/Video Share",
+            "score": 129
+          },
+          "inspect": {
+            "Resolution": "1280x720",
+            "FPS": "30.00",
+            "Frames": "432",
+            "Eyepiece": "detected roi=778x720",
+            "Sharpness": "min=2465.97 mean=4246.93 max=5921.67 (sampled 62 frames)"
+          }
+        }
+      ]
+    },
+    "03_focus_stack": {
+      "zh": "扫焦视频一键焦点堆叠",
+      "count": 5,
+      "recommended_cli": "stack --max-frames 20 --um-per-px 0.5 --objective 40x",
+      "items": [
+        {
+          "rel_path": "03_focus_stack/01_1tph0vj_pretty_pollen_or_medieval_ma.mp4",
+          "size_mb": 2.32,
+          "ml_class": "",
+          "visual_verified": true,
+          "specimen_note": "3D 带刺花粉多焦面扫掠（花粉顶面/赤道刺/底层同步拉清）",
+          "reddit_source": {
+            "subreddit": "r/microscopy",
+            "post_id": "1tph0vj",
+            "title": "Pretty pollen or medieval mace?",
+            "flair": "Photo/Video Share",
+            "score": 92
+          },
+          "inspect": {
+            "Resolution": "506x480",
+            "FPS": "30.00",
+            "Frames": "644",
+            "Eyepiece": "none (full frame)",
+            "Sharpness": "min=1481.92 mean=5311.10 max=7839.34 (sampled 25 frames)",
+            "FocusSweep": "YES (lp_drift=0.058, z_gain=1.61x)"
+          },
+          "stack_v3_pmax": {
+            "Stack Complete (PMax)": "",
+            "Frames read": "644 (blur dropped=0)",
+            "Keyframes fused": "20",
+            "Motion lock area": "0.1%",
+            "Valid ROI": "502x476",
+            "Fallback trigger": "NO",
+            "Best single sharp": "3529.63",
+            "Stacked sharp": "16007.96",
+            "Sharpness gain": "4.54x",
+            "Elapsed": "1619.96 ms"
+          },
+          "stack_v3_dmap": {
+            "Stack Complete (DMap)": "",
+            "Frames read": "644 (blur dropped=0)",
+            "Keyframes fused": "20",
+            "Motion lock area": "0.1%",
+            "Valid ROI": "502x476",
+            "Fallback trigger": "NO",
+            "Best single sharp": "3529.63",
+            "Stacked sharp": "8831.66",
+            "Sharpness gain": "2.50x",
+            "Elapsed": "1615.21 ms"
+          }
+        },
+        {
+          "rel_path": "03_focus_stack/02_1rke6wb_exploring_leaf_depth_with_my.mp4",
+          "size_mb": 5.06,
+          "ml_class": "",
+          "visual_verified": true,
+          "specimen_note": "AmScope T490 叶片多层细胞深度扫掠（上/中/下细胞壁与叶绿体全清）",
+          "reddit_source": {
+            "subreddit": "r/microscopy",
+            "post_id": "1rke6wb",
+            "title": "Exploring leaf depth with my new T490",
+            "flair": "Photo/Video Share",
+            "score": 10
+          },
+          "inspect": {
+            "Resolution": "1280x720",
+            "FPS": "30.00",
+            "Frames": "1486",
+            "Eyepiece": "none (full frame)",
+            "Sharpness": "min=413.32 mean=738.81 max=914.47 (sampled 25 frames)",
+            "FocusSweep": "YES (lp_drift=0.030, z_gain=1.43x)"
+          },
+          "stack_v3_pmax": {
+            "Stack Complete (PMax)": "",
+            "Frames read": "1486 (blur dropped=1)",
+            "Keyframes fused": "20",
+            "Motion lock area": "0.1%",
+            "Valid ROI": "1266x709",
+            "Fallback trigger": "NO",
+            "Best single sharp": "81.12",
+            "Stacked sharp": "291.96",
+            "Sharpness gain": "3.60x",
+            "Elapsed": "2347.43 ms"
+          },
+          "stack_v3_dmap": {
+            "Stack Complete (DMap)": "",
+            "Frames read": "1486 (blur dropped=1)",
+            "Keyframes fused": "20",
+            "Motion lock area": "0.1%",
+            "Valid ROI": "1266x709",
+            "Fallback trigger": "NO",
+            "Best single sharp": "81.12",
+            "Stacked sharp": "433.00",
+            "Sharpness gain": "5.34x",
+            "Elapsed": "2017.58 ms"
+          }
+        },
+        {
+          "rel_path": "03_focus_stack/03_u2agwv_diatoms_are_cool.mp4",
+          "size_mb": 6.03,
+          "ml_class": "",
+          "visual_verified": true,
+          "specimen_note": "多景深硅藻扫掠（主硅藻纹路 + 右上小硅藻 + 底部 3D 杂质全清）",
+          "reddit_source": {
+            "subreddit": "r/microscopy",
+            "post_id": "u2agwv",
+            "title": "Diatoms are cool",
+            "flair": "40x objective",
+            "score": 118
+          },
+          "inspect": {
+            "Resolution": "608x1080",
+            "FPS": "30.00",
+            "Frames": "329",
+            "Eyepiece": "none (full frame)",
+            "Sharpness": "min=661.52 mean=2457.48 max=3302.43 (sampled 26 frames)",
+            "FocusSweep": "YES (lp_drift=0.033, z_gain=1.64x)"
+          },
+          "stack_v3_pmax": {
+            "Stack Complete (PMax)": "",
+            "Frames read": "329 (blur dropped=1)",
+            "Keyframes fused": "20",
+            "Motion lock area": "0.0%",
+            "Valid ROI": "595x1060",
+            "Fallback trigger": "NO",
+            "Best single sharp": "1071.48",
+            "Stacked sharp": "3441.68",
+            "Sharpness gain": "3.21x",
+            "Elapsed": "1828.91 ms"
+          },
+          "stack_v3_dmap": {
+            "Stack Complete (DMap)": "",
+            "Frames read": "329 (blur dropped=1)",
+            "Keyframes fused": "20",
+            "Motion lock area": "0.0%",
+            "Valid ROI": "595x1060",
+            "Fallback trigger": "NO",
+            "Best single sharp": "1071.48",
+            "Stacked sharp": "1937.20",
+            "Sharpness gain": "1.81x",
+            "Elapsed": "1755.17 ms"
+          }
+        },
+        {
+          "rel_path": "03_focus_stack/04_1l7of7k_trichomes.mp4",
+          "size_mb": 2.68,
+          "ml_class": "",
+          "visual_verified": true,
+          "specimen_note": "植物毛状体大景深 3D 扫掠（顶部腺毛 + 中部/底部茎毛全清）",
+          "reddit_source": {
+            "subreddit": "r/microscopy",
+            "post_id": "1l7of7k",
+            "title": "Trichomes",
+            "flair": "Photo/Video Share",
+            "score": 49
+          },
+          "inspect": {
+            "Resolution": "720x1280",
+            "FPS": "30.00",
+            "Frames": "844",
+            "Eyepiece": "none (full frame)",
+            "Sharpness": "min=23.56 mean=362.82 max=920.49 (sampled 25 frames)",
+            "FocusSweep": "NO (lp_drift=0.207, z_gain=1.98x)"
+          },
+          "stack_v3_pmax": {
+            "Stack Complete (PMax)": "",
+            "Frames read": "844 (blur dropped=18)",
+            "Keyframes fused": "13",
+            "Motion lock area": "0.1%",
+            "Valid ROI": "706x1270",
+            "Fallback trigger": "NO",
+            "Best single sharp": "221.72",
+            "Stacked sharp": "934.69",
+            "Sharpness gain": "4.22x",
+            "Elapsed": "1811.23 ms"
+          },
+          "stack_v3_dmap": {
+            "Stack Complete (DMap)": "",
+            "Frames read": "844 (blur dropped=18)",
+            "Keyframes fused": "13",
+            "Motion lock area": "0.1%",
+            "Valid ROI": "706x1270",
+            "Fallback trigger": "NO",
+            "Best single sharp": "221.72",
+            "Stacked sharp": "1008.98",
+            "Sharpness gain": "4.55x",
+            "Elapsed": "1773.68 ms"
+          }
+        },
+        {
+          "rel_path": "03_focus_stack/05_1latg8y_golden_teacher_spores_1000x_.mp4",
+          "size_mb": 1.25,
+          "ml_class": "",
+          "visual_verified": true,
+          "specimen_note": "1000x 真菌孢子极浅景深多层扫掠（全视野上下层孢子同步清晰）",
+          "reddit_source": {
+            "subreddit": "r/microscopy",
+            "post_id": "1latg8y",
+            "title": "Golden Teacher Spores 1000x Magnification",
+            "flair": "Photo/Video Share",
+            "score": 64
+          },
+          "inspect": {
+            "Resolution": "720x720",
+            "FPS": "30.00",
+            "Frames": "554",
+            "Eyepiece": "none (full frame)",
+            "Sharpness": "min=410.83 mean=767.51 max=942.37 (sampled 25 frames)",
+            "FocusSweep": "NO (lp_drift=0.031, z_gain=1.03x)"
+          },
+          "stack_v3_pmax": {
+            "Stack Complete (PMax)": "",
+            "Frames read": "554 (blur dropped=0)",
+            "Keyframes fused": "20",
+            "Motion lock area": "0.0%",
+            "Valid ROI": "715x712",
+            "Fallback trigger": "NO",
+            "Best single sharp": "126.27",
+            "Stacked sharp": "261.51",
+            "Sharpness gain": "2.07x",
+            "Elapsed": "1816.98 ms"
+          },
+          "stack_v3_dmap": {
+            "Stack Complete (DMap)": "",
+            "Frames read": "554 (blur dropped=0)",
+            "Keyframes fused": "20",
+            "Motion lock area": "0.0%",
+            "Valid ROI": "715x712",
+            "Fallback trigger": "NO",
+            "Best single sharp": "126.27",
+            "Stacked sharp": "230.84",
+            "Sharpness gain": "1.83x",
+            "Elapsed": "1797.12 ms"
+          }
+        }
+      ]
+    },
+    "04_darkfield_polarized": {
+      "zh": "暗场与偏振光视频增强",
+      "count": 5,
+      "recommended_cli": "enhance --darkfield --stabilize --um-per-px 0.5 --objective 20x --illum Darkfield",
+      "items": [
+        {
+          "rel_path": "04_darkfield_polarized/01_1u3mdy9_reflected_rheinberg_tardigra.mp4",
+          "size_mb": 5.07,
+          "ml_class": "",
+          "reddit_source": {
+            "subreddit": "r/microscopy",
+            "post_id": "1u3mdy9",
+            "title": "Reflected Rheinberg tardigrade",
+            "flair": "Photo/Video Share",
+            "score": 207
+          },
+          "inspect": {
+            "Resolution": "720x1280",
+            "FPS": "30.00",
+            "Frames": "825",
+            "Eyepiece": "none (full frame)",
+            "Sharpness": "min=1802.97 mean=11503.98 max=13586.30 (sampled 64 frames)"
+          }
+        },
+        {
+          "rel_path": "04_darkfield_polarized/02_1xfmvh3_making_initial_tests_with_da.mp4",
+          "size_mb": 7.05,
+          "ml_class": "",
+          "reddit_source": {
+            "subreddit": "r/microscopy",
+            "post_id": "1xfmvh3",
+            "title": "Making initial tests with darkfield and led light. A copepod doing somersaults.",
+            "flair": "Photo/Video Share",
+            "score": 144
+          },
+          "inspect": {
+            "Resolution": "720x958",
+            "FPS": "30.00",
+            "Frames": "1208",
+            "Eyepiece": "none (full frame)",
+            "Sharpness": "min=3.28 mean=1041.54 max=2374.27 (sampled 61 frames)"
+          }
+        },
+        {
+          "rel_path": "04_darkfield_polarized/03_n6rtig_an_experiment_in_laser_light.mp4",
+          "size_mb": 4.49,
+          "ml_class": "",
+          "reddit_source": {
+            "subreddit": "r/microscopy",
+            "post_id": "n6rtig",
+            "title": "An experiment in laser lighting [hydras, oblique green laser light]",
+            "flair": "",
+            "score": 126
+          },
+          "inspect": {
+            "Resolution": "1280x720",
+            "FPS": "30.00",
+            "Frames": "469",
+            "Eyepiece": "none (full frame)",
+            "Sharpness": "min=950.94 mean=8287.34 max=13740.37 (sampled 67 frames)"
+          }
+        },
+        {
+          "rel_path": "04_darkfield_polarized/04_1qg15dz_rotifer_in_semi_darkfield.mp4",
+          "size_mb": 7.11,
+          "ml_class": "",
+          "reddit_source": {
+            "subreddit": "r/microscopy",
+            "post_id": "1qg15dz",
+            "title": "Rotifer in Semi-darkfield",
+            "flair": "Photo/Video Share",
+            "score": 121
+          },
+          "inspect": {
+            "Resolution": "720x1280",
+            "FPS": "30.00",
+            "Frames": "984",
+            "Eyepiece": "none (full frame)",
+            "Sharpness": "min=79.40 mean=535.66 max=1617.25 (sampled 62 frames)"
+          }
+        },
+        {
+          "rel_path": "04_darkfield_polarized/05_wei74a_vitamin_c_crystals_shifting_.mp4",
+          "size_mb": 6.8,
+          "ml_class": "",
+          "reddit_source": {
+            "subreddit": "r/microscopy",
+            "post_id": "wei74a",
+            "title": "Vitamin-C crystals shifting under the lighting as I rotate the polarizing filter",
+            "flair": "10x objective",
+            "score": 119
+          },
+          "inspect": {
+            "Resolution": "960x720",
+            "FPS": "30.00",
+            "Frames": "729",
+            "Eyepiece": "none (full frame)",
+            "Sharpness": "min=33426.70 mean=35588.06 max=36188.09 (sampled 61 frames)"
+          }
+        }
+      ]
+    },
+    "05_water_id_ml": {
+      "zh": "水样微生物多帧识别（对齐 ML 10大类）",
+      "count": 5,
+      "recommended_cli": "enhance --blind-flat --awb --stabilize --um-per-px 0.5 --objective 40x",
+      "items": [
+        {
+          "rel_path": "05_water_id_ml/01_iihoqw_some_type_of_rotifer_i_think.mp4",
+          "size_mb": 3.96,
+          "ml_class": "rotifer",
+          "reddit_source": {
+            "subreddit": "r/microscopy",
+            "post_id": "iihoqw",
+            "title": "Some type of rotifer (I think) seems to defy the laws of physics. Twitches and moves faster than is even visible. Is this normal?",
+            "flair": "",
+            "score": 613
+          },
+          "inspect": {
+            "Resolution": "608x1080",
+            "FPS": "30.00",
+            "Frames": "215",
+            "Eyepiece": "detected roi=516x620",
+            "Sharpness": "min=703.99 mean=881.05 max=1009.88 (sampled 72 frames)"
+          }
+        },
+        {
+          "rel_path": "05_water_id_ml/02_1rhbtc8_stentor.mp4",
+          "size_mb": 4.5,
+          "ml_class": "ciliate",
+          "reddit_source": {
+            "subreddit": "r/microscopy",
+            "post_id": "1rhbtc8",
+            "title": "Stentor",
+            "flair": "Photo/Video Share",
+            "score": 511
+          },
+          "inspect": {
+            "Resolution": "720x1280",
+            "FPS": "30.00",
+            "Frames": "590",
+            "Eyepiece": "none (full frame)",
+            "Sharpness": "min=21834.42 mean=22766.31 max=23559.01 (sampled 66 frames)"
+          }
+        },
+        {
+          "rel_path": "05_water_id_ml/03_1oq0r1l_nematode_polarized.mp4",
+          "size_mb": 2.82,
+          "ml_class": "nematode",
+          "reddit_source": {
+            "subreddit": "r/microscopy",
+            "post_id": "1oq0r1l",
+            "title": "Nematode (Polarized)",
+            "flair": "Photo/Video Share",
+            "score": 242
+          },
+          "inspect": {
+            "Resolution": "720x1280",
+            "FPS": "30.00",
+            "Frames": "479",
+            "Eyepiece": "none (full frame)",
+            "Sharpness": "min=0.00 mean=7577.48 max=10506.57 (sampled 69 frames)"
+          }
+        },
+        {
+          "rel_path": "05_water_id_ml/04_1m1o2ic_belly_full_of_diatoms.mp4",
+          "size_mb": 6.45,
+          "ml_class": "algae_diatom",
+          "reddit_source": {
+            "subreddit": "r/microscopy",
+            "post_id": "1m1o2ic",
+            "title": "Belly full of diatoms!",
+            "flair": "Photo/Video Share",
+            "score": 213
+          },
+          "inspect": {
+            "Resolution": "720x1280",
+            "FPS": "30.00",
+            "Frames": "1346",
+            "Eyepiece": "none (full frame)",
+            "Sharpness": "min=691.15 mean=1241.98 max=2091.66 (sampled 62 frames)"
+          }
+        },
+        {
+          "rel_path": "05_water_id_ml/05_1nz4ymx_rotifer_and_amoeba.mp4",
+          "size_mb": 5.85,
+          "ml_class": "amoeba_flagellate",
+          "reddit_source": {
+            "subreddit": "r/microscopy",
+            "post_id": "1nz4ymx",
+            "title": "Rotifer and Amoeba",
+            "flair": "Photo/Video Share",
+            "score": 234
+          },
+          "inspect": {
+            "Resolution": "720x1280",
+            "FPS": "30.00",
+            "Frames": "1146",
+            "Eyepiece": "none (full frame)",
+            "Sharpness": "min=1580.88 mean=1705.35 max=1943.93 (sampled 61 frames)"
+          }
+        }
+      ]
+    },
+    "06_timelapse_scale": {
+      "zh": "长时延时摄影素材（分钟级连续原视频 + 小时级原始帧序列）与比例尺封装",
+      "count": 6,
+      "recommended_cli": "timelapse --input <video_or_seq_dir> --out out.mp4",
+      "items": [
+        {
+          "rel_path": "06_timelapse_scale/01_14r59rc_ciliate_divides_6m20s_raw.mp4",
+          "input_type": "raw_long_video",
+          "duration_seconds": 380.0,
+          "duration_human": "6.33 min",
+          "size_mb": 67.08,
+          "note": "6.33 min (380s, 11399 frames @ 30fps) raw ciliate division video",
+          "source": {
+            "origin": "r/microscopy",
+            "post_id": "14r59rc",
+            "title": "Ciliate divides",
+            "flair": "Unknown magnification",
+            "score": 18
+          },
+          "inspect": {
+            "Resolution": "608x1080",
+            "FPS": "30.00",
+            "Frames": "11399",
+            "Eyepiece": "none (full frame)",
+            "Sharpness": "min=259.18 mean=1210.30 max=2703.07 (sampled 25 frames)",
+            "FocusSweep": "NO (lp_drift=0.605, z_gain=1.45x)"
+          }
+        },
+        {
+          "rel_path": "06_timelapse_scale/02_1fh92hz_pondwater_5m37s_raw.mp4",
+          "input_type": "raw_long_video",
+          "duration_seconds": 337.1,
+          "duration_human": "5.62 min",
+          "size_mb": 53.99,
+          "note": "5.62 min (337s, 10114 frames @ 30fps) raw pondwater oblique/darkfield video",
+          "source": {
+            "origin": "r/microscopy",
+            "post_id": "1fh92hz",
+            "title": "Pondwater mix - glassy Kristiansen 5mins",
+            "flair": "Photo/Video Share",
+            "score": 9
+          },
+          "inspect": {
+            "Resolution": "1280x720",
+            "FPS": "30.00",
+            "Frames": "10114",
+            "Eyepiece": "none (full frame)",
+            "Sharpness": "min=127.13 mean=2969.35 max=7068.37 (sampled 25 frames)",
+            "FocusSweep": "NO (lp_drift=0.589, z_gain=1.60x)"
+          }
+        },
+        {
+          "rel_path": "06_timelapse_scale/03_7x2kpr_water_bear_10m49s_raw.mp4",
+          "input_type": "raw_long_video",
+          "duration_seconds": 648.7,
+          "duration_human": "10.81 min",
+          "size_mb": 133.33,
+          "note": "10.81 min (649s, 19460 frames @ 30fps) raw tardigrade long-duration stress video",
+          "source": {
+            "origin": "r/microscopy",
+            "post_id": "7x2kpr",
+            "title": "Water bear trying to swim around 10/0.25",
+            "flair": "",
+            "score": 2
+          },
+          "inspect": {
+            "Resolution": "960x720",
+            "FPS": "30.00",
+            "Frames": "19460",
+            "Eyepiece": "none (full frame)",
+            "Sharpness": "min=210.85 mean=432.62 max=905.91 (sampled 25 frames)",
+            "FocusSweep": "NO (lp_drift=0.235, z_gain=1.88x)"
+          }
+        },
+        {
+          "rel_path": "06_timelapse_scale/04_ctc_phc_u373_28h45m_seq",
+          "input_type": "raw_image_sequence",
+          "frame_count": 115,
+          "capture_interval_seconds": 900,
+          "duration_seconds": 103500.0,
+          "duration_human": "28.75 hours",
+          "modality": "Phase Contrast",
+          "size_mb": 19.84,
+          "note": "Glioblastoma-astrocytoma U373 cell migration (15 min/frame, 28.75 hours)",
+          "source": {
+            "origin": "Cell Tracking Challenge (public benchmark)",
+            "dataset": "PhC-C2DH-U373",
+            "sequence": "PhC-C2DH-U373/01",
+            "url": "https://data.celltrackingchallenge.net/training-datasets/PhC-C2DH-U373.zip"
+          }
+        },
+        {
+          "rel_path": "06_timelapse_scale/05_ctc_dic_hela_14h00m_seq",
+          "input_type": "raw_image_sequence",
+          "frame_count": 84,
+          "capture_interval_seconds": 600,
+          "duration_seconds": 50400.0,
+          "duration_human": "14.00 hours",
+          "modality": "DIC",
+          "size_mb": 17.06,
+          "note": "HeLa cell mitosis sequence #01 (10 min/frame, 14.0 hours)",
+          "source": {
+            "origin": "Cell Tracking Challenge (public benchmark)",
+            "dataset": "DIC-C2DH-HeLa",
+            "sequence": "DIC-C2DH-HeLa/01",
+            "url": "https://data.celltrackingchallenge.net/training-datasets/DIC-C2DH-HeLa.zip"
+          }
+        },
+        {
+          "rel_path": "06_timelapse_scale/06_ctc_dic_hela_seq02_14h00m_seq",
+          "input_type": "raw_image_sequence",
+          "frame_count": 84,
+          "capture_interval_seconds": 600,
+          "duration_seconds": 50400.0,
+          "duration_human": "14.00 hours",
+          "modality": "DIC",
+          "size_mb": 16.59,
+          "note": "HeLa cell mitosis sequence #02 (10 min/frame, 14.0 hours)",
+          "source": {
+            "origin": "Cell Tracking Challenge (public benchmark)",
+            "dataset": "DIC-C2DH-HeLa",
+            "sequence": "DIC-C2DH-HeLa/02",
+            "url": "https://data.celltrackingchallenge.net/training-datasets/DIC-C2DH-HeLa.zip"
+          }
+        }
+      ]
+    }
+  },
+  "total_items": 29,
+  "total_mb": 416.71
+}

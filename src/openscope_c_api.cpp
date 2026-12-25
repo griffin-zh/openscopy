@@ -1,0 +1,1613 @@
+#include "openscope/openscope_c_api.h"
+
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <mutex>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include <opencv2/imgcodecs.hpp>
+#include <opencv2/videoio.hpp>
+
+#include "openscope/focus_stacker.h"
+#include "openscope/frame_source.h"
+#include "openscope/live_stabilizer.h"
+#include "openscope/media_advisor.h"
+#include "openscope/micro_isp.h"
+#include "openscope/micro_recognizer.h"
+#include "openscope/scale_bar.h"
+#include "openscope/simple_isp.h"
+#include "openscope/timelapse_engine.h"
+
+namespace {
+
+double Percentile(std::vector<double>& vals, double p) {
+  if (vals.empty()) return 0.0;
+  std::sort(vals.begin(), vals.end());
+  const size_t idx =
+      static_cast<size_t>(std::clamp(p, 0.0, 1.0) * static_cast<double>(vals.size() - 1));
+  return vals[idx];
+}
+
+}  // namespace
+
+extern "C" {
+
+os_status_t os_stack_video(const char* input_video_path,
+                           const char* output_image_path,
+                           const os_stack_options_t* options,
+                           os_stack_report_t* out_report) {
+  return os_stack_video_ex(input_video_path, output_image_path, nullptr, nullptr, options,
+                           out_report);
+}
+
+os_status_t os_stack_video_ex(const char* input_video_path,
+                              const char* output_image_path,
+                              const char* output_best_single_path,
+                              const char* output_depth_path,
+                              const os_stack_options_t* options,
+                              os_stack_report_t* out_report) {
+  if (!input_video_path || !output_image_path) return OS_ERR_INVALID_ARG;
+
+  openscope::FocusStackConfig cfg;
+  openscope::CalibrationProfile cal;
+  if (options) {
+    if (options->max_frames > 0) cfg.max_frames = options->max_frames;
+    cfg.align_frames = options->align_frames != 0;
+    cfg.fusion_mode =
+        (options->fusion_mode == 1) ? openscope::FusionMode::kDMap : openscope::FusionMode::kPMax;
+    cfg.enable_micro_motion_compensation = options->enable_micro_motion != 0;
+    cfg.auto_crop_valid_roi = options->auto_crop_valid_roi != 0;
+    if (options->max_alignment_residual > 0.0) {
+      cfg.max_alignment_residual = options->max_alignment_residual;
+    }
+    cal.um_per_pixel = options->um_per_pixel;
+    if (options->objective_label) cal.objective_label = options->objective_label;
+    if (options->illumination_label) cal.illumination_label = options->illumination_label;
+  }
+
+  auto res = openscope::FocusStacker::StackVideo(input_video_path, cfg);
+  if (res.fused_bgr.empty()) return OS_ERR_PROCESSING;
+
+  cv::Mat final_img = openscope::ScaleBar::DrawOverlay(res.fused_bgr, cal);
+  if (!cv::imwrite(output_image_path, final_img)) return OS_ERR_IO;
+  if (output_best_single_path && output_best_single_path[0] != '\0' &&
+      !res.best_single_bgr.empty()) {
+    cv::imwrite(output_best_single_path, res.best_single_bgr);
+  }
+  if (output_depth_path && output_depth_path[0] != '\0' && !res.depth_map_vis.empty()) {
+    cv::imwrite(output_depth_path, res.depth_map_vis);
+  }
+
+  if (out_report) {
+    out_report->total_frames_read = res.total_frames_read;
+    out_report->keyframes_selected = res.keyframes_selected;
+    out_report->blur_frames_dropped = res.blur_frames_dropped;
+    out_report->fallback_triggered = res.fallback_triggered ? 1 : 0;
+    out_report->motion_locked_ratio = res.motion_locked_ratio;
+    out_report->sharpness_best_single = res.sharpness_best_single;
+    out_report->sharpness_stacked = res.sharpness_stacked;
+    out_report->sharpness_gain = res.sharpness_gain;
+    out_report->elapsed_ms = res.elapsed_ms;
+  }
+  return OS_OK;
+}
+
+os_status_t os_enhance_video(const char* input_video_path,
+                             const char* output_video_path,
+                             const os_enhance_options_t* options,
+                             os_enhance_report_t* out_report) {
+  if (!input_video_path || !output_video_path) return OS_ERR_INVALID_ARG;
+
+  openscope::VideoFileSource src(input_video_path);
+  if (!src.Open()) return OS_ERR_IO;
+
+  openscope::MicroIsp isp;
+  openscope::IspConfig isp_cfg;
+  openscope::SimpleMicroIsp simple_isp;
+  openscope::SimpleIspConfig simple_cfg;
+  bool use_simple_isp = false;
+  openscope::CalibrationProfile cal;
+  bool auto_crop = false;
+  bool stabilize = false;
+  int stride = 1;
+
+  if (options) {
+    isp_cfg.enable_blind_flat_field = options->blind_flat_field != 0;
+    isp_cfg.enable_auto_white_balance = options->auto_white_balance != 0;
+    auto_crop = options->auto_crop_eyepiece != 0;
+    stabilize = options->stabilize != 0;
+    stride = std::max(1, options->timelapse_stride);
+    cal.um_per_pixel = options->um_per_pixel;
+    if (options->objective_label) cal.objective_label = options->objective_label;
+    if (options->illumination_label) cal.illumination_label = options->illumination_label;
+
+    if (options->isp_preset > 0) {
+      use_simple_isp = true;
+      simple_cfg = openscope::SimpleIspConfig::FromPreset(
+          static_cast<openscope::IspPreset>(options->isp_preset));
+      simple_cfg.global_3a_lock = options->enable_global_3a != 0;
+    }
+
+    if (options->flat_ref_path && options->flat_ref_path[0] != '\0') {
+      cv::Mat ref = cv::imread(options->flat_ref_path, cv::IMREAD_COLOR);
+      if (ref.empty() || !isp.SetFlatFieldReference(ref) ||
+          (use_simple_isp && !simple_isp.SetFlatFieldReference(ref))) {
+        return OS_ERR_INVALID_FLAT_REF;
+      }
+      if (use_simple_isp) simple_cfg.enable_lsc = true;
+    }
+  }
+
+  openscope::LiveStabilizer stab;
+  openscope::EyepieceCrop crop;
+  cv::VideoWriter writer;
+  const auto meta = src.Metadata();
+
+  std::vector<double> frame_times_ms;
+  openscope::FramePacket pkt;
+  int processed = 0;
+  int written = 0;
+
+  while (src.NextFrame(pkt)) {
+    if ((pkt.index % stride) != 0) continue;
+    const auto t0 = std::chrono::steady_clock::now();
+
+    cv::Mat frame = pkt.bgr;
+    if (processed == 0) {
+      if (auto_crop) {
+        crop = openscope::MicroIsp::DetectEyepieceCircle(frame);
+      }
+      if (use_simple_isp && simple_cfg.global_3a_lock) {
+        simple_isp.SetGlobal3A(openscope::SimpleMicroIsp::EstimateGlobal3A(
+            input_video_path, simple_cfg, 28, crop.valid ? crop.roi : cv::Rect{}));
+      }
+    }
+    if (crop.valid) {
+      frame = openscope::MicroIsp::CropFrame(frame, crop);
+    }
+
+    frame = use_simple_isp ? simple_isp.ProcessFrame(frame, simple_cfg) : isp.Process(frame, isp_cfg);
+
+    openscope::CalibrationProfile frame_cal = cal;
+    if (stabilize) {
+      auto sf = stab.Process(frame);
+      frame = std::move(sf.bgr);
+      frame_cal.zoom_factor = sf.zoom_factor;
+    }
+
+    frame = openscope::ScaleBar::DrawOverlay(frame, frame_cal);
+
+    if (!writer.isOpened()) {
+      const int codecs[] = {
+          cv::VideoWriter::fourcc('H', '2', '6', '4'),
+          cv::VideoWriter::fourcc('a', 'v', 'c', '1'),
+          cv::VideoWriter::fourcc('m', 'p', '4', 'v'),
+      };
+      bool opened = false;
+      for (int fourcc : codecs) {
+        if (writer.open(output_video_path, cv::CAP_MSMF, fourcc, meta.fps, frame.size(), true) ||
+            writer.open(output_video_path, fourcc, meta.fps, frame.size(), true)) {
+          opened = true;
+          break;
+        }
+      }
+      if (!opened) return OS_ERR_IO;
+    }
+    writer.write(frame);
+    ++written;
+
+    const double dt =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    frame_times_ms.push_back(dt);
+    ++processed;
+  }
+
+  src.Close();
+  if (writer.isOpened()) writer.release();
+
+  if (out_report) {
+    out_report->frames_processed = processed;
+    out_report->frames_written = written;
+    out_report->eyepiece_crop_applied = crop.valid ? 1 : 0;
+    out_report->p50_frame_ms = Percentile(frame_times_ms, 0.50);
+    out_report->p95_frame_ms = Percentile(frame_times_ms, 0.95);
+    double sum_ms = 0.0;
+    for (double v : frame_times_ms) sum_ms += v;
+    out_report->effective_fps = (sum_ms > 0.0) ? (processed * 1000.0 / sum_ms) : 0.0;
+  }
+  return OS_OK;
+}
+
+os_status_t os_build_timelapse(const char* input_path,
+                               const char* output_video_path,
+                               const os_timelapse_options_t* options,
+                               os_timelapse_report_t* out_report) {
+  if (!input_path || !output_video_path) return OS_ERR_INVALID_ARG;
+  openscope::TimelapseConfig cfg;
+  if (options) {
+    if (options->sampling_mode == 0) cfg.sampling_mode = openscope::TimelapseSamplingMode::kStride;
+    else if (options->sampling_mode == 2) cfg.sampling_mode = openscope::TimelapseSamplingMode::kAdaptive;
+    else cfg.sampling_mode = openscope::TimelapseSamplingMode::kWindowAvg;
+    if (options->target_duration_sec > 0.0) cfg.target_duration_sec = options->target_duration_sec;
+    if (options->output_fps > 0.0) cfg.output_fps = options->output_fps;
+    cfg.capture_interval_sec = options->capture_interval_sec;
+    if (options->window_avg_frames > 0) cfg.window_avg_frames = options->window_avg_frames;
+    cfg.enable_deflicker = options->enable_deflicker != 0;
+    cfg.enable_color_smooth = options->enable_color_smooth != 0;
+    cfg.enable_drift_lock = options->enable_drift_lock != 0;
+    if (options->stab_mode == 0) cfg.stab_mode = openscope::TimelapseStabMode::kOff;
+    else if (options->stab_mode == 2) cfg.stab_mode = openscope::TimelapseStabMode::kSmoothPath;
+    else cfg.stab_mode = openscope::TimelapseStabMode::kLock;
+    if (options->zoom_start >= 1.0) cfg.zoom_start = options->zoom_start;
+    if (options->zoom_end >= 1.0) cfg.zoom_end = options->zoom_end;
+    if (options->zoom_anchor_x > 0.0 && options->zoom_anchor_x <= 1.0) {
+      cfg.zoom_anchor_x = options->zoom_anchor_x;
+    }
+    if (options->zoom_anchor_y > 0.0 && options->zoom_anchor_y <= 1.0) {
+      cfg.zoom_anchor_y = options->zoom_anchor_y;
+    }
+    cfg.show_timecode_hud = options->show_timecode_hud != 0;
+    cfg.calibration.um_per_pixel = options->um_per_pixel;
+    if (options->objective_label) cfg.calibration.objective_label = options->objective_label;
+    if (options->illumination_label) cfg.calibration.illumination_label = options->illumination_label;
+  }
+  const auto rep = openscope::TimelapseEngine::ProcessPath(input_path, output_video_path, cfg);
+  if (!rep.ok) return OS_ERR_PROCESSING;
+  if (out_report) {
+    out_report->input_frames = rep.input_frames;
+    out_report->output_frames = rep.output_frames;
+    out_report->physical_duration_sec = rep.physical_duration_sec;
+    out_report->effective_speedup = rep.effective_speedup;
+    out_report->flicker_before = rep.flicker_before;
+    out_report->flicker_after = rep.flicker_after;
+    out_report->color_jitter_before = rep.color_jitter_before;
+    out_report->color_jitter_after = rep.color_jitter_after;
+    out_report->max_drift_px = rep.max_drift_px;
+    out_report->traj_jitter_before = rep.traj_jitter_before;
+    out_report->traj_jitter_after = rep.traj_jitter_after;
+    out_report->elapsed_ms = rep.elapsed_ms;
+  }
+  return OS_OK;
+}
+
+int32_t os_scale_bar_pixels(double um_per_pixel,
+                            double zoom_factor,
+                            int32_t image_width,
+                            double* out_bar_um) {
+  openscope::CalibrationProfile cal;
+  cal.um_per_pixel = um_per_pixel;
+  cal.zoom_factor = zoom_factor;
+  const auto layout = openscope::ScaleBar::ComputeLayout(cal, image_width);
+  if (!layout.valid) return 0;
+  if (out_bar_um) *out_bar_um = layout.bar_um;
+  return layout.bar_pixels;
+}
+
+struct os_recognizer_t {
+  openscope::MicroPipeline pipe;
+  openscope::IoUTracker tracker;
+  std::string provider;
+  std::string fallback_reason;
+  double last_ts_ms = -1.0;
+};
+
+static os_status_t MapPackageStatus(openscope::PackageStatus st) {
+  switch (st) {
+    case openscope::PackageStatus::kOk: return OS_OK;
+    case openscope::PackageStatus::kLicenseBlocked: return OS_ERR_LICENSE_BLOCKED;
+    case openscope::PackageStatus::kInvalidManifest:
+    case openscope::PackageStatus::kChecksumMismatch: return OS_ERR_MODEL_PACKAGE;
+    default: return OS_ERR_IO;
+  }
+}
+
+static openscope::DevicePreference MapDevicePref(int32_t v) {
+  if (v == 1) return openscope::DevicePreference::kGpu;
+  if (v == 2) return openscope::DevicePreference::kCpu;
+  return openscope::DevicePreference::kAuto;
+}
+
+os_status_t os_recognizer_create(const char* model_dir,
+                                 int32_t device_pref,
+                                 os_recognizer_t** out_handle) {
+  if (!model_dir || !out_handle) return OS_ERR_INVALID_ARG;
+  *out_handle = nullptr;
+  if (!openscope::InferSession::IsOrtEnabled()) return OS_ERR_NOT_SUPPORTED;
+  auto handle = std::make_unique<os_recognizer_t>();
+  openscope::RecognizeOptions opts;
+  opts.device_pref = MapDevicePref(device_pref);
+  const auto st = handle->pipe.Load(model_dir, opts);
+  if (st != openscope::PackageStatus::kOk) return MapPackageStatus(st);
+  handle->tracker = handle->pipe.MakeTracker();
+  handle->provider = handle->pipe.Provider();
+  handle->fallback_reason = handle->pipe.FallbackReason();
+  *out_handle = handle.release();
+  return OS_OK;
+}
+
+const char* os_recognizer_active_provider(const os_recognizer_t* handle) {
+  return handle ? handle->provider.c_str() : "None";
+}
+
+const char* os_recognizer_fallback_reason(const os_recognizer_t* handle) {
+  return handle ? handle->fallback_reason.c_str() : "";
+}
+
+const char* os_recognizer_class_name(const os_recognizer_t* handle, int32_t class_id, int32_t zh) {
+  return handle ? handle->pipe.ClassName(class_id, zh != 0).c_str() : "";
+}
+
+os_status_t os_recognizer_run_bgr(os_recognizer_t* handle,
+                                  const uint8_t* bgr_data,
+                                  int32_t width,
+                                  int32_t height,
+                                  int32_t stride_bytes,
+                                  int32_t use_tracker,
+                                  double timestamp_ms,
+                                  double um_per_pixel,
+                                  os_specimen_t* out_items,
+                                  int32_t capacity,
+                                  int32_t* out_count) {
+  if (!handle || !bgr_data || width <= 0 || height <= 0 || !out_count) return OS_ERR_INVALID_ARG;
+  const size_t step = stride_bytes > 0 ? static_cast<size_t>(stride_bytes) : static_cast<size_t>(width) * 3;
+  const cv::Mat bgr(height, width, CV_8UC3, const_cast<uint8_t*>(bgr_data), step);
+  double fps = 30.0;
+  if (use_tracker) {
+    if (handle->last_ts_ms >= 0.0 && timestamp_ms > handle->last_ts_ms) {
+      fps = 1000.0 / (timestamp_ms - handle->last_ts_ms);
+    }
+    handle->last_ts_ms = timestamp_ms;
+  }
+  std::vector<openscope::SpecimenDetection> dets;
+  const bool ok = handle->pipe.RunFrame(bgr, dets, use_tracker ? &handle->tracker : nullptr, fps,
+                                        um_per_pixel);
+  // A runtime GPU failure may have switched the session to CPU.
+  handle->provider = handle->pipe.Provider();
+  handle->fallback_reason = handle->pipe.FallbackReason();
+  if (!ok) return OS_ERR_PROCESSING;
+
+  *out_count = static_cast<int32_t>(dets.size());
+  const int32_t write_n = (out_items && capacity > 0) ? std::min(*out_count, capacity) : 0;
+  for (int32_t i = 0; i < write_n; ++i) {
+    const auto& d = dets[i];
+    out_items[i] = {static_cast<float>(d.bbox_px.x),       static_cast<float>(d.bbox_px.y),
+                    static_cast<float>(d.bbox_px.br().x),  static_cast<float>(d.bbox_px.br().y),
+                    d.conf,                                d.margin,
+                    static_cast<float>(d.size_um),         static_cast<float>(d.speed_px_s),
+                    d.track_id,                            d.class_id};
+  }
+  return OS_OK;
+}
+
+void os_recognizer_destroy(os_recognizer_t* handle) { delete handle; }
+
+os_status_t os_recognize_video(const char* input_video_path,
+                               const char* output_dir,
+                               const char* model_dir,
+                               const os_recognize_options_t* options,
+                               os_recognize_report_t* out_report) {
+  if (!input_video_path || !output_dir || !model_dir) return OS_ERR_INVALID_ARG;
+  if (!openscope::InferSession::IsOrtEnabled()) return OS_ERR_NOT_SUPPORTED;
+  openscope::RecognizeOptions opts;
+  if (options) {
+    opts.device_pref = MapDevicePref(options->device_pref);
+    if (options->frame_stride > 0) opts.frame_stride = options->frame_stride;
+    if (options->max_frames > 0) opts.max_frames = options->max_frames;
+    opts.conf_override = options->conf_override;
+    opts.um_per_pixel = options->um_per_pixel;
+    opts.enforce_commercial_gate = options->enforce_commercial_gate != 0;
+  }
+  const auto rep =
+      openscope::OfflineRecognizeJob::RunVideo(input_video_path, output_dir, model_dir, opts);
+  if (rep.load_status != openscope::PackageStatus::kOk) return MapPackageStatus(rep.load_status);
+  if (!rep.ok) return OS_ERR_PROCESSING;
+  if (out_report) {
+    out_report->frames_processed = rep.frames_processed;
+    out_report->unique_tracks = rep.unique_tracks;
+    out_report->avg_infer_ms = rep.avg_infer_ms;
+    out_report->elapsed_ms = rep.elapsed_ms;
+  }
+  return OS_OK;
+}
+
+static openscope::MicroPipeline* AcquireSharedPipelineLocked(
+    const std::string& model_dir,
+    openscope::DevicePreference pref,
+    std::unique_lock<std::mutex>& out_lk) {
+  // Heap-allocated singleton avoids destroying DirectML Ort::Session under Windows DLL_PROCESS_DETACH loader lock.
+  struct SharedPipeCache {
+    std::mutex mu;
+    std::string key;
+    std::unique_ptr<openscope::MicroPipeline> pipe;
+  };
+  static SharedPipeCache* g_cache = new SharedPipeCache();
+
+  if (!openscope::InferSession::IsOrtEnabled() || model_dir.empty()) return nullptr;
+  out_lk = std::unique_lock<std::mutex>(g_cache->mu);
+  const std::string key = model_dir + "|" + std::to_string(static_cast<int>(pref));
+  if (key != g_cache->key || !g_cache->pipe || !g_cache->pipe->IsLoaded()) {
+    auto p = std::make_unique<openscope::MicroPipeline>();
+    openscope::RecognizeOptions ropts;
+    ropts.device_pref = pref;
+    if (p->Load(model_dir, ropts) == openscope::PackageStatus::kOk) {
+      g_cache->pipe = std::move(p);
+      g_cache->key = key;
+    }
+  }
+  return (g_cache->pipe && g_cache->pipe->IsLoaded()) ? g_cache->pipe.get() : nullptr;
+}
+
+os_status_t os_analyze_media(const char* input_path,
+                             const os_advise_options_t* options,
+                             char* out_json_utf8,
+                             int32_t json_buf_cap,
+                             int32_t* out_written_len) {
+  if (!input_path || !out_json_utf8 || json_buf_cap <= 0) return OS_ERR_INVALID_ARG;
+
+  openscope::MediaAdviseOptions opts;
+  if (options) {
+    if (options->model_dir) opts.model_dir = options->model_dir;
+    if (options->preview_dir) opts.preview_dir = options->preview_dir;
+    opts.um_per_pixel = options->um_per_pixel;
+    opts.device_pref = MapDevicePref(options->device_pref);
+  }
+
+  std::unique_lock<std::mutex> pipe_lk;
+  opts.shared_pipeline = AcquireSharedPipelineLocked(opts.model_dir, opts.device_pref, pipe_lk);
+
+  const auto rep = openscope::MediaAdvisor::Analyze(input_path, opts);
+  const std::string json = rep.ToJson();
+  const int32_t needed = static_cast<int32_t>(json.size()) + 1;
+  if (out_written_len) *out_written_len = needed;
+  if (needed > json_buf_cap) return OS_ERR_BUFFER_TOO_SMALL;
+  std::memcpy(out_json_utf8, json.data(), json.size());
+  out_json_utf8[json.size()] = '\0';
+  return rep.ok ? OS_OK : OS_ERR_IO;
+}
+
+os_status_t os_extract_video_frame_png(const char* video_path,
+                                       double normalized_pos,
+                                       const char* out_png_path,
+                                       int32_t* out_width,
+                                       int32_t* out_height,
+                                       double* out_duration_sec) {
+  if (!video_path || !out_png_path) return OS_ERR_INVALID_ARG;
+  cv::VideoCapture cap(video_path);
+  if (!cap.isOpened()) return OS_ERR_IO;
+  const int64_t total = static_cast<int64_t>(cap.get(cv::CAP_PROP_FRAME_COUNT));
+  const double fps = cap.get(cv::CAP_PROP_FPS);
+  const double safe_fps = fps > 0.1 ? fps : 30.0;
+  if (total > 1) {
+    const double clamped = std::clamp(normalized_pos, 0.0, 1.0);
+    const int64_t target = static_cast<int64_t>(std::llround(clamped * static_cast<double>(total - 1)));
+    cap.set(cv::CAP_PROP_POS_FRAMES, static_cast<double>(target));
+  }
+  cv::Mat frame;
+  if (!cap.read(frame) || frame.empty()) {
+    cap.set(cv::CAP_PROP_POS_FRAMES, 0.0);
+    if (!cap.read(frame) || frame.empty()) return OS_ERR_IO;
+  }
+  if (!cv::imwrite(out_png_path, frame)) return OS_ERR_IO;
+  if (out_width) *out_width = frame.cols;
+  if (out_height) *out_height = frame.rows;
+  if (out_duration_sec) *out_duration_sec = total > 0 ? (total / safe_fps) : 0.0;
+  return OS_OK;
+}
+
+}  // extern "C"
+
+namespace {
+
+namespace fs = std::filesystem;
+
+fs::path Utf8ToPath(const std::string& s) {
+  return fs::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
+}
+
+std::string PathToU8(const fs::path& p) {
+  const auto u8 = p.u8string();
+  return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+}
+
+std::string EscJsonStr(const std::string& s) {
+  std::string out;
+  out.reserve(s.size() + 8);
+  for (char c : s) {
+    if (c == '"') out += "\\\"";
+    else if (c == '\\') out += "\\\\";
+    else if (c == '\n') out += "\\n";
+    else if (c == '\r') out += "\\r";
+    else if (c == '\t') out += "\\t";
+    else out.push_back(c);
+  }
+  return out;
+}
+
+bool IsImageFileExt(const fs::path& p) {
+  std::string e = p.extension().string();
+  std::transform(e.begin(), e.end(), e.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return e == ".png" || e == ".jpg" || e == ".jpeg" || e == ".bmp" || e == ".tif" || e == ".tiff" ||
+         e == ".webp";
+}
+
+bool OpenH264OrFallbackWriter(cv::VideoWriter& writer, const std::string& path, double fps,
+                              const cv::Size& sz) {
+  const int codecs[] = {
+      cv::VideoWriter::fourcc('H', '2', '6', '4'),
+      cv::VideoWriter::fourcc('a', 'v', 'c', '1'),
+      cv::VideoWriter::fourcc('m', 'p', '4', 'v'),
+  };
+  const double safe_fps = fps > 0.1 ? fps : 30.0;
+  for (int fourcc : codecs) {
+    if (writer.open(path, cv::CAP_MSMF, fourcc, safe_fps, sz, true) ||
+        writer.open(path, fourcc, safe_fps, sz, true)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+openscope::EyepieceCrop ProbeEyepieceCrop(const fs::path& in_path) {
+  openscope::EyepieceCrop crop;
+  if (fs::is_directory(in_path)) {
+    openscope::ImageSequenceSource seq(PathToU8(in_path), 60.0);
+    openscope::FramePacket pkt;
+    if (seq.Open() && seq.NextFrame(pkt)) crop = openscope::MicroIsp::DetectEyepieceCircle(pkt.bgr);
+    seq.Close();
+  } else if (IsImageFileExt(in_path)) {
+    cv::Mat img = cv::imread(PathToU8(in_path), cv::IMREAD_COLOR);
+    if (!img.empty()) crop = openscope::MicroIsp::DetectEyepieceCircle(img);
+  } else {
+    openscope::VideoFileSource src(PathToU8(in_path));
+    openscope::FramePacket pkt;
+    if (src.Open() && src.NextFrame(pkt)) crop = openscope::MicroIsp::DetectEyepieceCircle(pkt.bgr);
+    src.Close();
+  }
+  return crop;
+}
+
+openscope::SimpleIspConfig BuildSimpleIspConfig(int32_t fallback_preset,
+                                                int32_t fallback_global_3a,
+                                                const os_isp_params_t* p) {
+  const int32_t raw_preset =
+      (p && p->use_custom_params != 0 && p->preset > 0) ? p->preset : fallback_preset;
+  const auto preset_enum =
+      static_cast<openscope::IspPreset>(std::clamp(raw_preset > 0 ? raw_preset : 1, 1, 5));
+  openscope::SimpleIspConfig cfg = openscope::SimpleIspConfig::FromPreset(preset_enum);
+  cfg.global_3a_lock = fallback_global_3a != 0;
+  if (!p || p->use_custom_params == 0) return cfg;
+
+  cfg.enable_dpc = p->enable_dpc != 0;
+  cfg.lsc_strength = std::clamp(p->lsc_strength, 0.0f, 1.0f);
+  cfg.enable_lsc = cfg.lsc_strength > 1e-4f;
+  cfg.cac_fringe_strength = std::clamp(p->cac_fringe_strength, 0.0f, 1.0f);
+  cfg.enable_cac = cfg.cac_fringe_strength > 1e-4f;
+  cfg.enable_ae = p->enable_ae != 0;
+  cfg.enable_awb = p->enable_awb != 0;
+  cfg.global_3a_lock = p->global_3a_lock != 0;
+  cfg.exposure_ev = std::clamp(p->exposure_ev, -2.0f, 2.0f);
+  cfg.wb_temperature = std::clamp(p->wb_temperature, -1.0f, 1.0f);
+  cfg.wb_tint = std::clamp(p->wb_tint, -1.0f, 1.0f);
+  cfg.ldci_strength = std::clamp(p->ldci_strength, 0.0f, 1.0f);
+  cfg.texture_strength = std::clamp(p->texture_strength, 0.0f, 1.0f);
+  cfg.enable_pseudo_phase = p->enable_pseudo_phase != 0;
+  cfg.luma_denoise_strength = std::clamp(p->luma_denoise_strength, 0.0f, 1.0f);
+  cfg.chroma_denoise_strength = std::clamp(p->chroma_denoise_strength, 0.0f, 1.0f);
+  cfg.saturation_gain = std::clamp(p->saturation_gain, 0.2f, 2.2f);
+  cfg.enable_darkfield_black_floor = p->enable_darkfield_black_floor != 0;
+  cfg.darkfield_black_floor = std::clamp(p->darkfield_black_floor, 0.0f, 0.30f);
+  return cfg;
+}
+
+}  // namespace
+
+extern "C" {
+
+os_status_t os_preview_frame_isp_ex(const char* input_path,
+                                    double normalized_pos,
+                                    int32_t auto_crop_eyepiece,
+                                    int32_t enable_visual_isp,
+                                    const os_isp_params_t* isp_params,
+                                    double um_per_pixel,
+                                    const char* out_before_png,
+                                    const char* out_after_png) {
+  if (!input_path || !out_before_png || !out_after_png) return OS_ERR_INVALID_ARG;
+  const fs::path fs_in = Utf8ToPath(input_path);
+  if (!fs::exists(fs_in)) return OS_ERR_IO;
+
+  cv::Mat frame;
+  if (fs::is_directory(fs_in)) {
+    openscope::ImageSequenceSource seq(input_path, 60.0);
+    if (!seq.Open()) return OS_ERR_IO;
+    const auto meta = seq.Metadata();
+    const int64_t target =
+        meta.frame_count > 1
+            ? static_cast<int64_t>(std::llround(std::clamp(normalized_pos, 0.0, 1.0) * (meta.frame_count - 1)))
+            : 0;
+    for (int64_t i = 0; i < target; ++i) {
+      if (!seq.SkipFrame()) break;
+    }
+    openscope::FramePacket pkt;
+    if (!seq.NextFrame(pkt)) return OS_ERR_IO;
+    frame = std::move(pkt.bgr);
+    seq.Close();
+  } else if (IsImageFileExt(fs_in)) {
+    frame = cv::imread(input_path, cv::IMREAD_COLOR);
+  } else {
+    cv::VideoCapture cap(input_path);
+    if (!cap.isOpened()) return OS_ERR_IO;
+    const int64_t total = static_cast<int64_t>(cap.get(cv::CAP_PROP_FRAME_COUNT));
+    if (total > 1) {
+      const int64_t target =
+          static_cast<int64_t>(std::llround(std::clamp(normalized_pos, 0.0, 1.0) * (total - 1)));
+      cap.set(cv::CAP_PROP_POS_FRAMES, static_cast<double>(target));
+    }
+    if (!cap.read(frame) || frame.empty()) {
+      cap.set(cv::CAP_PROP_POS_FRAMES, 0.0);
+      cap.read(frame);
+    }
+  }
+  if (frame.empty()) return OS_ERR_IO;
+
+  if (auto_crop_eyepiece != 0) {
+    const auto crop = openscope::MicroIsp::DetectEyepieceCircle(frame);
+    if (crop.valid) frame = openscope::MicroIsp::CropFrame(frame, crop);
+  }
+
+  // Both A (before) and B (after) share identical cropped geometry so split-wipe aligns pixel-for-pixel.
+  if (!cv::imwrite(out_before_png, frame)) return OS_ERR_IO;
+
+  cv::Mat after = frame;
+  if (enable_visual_isp != 0) {
+    const int32_t fallback_preset = (isp_params && isp_params->preset > 0) ? isp_params->preset : 1;
+    const auto cfg = BuildSimpleIspConfig(fallback_preset, 1, isp_params);
+    openscope::SimpleMicroIsp isp;
+    isp.SetGlobal3A(openscope::SimpleMicroIsp::EstimateGlobal3AFromFrames({frame}, cfg));
+    after = isp.ProcessFrame(frame, cfg);
+  }
+  openscope::CalibrationProfile cal;
+  cal.um_per_pixel = um_per_pixel;
+  after = openscope::ScaleBar::DrawOverlay(after, cal);
+  if (!cv::imwrite(out_after_png, after)) return OS_ERR_IO;
+  return OS_OK;
+}
+
+os_status_t os_preview_frame_isp(const char* input_path,
+                                 double normalized_pos,
+                                 int32_t auto_crop_eyepiece,
+                                 int32_t isp_preset,
+                                 double um_per_pixel,
+                                 const char* out_before_png,
+                                 const char* out_after_png) {
+  os_isp_params_t p{};
+  p.use_custom_params = 0;
+  p.preset = isp_preset;
+  return os_preview_frame_isp_ex(input_path, normalized_pos, auto_crop_eyepiece,
+                                 isp_preset > 0 ? 1 : 0, &p, um_per_pixel, out_before_png,
+                                 out_after_png);
+}
+
+os_status_t os_run_pipeline(const char* input_path,
+                            const char* output_dir,
+                            const os_pipeline_options_t* options,
+                            os_pipeline_progress_cb_t progress_cb,
+                            void* user_data,
+                            char* out_json_utf8,
+                            int32_t json_buf_cap,
+                            int32_t* out_written_len) {
+  if (!input_path || !output_dir || !out_json_utf8 || json_buf_cap <= 0) return OS_ERR_INVALID_ARG;
+  const auto t_start = std::chrono::steady_clock::now();
+  const fs::path fs_in = Utf8ToPath(input_path);
+  const fs::path fs_out = Utf8ToPath(output_dir);
+  if (!fs::exists(fs_in)) return OS_ERR_IO;
+  std::error_code ec;
+  fs::create_directories(fs_out, ec);
+
+  os_pipeline_options_t opt{};
+  opt.enable_visual_isp = 1;
+  opt.isp_preset = 1;
+  opt.enable_global_3a = 1;
+  opt.stack_max_frames = 20;
+  opt.timelapse_sampling = 1;
+  opt.timelapse_stab_mode = 2;
+  opt.timelapse_target_sec = 10.0;
+  opt.recognize_stride = 2;
+  if (options) opt = *options;
+
+  const bool is_dir = fs::is_directory(fs_in);
+  const bool is_img = !is_dir && IsImageFileExt(fs_in);
+  const bool want_ai =
+      opt.enable_ai_recognize != 0 && opt.model_dir && opt.model_dir[0] != '\0' &&
+      openscope::InferSession::IsOrtEnabled();
+  const int total_steps = 1 + (opt.recon_mode > 0 ? 1 : 0) + (opt.enable_visual_isp ? 1 : 0) +
+                          (want_ai ? 1 : 0);
+  int cur_step = 1;
+  auto notify = [&](double p01, const char* label) {
+    if (progress_cb) progress_cb(std::min(cur_step, total_steps), total_steps, p01, label, user_data);
+  };
+
+  openscope::CalibrationProfile cal;
+  cal.um_per_pixel = opt.um_per_pixel;
+  if (opt.objective_label) cal.objective_label = opt.objective_label;
+  if (opt.illumination_label) cal.illumination_label = opt.illumination_label;
+
+  // Stage 1: Deterministic geometric eyepiece ROI probe (shared upstream by both ISP and AI branches).
+  notify(0.05, "几何视野检测与对齐");
+  openscope::EyepieceCrop crop;
+  if (opt.auto_crop_eyepiece != 0) crop = ProbeEyepieceCrop(fs_in);
+  const auto crop_fn = [crop](const cv::Mat& m, int64_t) -> cv::Mat {
+    return crop.valid ? openscope::MicroIsp::CropFrame(m, crop) : m;
+  };
+  if (opt.auto_crop_eyepiece != 0) ++cur_step;
+
+  const openscope::SimpleIspConfig isp_cfg =
+      BuildSimpleIspConfig(opt.isp_preset, opt.enable_global_3a, &opt.isp_params);
+
+  std::string primary_out;
+  std::string annotated_out;
+  std::string before_prev = PathToU8(fs_out / "aligned_before.png");
+  std::string after_prev = PathToU8(fs_out / "after_preview.png");
+  std::string depth_out;
+  std::string results_json;
+  bool is_video_out = false;
+  int out_w = 0, out_h = 0;
+  int frames_proc = 0;
+  int unique_tracks = 0;
+  double sharpness_gain = 1.0;
+  double flicker_before = 0.0, flicker_after = 0.0;
+  std::ostringstream metrics_zh;
+
+  openscope::RecognizeOptions rec_opts;
+  rec_opts.device_pref = MapDevicePref(opt.device_pref);
+  rec_opts.frame_stride = std::max(1, opt.recognize_stride > 0 ? opt.recognize_stride : 2);
+  rec_opts.um_per_pixel = opt.um_per_pixel;
+
+  if (opt.recon_mode == 2 && !is_img && !is_dir) {
+    // Stage 2B: Streaming Focus Stack on geometry-cropped natural-color frames.
+    notify(0.20, "多焦面配准与焦点堆叠");
+    openscope::FocusStackConfig scfg;
+    scfg.max_frames = opt.stack_max_frames > 0 ? opt.stack_max_frames : 20;
+    scfg.fusion_mode =
+        opt.stack_fusion_mode == 1 ? openscope::FusionMode::kDMap : openscope::FusionMode::kPMax;
+    scfg.trim_start_sec = opt.trim_start_sec;
+    scfg.trim_end_sec = opt.trim_end_sec;
+
+    auto sres = openscope::FocusStacker::StackVideo(input_path, scfg, crop_fn);
+    if (sres.fused_bgr.empty()) return OS_ERR_PROCESSING;
+    ++cur_step;
+
+    const std::string stage2_nat = PathToU8(fs_out / "stage2_stacked_natural.png");
+    cv::imwrite(stage2_nat, sres.fused_bgr);
+    cv::imwrite(before_prev, sres.best_single_bgr.empty() ? sres.fused_bgr : sres.best_single_bgr);
+    if (!sres.depth_map_vis.empty()) {
+      depth_out = PathToU8(fs_out / "depth_map.png");
+      cv::imwrite(depth_out, sres.depth_map_vis);
+    }
+
+    // Branch 3A: Visual ISP + Honest ScaleBar for human display.
+    cv::Mat disp = sres.fused_bgr;
+    if (opt.enable_visual_isp != 0) {
+      notify(0.65, "显微画质显影");
+      openscope::SimpleMicroIsp isp;
+      isp.SetGlobal3A(openscope::SimpleMicroIsp::EstimateGlobal3AFromFrames({sres.fused_bgr}, isp_cfg));
+      disp = isp.ProcessFrame(sres.fused_bgr, isp_cfg);
+      ++cur_step;
+    }
+    disp = openscope::ScaleBar::DrawOverlay(disp, cal);
+    primary_out = PathToU8(fs_out / "clean_output.png");
+    cv::imwrite(primary_out, disp);
+    after_prev = primary_out;
+    out_w = disp.cols;
+    out_h = disp.rows;
+    frames_proc = sres.keyframes_selected;
+    sharpness_gain = sres.sharpness_gain;
+
+    // Branch 3B: V5 AI Recognition on natural-color stacked image (zero ISP domain shift).
+    if (want_ai) {
+      notify(0.85, "V5 物种识别与计数");
+      const fs::path ai_dir = fs_out / "ai";
+      const auto rrep =
+          openscope::OfflineRecognizeJob::RunImage(stage2_nat, PathToU8(ai_dir), opt.model_dir, rec_opts);
+      if (rrep.ok) {
+        results_json = PathToU8(ai_dir / "results.json");
+        if (opt.burn_annotations != 0) {
+          openscope::MicroPipeline draw_pipe;
+          if (draw_pipe.Load(opt.model_dir, rec_opts) == openscope::PackageStatus::kOk) {
+            std::vector<openscope::SpecimenDetection> dets;
+            double ims = 0.0;
+            draw_pipe.RunFrame(sres.fused_bgr, dets, nullptr, 30.0, opt.um_per_pixel, &ims);
+            annotated_out = PathToU8(fs_out / "annotated_output.png");
+            cv::imwrite(annotated_out, draw_pipe.DrawAnnotations(disp, dets, ims, -1));
+          }
+        }
+      }
+    }
+    metrics_zh << "融合 " << sres.keyframes_selected << " 帧 · 清晰度增益 " << std::fixed
+               << std::setprecision(2) << sres.sharpness_gain << "×";
+    if (crop.valid) metrics_zh << " · 已去目镜黑圈";
+  } else if (opt.recon_mode == 3 && !is_img) {
+    // Stage 2C: Streaming Time-Lapse on geometry-cropped natural-color frames (internal duplicate ISP off).
+    notify(0.20, "延时去闪烁与防漂移合成");
+    openscope::TimelapseConfig tcfg;
+    tcfg.sampling_mode = opt.timelapse_sampling == 0
+                             ? openscope::TimelapseSamplingMode::kStride
+                             : (opt.timelapse_sampling == 2
+                                    ? openscope::TimelapseSamplingMode::kAdaptive
+                                    : openscope::TimelapseSamplingMode::kWindowAvg);
+    tcfg.stab_mode = opt.timelapse_stab_mode == 0
+                         ? openscope::TimelapseStabMode::kOff
+                         : (opt.timelapse_stab_mode == 1 ? openscope::TimelapseStabMode::kLock
+                                                         : openscope::TimelapseStabMode::kSmoothPath);
+    tcfg.target_duration_sec = opt.timelapse_target_sec > 0.0 ? opt.timelapse_target_sec : 10.0;
+    tcfg.capture_interval_sec = is_dir ? 60.0 : 0.0;
+    tcfg.trim_start_sec = opt.trim_start_sec;
+    tcfg.trim_end_sec = opt.trim_end_sec;
+    tcfg.show_timecode_hud = false;
+
+    const std::string stage2_mp4 = PathToU8(fs_out / "stage2_timelapse_natural.mp4");
+    const auto trep = openscope::TimelapseEngine::ProcessPath(input_path, stage2_mp4, tcfg, crop_fn);
+    if (!trep.ok) return OS_ERR_PROCESSING;
+    ++cur_step;
+    flicker_before = trep.flicker_before;
+    flicker_after = trep.flicker_after;
+
+    // Branch 3B: V5 AI on geometry-stabilized natural-color timelapse video.
+    if (want_ai) {
+      notify(0.55, "V5 物种跟踪与统计");
+      const fs::path ai_dir = fs_out / "ai";
+      rec_opts.frame_stride = 1;
+      const auto rrep =
+          openscope::OfflineRecognizeJob::RunVideo(stage2_mp4, PathToU8(ai_dir), opt.model_dir, rec_opts);
+      if (rrep.ok) {
+        results_json = PathToU8(ai_dir / "results.json");
+        unique_tracks = rrep.unique_tracks;
+        if (opt.burn_annotations != 0) annotated_out = PathToU8(ai_dir / "annotated.mp4");
+      }
+      ++cur_step;
+    }
+
+    // Branch 3A: Visual ISP + ScaleBar on the compact (~240 frames) timelapse output.
+    notify(0.80, "显微画质显影封装");
+    openscope::VideoFileSource tl_src(stage2_mp4);
+    if (!tl_src.Open()) return OS_ERR_IO;
+    const auto tl_meta = tl_src.Metadata();
+    openscope::SimpleMicroIsp isp;
+    if (opt.enable_visual_isp != 0 && isp_cfg.global_3a_lock) {
+      isp.SetGlobal3A(openscope::SimpleMicroIsp::EstimateGlobal3A(stage2_mp4, isp_cfg, 24));
+    }
+    primary_out = PathToU8(fs_out / "clean_output.mp4");
+    cv::VideoWriter writer;
+    openscope::FramePacket pkt;
+    const int64_t mid_idx = std::max<int64_t>(0, tl_meta.frame_count / 2);
+    int64_t fi = 0;
+    while (tl_src.NextFrame(pkt)) {
+      const cv::Mat nat = pkt.bgr;
+      cv::Mat disp = (opt.enable_visual_isp != 0) ? isp.ProcessFrame(nat, isp_cfg) : nat;
+      disp = openscope::ScaleBar::DrawOverlay(disp, cal);
+      if (!writer.isOpened()) {
+        if (!OpenH264OrFallbackWriter(writer, primary_out, tl_meta.fps, disp.size())) return OS_ERR_IO;
+        out_w = disp.cols;
+        out_h = disp.rows;
+      }
+      if (fi == mid_idx) {
+        cv::imwrite(before_prev, nat);
+        cv::imwrite(after_prev, disp);
+      }
+      writer.write(disp);
+      ++fi;
+    }
+    tl_src.Close();
+    if (writer.isOpened()) writer.release();
+    is_video_out = true;
+    frames_proc = trep.output_frames;
+    metrics_zh << trep.input_frames << "→" << trep.output_frames << " 帧 (" << std::fixed
+               << std::setprecision(1) << trep.effective_speedup << "×) · 闪烁 ΔL* "
+               << std::setprecision(2) << trep.flicker_before << "→" << trep.flicker_after;
+  } else if (is_img) {
+    // Single image: Stage 1 Crop -> Parallel Branch 3A Visual ISP || Branch 3B Natural-Color V5 AI.
+    cv::Mat img = cv::imread(input_path, cv::IMREAD_COLOR);
+    if (img.empty()) return OS_ERR_IO;
+    cv::Mat geom = crop_fn(img, 0);
+    cv::imwrite(before_prev, geom);
+
+    cv::Mat disp = geom;
+    if (opt.enable_visual_isp != 0) {
+      notify(0.45, "显微画质显影");
+      openscope::SimpleMicroIsp isp;
+      isp.SetGlobal3A(openscope::SimpleMicroIsp::EstimateGlobal3AFromFrames({geom}, isp_cfg));
+      disp = isp.ProcessFrame(geom, isp_cfg);
+      ++cur_step;
+    }
+    disp = openscope::ScaleBar::DrawOverlay(disp, cal);
+    primary_out = PathToU8(fs_out / "clean_output.png");
+    cv::imwrite(primary_out, disp);
+    after_prev = primary_out;
+    out_w = disp.cols;
+    out_h = disp.rows;
+    frames_proc = 1;
+
+    if (want_ai) {
+      notify(0.80, "V5 物种识别");
+      const fs::path ai_dir = fs_out / "ai";
+      const auto rrep =
+          openscope::OfflineRecognizeJob::RunImage(before_prev, PathToU8(ai_dir), opt.model_dir, rec_opts);
+      if (rrep.ok) {
+        results_json = PathToU8(ai_dir / "results.json");
+        if (opt.burn_annotations != 0) {
+          openscope::MicroPipeline draw_pipe;
+          if (draw_pipe.Load(opt.model_dir, rec_opts) == openscope::PackageStatus::kOk) {
+            std::vector<openscope::SpecimenDetection> dets;
+            double ims = 0.0;
+            draw_pipe.RunFrame(geom, dets, nullptr, 30.0, opt.um_per_pixel, &ims);
+            annotated_out = PathToU8(fs_out / "annotated_output.png");
+            cv::imwrite(annotated_out, draw_pipe.DrawAnnotations(disp, dets, ims, -1));
+          }
+        }
+      }
+    }
+    metrics_zh << out_w << "×" << out_h << " 静态显微成片";
+    if (crop.valid) metrics_zh << " · 已去目镜黑圈";
+  } else {
+    // Video (recon_mode == 0 None or 1 Stabilize): single streaming pass with dual branches in memory!
+    openscope::VideoFileSource src(input_path);
+    if (!src.Open()) return OS_ERR_IO;
+    const auto meta = src.Metadata();
+    const double fps = meta.fps > 0.1 ? meta.fps : 30.0;
+    const bool use_trim = (opt.trim_end_sec > opt.trim_start_sec && opt.trim_end_sec > 0.0);
+
+    openscope::SimpleMicroIsp isp;
+    if (opt.enable_visual_isp != 0 && isp_cfg.global_3a_lock) {
+      isp.SetGlobal3A(openscope::SimpleMicroIsp::EstimateGlobal3A(
+          input_path, isp_cfg, 28, crop.valid ? crop.roi : cv::Rect{}));
+    }
+    openscope::LiveStabilizer stab;
+
+    std::unique_ptr<openscope::MicroPipeline> ai_pipe;
+    openscope::IoUTracker tracker;
+    std::vector<std::string> ai_frame_rows;
+    std::map<std::string, int> cls_en_cnt, cls_zh_cnt;
+    double ai_sum_ms = 0.0;
+    int ai_frames = 0;
+    if (want_ai) {
+      auto p = std::make_unique<openscope::MicroPipeline>();
+      if (p->Load(opt.model_dir, rec_opts) == openscope::PackageStatus::kOk) {
+        tracker = p->MakeTracker();
+        ai_pipe = std::move(p);
+      }
+    }
+
+    primary_out = PathToU8(fs_out / "clean_output.mp4");
+    cv::VideoWriter clean_writer;
+    cv::VideoWriter ann_writer;
+    if (ai_pipe && opt.burn_annotations != 0) {
+      annotated_out = PathToU8(fs_out / "annotated_output.mp4");
+    }
+
+    const int64_t est_total =
+        meta.frame_count > 0 ? meta.frame_count : static_cast<int64_t>(std::max(1.0, fps * 10.0));
+    const int64_t mid_target = std::max<int64_t>(0, est_total / 4);
+    bool saved_preview = false;
+    std::vector<openscope::SpecimenDetection> last_dets;
+    double last_infer_ms = 0.0;
+
+    openscope::FramePacket pkt;
+    int64_t raw_i = 0;
+    while (src.NextFrame(pkt)) {
+      const double ts_sec = pkt.timestamp_ms * 0.001;
+      ++raw_i;
+      if (use_trim && ts_sec < opt.trim_start_sec) continue;
+      if (use_trim && ts_sec > opt.trim_end_sec) break;
+
+      cv::Mat geom = crop_fn(pkt.bgr, raw_i - 1);
+      openscope::CalibrationProfile fcal = cal;
+      if (opt.recon_mode == 1) {
+        auto sf = stab.Process(geom);
+        geom = std::move(sf.bgr);
+        fcal.zoom_factor = sf.zoom_factor;
+      }
+
+      // Branch 3B: In-memory V5 AI on geometry-aligned natural-color frame (zero ISP domain shift).
+      if (ai_pipe && (frames_proc % rec_opts.frame_stride == 0)) {
+        std::vector<openscope::SpecimenDetection> dets;
+        double ims = 0.0;
+        if (ai_pipe->RunFrame(geom, dets, &tracker, fps / rec_opts.frame_stride, opt.um_per_pixel,
+                              &ims)) {
+          ai_sum_ms += ims;
+          ++ai_frames;
+          last_dets = dets;
+          last_infer_ms = ims;
+
+          std::ostringstream fj;
+          fj << std::fixed << "{\"frame\":" << (frames_proc + 1) << ",\"ts_ms\":" << std::setprecision(1)
+             << pkt.timestamp_ms << ",\"ms\":" << std::setprecision(2) << ims << ",\"detections\":[";
+          for (size_t di = 0; di < dets.size(); ++di) {
+            const auto& d = dets[di];
+            const std::string& en = ai_pipe->ClassName(d.class_id, false);
+            const std::string& zh = ai_pipe->ClassName(d.class_id, true);
+            cls_en_cnt[en]++;
+            cls_zh_cnt[zh.empty() ? en : zh]++;
+            if (di) fj << ",";
+            fj << "{\"bbox_norm\":[" << std::setprecision(5)
+               << (d.bbox_px.x / std::max(1, geom.cols)) << ","
+               << (d.bbox_px.y / std::max(1, geom.rows)) << ","
+               << (d.bbox_px.br().x / std::max(1, geom.cols)) << ","
+               << (d.bbox_px.br().y / std::max(1, geom.rows)) << "],\"class_id\":" << d.class_id
+               << ",\"pred_class\":\"" << EscJsonStr(en) << "\",\"pred_zh\":\""
+               << EscJsonStr(zh.empty() ? en : zh) << "\",\"conf\":" << std::setprecision(4)
+               << d.conf << ",\"track_id\":" << d.track_id << ",\"speed_px_s\":" << std::setprecision(1)
+               << d.speed_px_s;
+            if (opt.um_per_pixel > 0.0) {
+              fj << ",\"size_um\":" << d.size_um << ",\"speed_um_s\":" << d.speed_um_s;
+            }
+            fj << "}";
+          }
+          fj << "]}";
+          ai_frame_rows.push_back(fj.str());
+        }
+      }
+
+      // Branch 3A: Visual ISP + Honest ScaleBar on the identical geometry-aligned frame.
+      cv::Mat disp = (opt.enable_visual_isp != 0) ? isp.ProcessFrame(geom, isp_cfg) : geom;
+      disp = openscope::ScaleBar::DrawOverlay(disp, fcal);
+
+      if (!clean_writer.isOpened()) {
+        if (!OpenH264OrFallbackWriter(clean_writer, primary_out, fps, disp.size())) return OS_ERR_IO;
+        out_w = disp.cols;
+        out_h = disp.rows;
+      }
+      clean_writer.write(disp);
+
+      if (!annotated_out.empty()) {
+        if (!ann_writer.isOpened()) {
+          OpenH264OrFallbackWriter(ann_writer, annotated_out, fps, disp.size());
+        }
+        if (ann_writer.isOpened()) {
+          ann_writer.write(ai_pipe->DrawAnnotations(disp, last_dets, last_infer_ms, frames_proc + 1));
+        }
+      }
+
+      if (!saved_preview && frames_proc >= mid_target) {
+        cv::imwrite(before_prev, geom);
+        cv::imwrite(after_prev, disp);
+        saved_preview = true;
+      }
+      ++frames_proc;
+      if ((frames_proc % 15) == 0) {
+        notify(std::clamp(static_cast<double>(raw_i) / std::max<int64_t>(1, est_total), 0.1, 0.95),
+               "按序流式渲染视频");
+      }
+    }
+    src.Close();
+    if (clean_writer.isOpened()) clean_writer.release();
+    if (ann_writer.isOpened()) ann_writer.release();
+    if (frames_proc == 0) return OS_ERR_PROCESSING;
+
+    if (!saved_preview) {
+      int32_t pw = 0, ph = 0;
+      double pd = 0.0;
+      os_extract_video_frame_png(primary_out.c_str(), 0.25, after_prev.c_str(), &pw, &ph, &pd);
+      cv::imwrite(before_prev, cv::imread(after_prev));
+    }
+
+    if (ai_pipe) {
+      unique_tracks = tracker.UniqueTrackCount();
+      const fs::path ai_dir = fs_out / "ai";
+      fs::create_directories(ai_dir, ec);
+      const fs::path rj_path = ai_dir / "results.json";
+      std::ofstream jf(rj_path, std::ios::binary);
+      jf << std::fixed << "{\"summary\":{\"model\":\"" << EscJsonStr(ai_pipe->Package().name)
+         << "\",\"provider\":\"" << EscJsonStr(ai_pipe->Provider())
+         << "\",\"frames\":" << ai_frames << ",\"unique_tracks\":" << unique_tracks
+         << ",\"calibrated\":" << (opt.um_per_pixel > 0.0 ? "true" : "false")
+         << ",\"avg_infer_ms\":" << std::setprecision(2)
+         << (ai_frames > 0 ? ai_sum_ms / ai_frames : 0.0) << ",\"class_counts\":{";
+      size_t ci = 0;
+      for (const auto& [k, v] : cls_en_cnt) jf << (ci++ ? "," : "") << "\"" << EscJsonStr(k) << "\":" << v;
+      jf << "},\"class_counts_zh\":{";
+      size_t zi = 0;
+      for (const auto& [k, v] : cls_zh_cnt) jf << (zi++ ? "," : "") << "\"" << EscJsonStr(k) << "\":" << v;
+      jf << "}},\"frames\":[";
+      for (size_t ri = 0; ri < ai_frame_rows.size(); ++ri) {
+        jf << (ri ? ",\n" : "\n") << ai_frame_rows[ri];
+      }
+      jf << "\n]}\n";
+      jf.close();
+      results_json = PathToU8(rj_path);
+    }
+
+    is_video_out = true;
+    metrics_zh << "已渲染 " << frames_proc << " 帧 (" << out_w << "×" << out_h << ")";
+    if (crop.valid) metrics_zh << " · 已去目镜黑圈";
+    if (opt.recon_mode == 1) metrics_zh << " · 相位稳像";
+    if (ai_pipe) metrics_zh << " · 跟踪个体 " << unique_tracks << " 个";
+  }
+
+  notify(1.0, "处理完成");
+  const double elapsed_ms =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count();
+
+  std::ostringstream js;
+  js << std::fixed << std::setprecision(2) << "{\n"
+     << "  \"ok\": true,\n"
+     << "  \"is_video_output\": " << (is_video_out ? "true" : "false") << ",\n"
+     << "  \"primary_output_path\": \"" << EscJsonStr(primary_out) << "\",\n"
+     << "  \"annotated_output_path\": \"" << EscJsonStr(annotated_out) << "\",\n"
+     << "  \"before_preview_path\": \"" << EscJsonStr(before_prev) << "\",\n"
+     << "  \"after_preview_path\": \"" << EscJsonStr(after_prev) << "\",\n"
+     << "  \"depth_map_path\": \"" << EscJsonStr(depth_out) << "\",\n"
+     << "  \"results_json_path\": \"" << EscJsonStr(results_json) << "\",\n"
+     << "  \"output_width\": " << out_w << ",\n"
+     << "  \"output_height\": " << out_h << ",\n"
+     << "  \"frames_processed\": " << frames_proc << ",\n"
+     << "  \"unique_tracks\": " << unique_tracks << ",\n"
+     << "  \"sharpness_gain\": " << sharpness_gain << ",\n"
+     << "  \"flicker_before\": " << flicker_before << ",\n"
+     << "  \"flicker_after\": " << flicker_after << ",\n"
+     << "  \"eyepiece_cropped\": " << (crop.valid ? "true" : "false") << ",\n"
+     << "  \"elapsed_ms\": " << std::setprecision(1) << elapsed_ms << ",\n"
+     << "  \"metrics_summary_zh\": \"" << EscJsonStr(metrics_zh.str()) << "\"\n"
+     << "}\n";
+
+  const std::string out_s = js.str();
+  const int32_t needed = static_cast<int32_t>(out_s.size()) + 1;
+  if (out_written_len) *out_written_len = needed;
+  if (needed > json_buf_cap) return OS_ERR_BUFFER_TOO_SMALL;
+  std::memcpy(out_json_utf8, out_s.data(), out_s.size());
+  out_json_utf8[out_s.size()] = '\0';
+  return OS_OK;
+}
+
+}  // extern "C"
+
+namespace {
+
+// 3-layer temporal ROI stabilizer: velocity-adaptive box EMA, brief missed-frame coasting,
+// and single-frame marginal-confidence flash filtering.
+class StabilizedRoiTracker {
+ public:
+  void Reset() {
+    next_id_ = 1;
+    last_ts_ms_ = -1.0;
+    tracks_.clear();
+  }
+
+  std::vector<os_live_roi_t> Update(const std::vector<openscope::SpecimenDetection>& dets,
+                                    double ts_ms,
+                                    int frame_w,
+                                    int frame_h,
+                                    double um_per_pixel) {
+    const double fw = std::max(1, frame_w);
+    const double fh = std::max(1, frame_h);
+    const double dt_sec =
+        (last_ts_ms_ >= 0.0 && ts_ms > last_ts_ms_)
+            ? std::clamp((ts_ms - last_ts_ms_) * 0.001, 0.016, 0.50)
+            : (1.0 / 12.0);
+    last_ts_ms_ = ts_ms;
+
+    std::vector<bool> track_used(tracks_.size(), false);
+    for (const auto& d : dets) {
+      const double rcx = d.bbox_px.x + d.bbox_px.width * 0.5;
+      const double rcy = d.bbox_px.y + d.bbox_px.height * 0.5;
+      const double rw = std::max(2.0, d.bbox_px.width);
+      const double rh = std::max(2.0, d.bbox_px.height);
+
+      int best_ti = -1;
+      double best_score = 0.0;
+      for (size_t ti = 0; ti < tracks_.size(); ++ti) {
+        if (track_used[ti]) continue;
+        const auto& tr = tracks_[ti];
+        const double pcx = tr.cx + tr.vx * dt_sec * 0.5;
+        const double pcy = tr.cy + tr.vy * dt_sec * 0.5;
+        const cv::Rect2d pred_box(pcx - tr.w * 0.5, pcy - tr.h * 0.5, tr.w, tr.h);
+        const double iou = openscope::MicroPipeline::BoxIoU(d.bbox_px, pred_box);
+        const double diag = std::max(12.0, std::hypot(tr.w, tr.h));
+        const double dist_ratio = std::hypot(rcx - pcx, rcy - pcy) / diag;
+        double match_s = iou;
+        if (iou < 0.18 && tr.class_id == d.class_id && dist_ratio < 0.40) {
+          match_s = 0.22 * (1.0 - dist_ratio / 0.40);
+        }
+        if (match_s > 0.16 && match_s > best_score) {
+          best_score = match_s;
+          best_ti = static_cast<int>(ti);
+        }
+      }
+
+      if (best_ti >= 0) {
+        auto& tr = tracks_[best_ti];
+        track_used[best_ti] = true;
+        const double disp = std::hypot(rcx - tr.cx, rcy - tr.cy);
+        const double diag = std::max(12.0, std::hypot(tr.w, tr.h));
+        const double disp_ratio = disp / diag;
+        const double a_pos = std::clamp(0.38 + 1.40 * disp_ratio, 0.38, 0.88);
+        const double a_sz = std::clamp(0.28 + 0.80 * disp_ratio, 0.28, 0.72);
+        const double inst_vx = (rcx - tr.cx) / dt_sec;
+        const double inst_vy = (rcy - tr.cy) / dt_sec;
+        tr.vx = 0.55 * inst_vx + 0.45 * tr.vx;
+        tr.vy = 0.55 * inst_vy + 0.45 * tr.vy;
+        tr.cx = a_pos * rcx + (1.0 - a_pos) * tr.cx;
+        tr.cy = a_pos * rcy + (1.0 - a_pos) * tr.cy;
+        tr.w = a_sz * rw + (1.0 - a_sz) * tr.w;
+        tr.h = a_sz * rh + (1.0 - a_sz) * tr.h;
+        tr.speed_px_s = std::hypot(tr.vx, tr.vy);
+
+        if (tr.scores.size() == d.scores.size() && !d.scores.empty()) {
+          for (size_t k = 0; k < tr.scores.size(); ++k) {
+            tr.scores[k] = 0.55f * d.scores[k] + 0.45f * tr.scores[k];
+          }
+          const auto it = std::max_element(tr.scores.begin(), tr.scores.end());
+          tr.class_id = static_cast<int>(it - tr.scores.begin());
+          tr.conf = *it;
+        } else {
+          tr.class_id = d.class_id;
+          tr.conf = 0.6f * d.conf + 0.4f * tr.conf;
+        }
+        tr.hits++;
+        tr.missed = 0;
+      } else {
+        Track nt;
+        nt.id = next_id_++;
+        nt.cx = rcx;
+        nt.cy = rcy;
+        nt.w = rw;
+        nt.h = rh;
+        nt.scores = d.scores;
+        nt.class_id = d.class_id;
+        nt.conf = d.conf;
+        nt.hits = 1;
+        nt.missed = 0;
+        tracks_.push_back(std::move(nt));
+        track_used.push_back(true);
+      }
+    }
+
+    std::vector<os_live_roi_t> out;
+    for (size_t i = 0; i < tracks_.size();) {
+      auto& tr = tracks_[i];
+      if (!track_used[i]) {
+        tr.missed++;
+        const bool confirmed = (tr.hits >= 2 || tr.conf >= 0.58f);
+        if (!confirmed || tr.missed > 2) {
+          tracks_.erase(tracks_.begin() + static_cast<std::ptrdiff_t>(i));
+          track_used.erase(track_used.begin() + static_cast<std::ptrdiff_t>(i));
+          continue;
+        }
+        // Gently coast across 1-2 missed inference ticks so valid organisms never blink out.
+        tr.cx = std::clamp(tr.cx + tr.vx * dt_sec * 0.35, tr.w * 0.25, fw - tr.w * 0.25);
+        tr.cy = std::clamp(tr.cy + tr.vy * dt_sec * 0.35, tr.h * 0.25, fh - tr.h * 0.25);
+      }
+
+      if (tr.hits >= 2 || tr.conf >= 0.53f) {
+        const float x1 = static_cast<float>(std::clamp((tr.cx - tr.w * 0.5) / fw, 0.0, 1.0));
+        const float y1 = static_cast<float>(std::clamp((tr.cy - tr.h * 0.5) / fh, 0.0, 1.0));
+        const float x2 = static_cast<float>(std::clamp((tr.cx + tr.w * 0.5) / fw, 0.0, 1.0));
+        const float y2 = static_cast<float>(std::clamp((tr.cy + tr.h * 0.5) / fh, 0.0, 1.0));
+        if (x2 > x1 + 1e-4f && y2 > y1 + 1e-4f) {
+          const float decay = tr.missed == 0 ? 1.0f : (tr.missed == 1 ? 0.90f : 0.78f);
+          const float major_px = static_cast<float>(std::max(tr.w, tr.h));
+          os_live_roi_t r{};
+          r.x1_norm = x1;
+          r.y1_norm = y1;
+          r.x2_norm = x2;
+          r.y2_norm = y2;
+          r.conf = tr.conf * decay;
+          r.size_um = um_per_pixel > 0.0 ? static_cast<float>(major_px * um_per_pixel) : 0.0f;
+          r.speed_px_s = static_cast<float>(tr.speed_px_s);
+          r.track_id = tr.id;
+          r.class_id = tr.class_id;
+          r.coasting = tr.missed;
+          out.push_back(r);
+        }
+      }
+      ++i;
+    }
+    return out;
+  }
+
+ private:
+  struct Track {
+    int id = 0;
+    double cx = 0.0, cy = 0.0, w = 0.0, h = 0.0;
+    double vx = 0.0, vy = 0.0;
+    double speed_px_s = 0.0;
+    std::vector<float> scores;
+    int class_id = 0;
+    float conf = 0.0f;
+    int hits = 0;
+    int missed = 0;
+  };
+
+  int next_id_ = 1;
+  double last_ts_ms_ = -1.0;
+  std::vector<Track> tracks_;
+};
+
+}  // namespace
+
+struct os_live_video_session_t {
+  std::mutex mu;
+  std::string model_dir;
+  openscope::DevicePreference device_pref = openscope::DevicePreference::kAuto;
+  std::string provider = "None";
+  std::vector<std::string> names_en;
+  std::vector<std::string> names_zh;
+
+  bool is_open = false;
+  bool is_static_image = false;
+  bool is_sequence_dir = false;
+  cv::VideoCapture cap;
+  cv::Mat static_bgr;
+  std::vector<fs::path> seq_files;
+
+  int width = 0;
+  int height = 0;
+  double fps = 30.0;
+  int64_t total_frames = 0;
+  double duration_sec = 0.0;
+  openscope::EyepieceCrop crop;
+
+  int64_t decoded_idx = -1;
+  cv::Mat decoded_bgr;
+  int64_t last_inferred_idx = -1;
+  double last_um_per_pixel = -1.0;
+  double last_infer_ms = 0.0;
+  double last_query_ts_ms = -1.0;
+  std::vector<os_live_roi_t> cached_rois;
+  StabilizedRoiTracker stabilizer;
+
+  void SyncMetadataFromPipe(const openscope::MicroPipeline* pipe) {
+    if (!pipe) return;
+    provider = pipe->Provider();
+    const int k = static_cast<int>(pipe->Package().taxonomy.size());
+    if (static_cast<int>(names_en.size()) != k) {
+      names_en.resize(k);
+      names_zh.resize(k);
+      for (int i = 0; i < k; ++i) {
+        names_en[i] = pipe->ClassName(i, false);
+        names_zh[i] = pipe->ClassName(i, true);
+        if (names_zh[i].empty()) names_zh[i] = names_en[i];
+      }
+    }
+  }
+};
+
+extern "C" {
+
+os_status_t os_live_video_session_create(const char* model_dir,
+                                         int32_t device_pref,
+                                         os_live_video_session_t** out_session) {
+  if (!out_session) return OS_ERR_INVALID_ARG;
+  *out_session = nullptr;
+  auto s = std::make_unique<os_live_video_session_t>();
+  if (model_dir) s->model_dir = model_dir;
+  s->device_pref = MapDevicePref(device_pref);
+  if (!s->model_dir.empty() && openscope::InferSession::IsOrtEnabled()) {
+    std::unique_lock<std::mutex> lk;
+    if (auto* pipe = AcquireSharedPipelineLocked(s->model_dir, s->device_pref, lk)) {
+      s->SyncMetadataFromPipe(pipe);
+    }
+  }
+  *out_session = s.release();
+  return OS_OK;
+}
+
+os_status_t os_live_video_session_open(os_live_video_session_t* session,
+                                       const char* media_path,
+                                       int32_t auto_crop_eyepiece) {
+  if (!session || !media_path) return OS_ERR_INVALID_ARG;
+  const fs::path fs_in = Utf8ToPath(media_path);
+  if (!fs::exists(fs_in)) return OS_ERR_IO;
+
+  std::lock_guard<std::mutex> lk(session->mu);
+  if (session->cap.isOpened()) session->cap.release();
+  session->static_bgr.release();
+  session->seq_files.clear();
+  session->decoded_bgr.release();
+  session->decoded_idx = -1;
+  session->last_inferred_idx = -1;
+  session->last_query_ts_ms = -1.0;
+  session->cached_rois.clear();
+  session->stabilizer.Reset();
+  session->crop = {};
+  session->is_open = false;
+  session->is_static_image = false;
+  session->is_sequence_dir = false;
+
+  cv::Mat first_frame;
+  if (fs::is_directory(fs_in)) {
+    for (const auto& entry : fs::directory_iterator(fs_in)) {
+      if (entry.is_regular_file() && IsImageFileExt(entry.path())) {
+        session->seq_files.push_back(entry.path());
+      }
+    }
+    std::sort(session->seq_files.begin(), session->seq_files.end());
+    if (session->seq_files.empty()) return OS_ERR_IO;
+    first_frame = cv::imread(PathToU8(session->seq_files.front()), cv::IMREAD_COLOR);
+    if (first_frame.empty()) return OS_ERR_IO;
+    session->is_sequence_dir = true;
+    session->fps = 12.0;
+    session->total_frames = static_cast<int64_t>(session->seq_files.size());
+    session->duration_sec = session->total_frames / session->fps;
+    session->decoded_bgr = first_frame;
+    session->decoded_idx = 0;
+  } else if (IsImageFileExt(fs_in)) {
+    first_frame = cv::imread(media_path, cv::IMREAD_COLOR);
+    if (first_frame.empty()) return OS_ERR_IO;
+    session->is_static_image = true;
+    session->static_bgr = first_frame;
+    session->fps = 30.0;
+    session->total_frames = 1;
+    session->duration_sec = 0.0;
+    session->decoded_bgr = first_frame;
+    session->decoded_idx = 0;
+  } else {
+    if (!session->cap.open(media_path)) return OS_ERR_IO;
+    const double raw_fps = session->cap.get(cv::CAP_PROP_FPS);
+    session->fps = raw_fps > 0.5 ? raw_fps : 30.0;
+    session->total_frames =
+        std::max<int64_t>(1, static_cast<int64_t>(session->cap.get(cv::CAP_PROP_FRAME_COUNT)));
+    session->duration_sec = session->total_frames / session->fps;
+    if (!session->cap.read(first_frame) || first_frame.empty()) return OS_ERR_IO;
+    session->decoded_bgr = first_frame;
+    session->decoded_idx = 0;
+  }
+
+  session->width = first_frame.cols;
+  session->height = first_frame.rows;
+  if (auto_crop_eyepiece != 0) {
+    session->crop = openscope::MicroIsp::DetectEyepieceCircle(first_frame);
+  }
+  session->is_open = true;
+  return OS_OK;
+}
+
+os_status_t os_live_video_session_step(os_live_video_session_t* session,
+                                       double playback_ts_ms,
+                                       double um_per_pixel,
+                                       os_live_roi_t* out_rois,
+                                       int32_t capacity,
+                                       int32_t* out_count,
+                                       os_live_step_info_t* out_info) {
+  if (!session || !out_count) return OS_ERR_INVALID_ARG;
+  std::lock_guard<std::mutex> lk(session->mu);
+  if (!session->is_open) return OS_ERR_INVALID_ARG;
+
+  const double clamped_ms = std::max(0.0, playback_ts_ms);
+  int64_t target_idx = 0;
+  if (!session->is_static_image && session->total_frames > 1) {
+    target_idx = std::clamp<int64_t>(
+        static_cast<int64_t>(std::llround((clamped_ms * 0.001) * session->fps)),
+        0,
+        session->total_frames - 1);
+  }
+
+  // Return cached stabilized ROIs immediately when paused on the exact same video frame.
+  if (target_idx == session->last_inferred_idx &&
+      std::abs(um_per_pixel - session->last_um_per_pixel) < 1e-9) {
+    *out_count = static_cast<int32_t>(session->cached_rois.size());
+    const int32_t n = (out_rois && capacity > 0) ? std::min(*out_count, capacity) : 0;
+    for (int32_t i = 0; i < n; ++i) out_rois[i] = session->cached_rois[i];
+    if (out_info) {
+      out_info->video_width = session->width;
+      out_info->video_height = session->height;
+      out_info->video_fps = session->fps;
+      out_info->video_duration_sec = session->duration_sec;
+      out_info->frame_ts_ms = clamped_ms;
+      out_info->infer_ms = 0.0;
+      out_info->eyepiece_cropped = session->crop.valid ? 1 : 0;
+    }
+    return OS_OK;
+  }
+
+  // Reset temporal tracker on backward loop wrap or large user seek jumps (> 1.5 s).
+  if (session->last_query_ts_ms >= 0.0 &&
+      (clamped_ms < session->last_query_ts_ms - 120.0 ||
+       std::abs(clamped_ms - session->last_query_ts_ms) > 1500.0)) {
+    session->stabilizer.Reset();
+  }
+  session->last_query_ts_ms = clamped_ms;
+
+  if (session->is_static_image) {
+    session->decoded_bgr = session->static_bgr;
+    session->decoded_idx = 0;
+  } else if (session->is_sequence_dir) {
+    if (target_idx != session->decoded_idx) {
+      cv::Mat img = cv::imread(PathToU8(session->seq_files[static_cast<size_t>(target_idx)]),
+                               cv::IMREAD_COLOR);
+      if (!img.empty()) {
+        session->decoded_bgr = std::move(img);
+        session->decoded_idx = target_idx;
+      }
+    }
+  } else if (target_idx != session->decoded_idx) {
+    const int64_t delta = target_idx - session->decoded_idx;
+    cv::Mat frame;
+    if (delta > 0 && delta <= 24) {
+      for (int64_t s = 0; s < delta - 1; ++s) {
+        if (!session->cap.grab()) break;
+      }
+      if (session->cap.read(frame) && !frame.empty()) {
+        session->decoded_bgr = std::move(frame);
+        session->decoded_idx = target_idx;
+      }
+    } else {
+      session->cap.set(cv::CAP_PROP_POS_FRAMES, static_cast<double>(target_idx));
+      if (session->cap.read(frame) && !frame.empty()) {
+        session->decoded_bgr = std::move(frame);
+        session->decoded_idx = target_idx;
+      }
+    }
+  }
+
+  double infer_ms = 0.0;
+  if (!session->decoded_bgr.empty() && !session->model_dir.empty() &&
+      openscope::InferSession::IsOrtEnabled()) {
+    const cv::Mat roi_bgr = session->crop.valid
+                                ? openscope::MicroIsp::CropFrame(session->decoded_bgr, session->crop)
+                                : session->decoded_bgr;
+    std::vector<openscope::SpecimenDetection> raw_dets;
+    bool ran = false;
+    {
+      std::unique_lock<std::mutex> pipe_lk;
+      if (auto* pipe =
+              AcquireSharedPipelineLocked(session->model_dir, session->device_pref, pipe_lk)) {
+        ran = pipe->RunFrame(roi_bgr, raw_dets, nullptr, session->fps, um_per_pixel, &infer_ms);
+        session->SyncMetadataFromPipe(pipe);
+      }
+    }
+    if (ran) {
+      if (session->crop.valid) {
+        for (auto& d : raw_dets) {
+          d.bbox_px.x += session->crop.roi.x;
+          d.bbox_px.y += session->crop.roi.y;
+        }
+      }
+      session->cached_rois = session->stabilizer.Update(raw_dets, clamped_ms, session->width,
+                                                        session->height, um_per_pixel);
+    }
+  } else {
+    session->cached_rois.clear();
+  }
+
+  session->last_inferred_idx = target_idx;
+  session->last_um_per_pixel = um_per_pixel;
+  session->last_infer_ms = infer_ms;
+
+  *out_count = static_cast<int32_t>(session->cached_rois.size());
+  const int32_t n = (out_rois && capacity > 0) ? std::min(*out_count, capacity) : 0;
+  for (int32_t i = 0; i < n; ++i) out_rois[i] = session->cached_rois[i];
+  if (out_info) {
+    out_info->video_width = session->width;
+    out_info->video_height = session->height;
+    out_info->video_fps = session->fps;
+    out_info->video_duration_sec = session->duration_sec;
+    out_info->frame_ts_ms = clamped_ms;
+    out_info->infer_ms = infer_ms;
+    out_info->eyepiece_cropped = session->crop.valid ? 1 : 0;
+  }
+  return OS_OK;
+}
+
+const char* os_live_video_session_provider(const os_live_video_session_t* session) {
+  return session ? session->provider.c_str() : "None";
+}
+
+const char* os_live_video_session_class_name(const os_live_video_session_t* session,
+                                             int32_t class_id,
+                                             int32_t zh) {
+  if (!session || class_id < 0) return "";
+  const auto& vec = (zh != 0) ? session->names_zh : session->names_en;
+  if (static_cast<size_t>(class_id) >= vec.size()) return "";
+  return vec[static_cast<size_t>(class_id)].c_str();
+}
+
+void os_live_video_session_destroy(os_live_video_session_t* session) { delete session; }
+
+}  // extern "C"
