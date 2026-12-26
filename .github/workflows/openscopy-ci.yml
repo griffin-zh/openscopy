@@ -13,7 +13,7 @@ on:
 
 env:
   CI_ASSETS_TAG: ${{ github.event.inputs.release_assets_tag || 'ci-assets-v1' }}
-  ORT_DML_VERSION: "1.20.1"
+  ORT_DML_VERSION: "1.24.4"
 
 jobs:
   cpp-core-and-c-api:
@@ -29,7 +29,9 @@ jobs:
           path: |
             C:\vcpkg\archives
             D:\a\_temp\ort-dml-cache
-          key: win64-opencv-ort-${{ env.ORT_DML_VERSION }}-v2
+          key: win64-opencv-ort-${{ env.ORT_DML_VERSION }}-v3
+          restore-keys: |
+            win64-opencv-ort-
 
       - name: Install OpenCV via vcpkg
         shell: pwsh
@@ -37,6 +39,7 @@ jobs:
           $env:VCPKG_DEFAULT_BINARY_CACHE = "C:\vcpkg\archives"
           New-Item -ItemType Directory -Force -Path $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
           vcpkg install "opencv4[core,jpeg,png,tiff,msmf,thread]:x64-windows"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Provision ONNX Runtime DirectML SDK
         shell: pwsh
@@ -212,20 +215,25 @@ jobs:
         shell: pwsh
         run: |
           flutter pub get
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           flutter analyze
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           flutter test test/workbench_widget_test.dart test/ffi_integration_test.dart -r expanded
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run UI dataset stress suite (auto-adapts when Release data bundle is present)
         working-directory: app
         shell: pwsh
         run: |
-          powershell -ExecutionPolicy Bypass -File tool/run_local_ui_stress.ps1 -Rounds 1 -HeadlessOnly
+          pwsh -NoProfile -File tool/run_local_ui_stress.ps1 -Rounds 1 -HeadlessOnly
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build Windows Release Desktop Bundle
         working-directory: app
         shell: pwsh
         run: |
           flutter build windows --release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $rel = "build/windows/x64/runner/Release"
           foreach ($f in @("openscopy_studio.exe", "openscopy_c_api.dll", "libmpv-2.dll")) {
             if (-not (Test-Path (Join-Path $rel $f))) {

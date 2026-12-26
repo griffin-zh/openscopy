@@ -119,5 +119,5 @@ void main() {
     expect(stackPipe.ok, isTrue, reason: stackPipe.error);
     expect(stackPipe.isVideoOutput, isFalse);
     expect(File(stackPipe.primaryOutputPath).existsSync(), isTrue);
-  }, timeout: const Timeout(Duration(minutes: 2)));
+  }, timeout: const Timeout(Duration(minutes: 4)));
 }

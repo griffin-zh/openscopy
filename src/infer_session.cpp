@@ -117,6 +117,11 @@ struct InferSession::Impl {
       Ort::SessionOptions opts;
       opts.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
       opts.SetIntraOpNumThreads(ResolveIntraThreads(cfg.intra_op_threads));
+      if (kind == ExecutionProviderKind::kCpu) {
+        // Prevent x64 non-VNNI AVX2 VPMADDUBSW 16-bit saturation on full-range U8S8 QDQ weights;
+        // ORT gates this on MlasPlatformU8S8Overflow(), so VNNI/ARM CPUs keep full speed.
+        opts.AddConfigEntry("session.x64quantprecision", "1");
+      }
 
       if (kind == ExecutionProviderKind::kDirectML) {
 #if defined(_WIN32) && defined(OPENSCOPY_ORT_HAS_DML)

@@ -508,6 +508,7 @@ MediaTriageReport MediaAdvisor::Analyze(const std::string& input_path_utf8,
       if (std::find(ml_idxs.begin(), ml_idxs.end(), best_key_idx) == ml_idxs.end()) {
         ml_idxs.push_back(best_key_idx);
       }
+      std::sort(ml_idxs.begin(), ml_idxs.end());
     }
 
     std::map<std::string, int> cls_cnt;
@@ -568,7 +569,12 @@ MediaTriageReport MediaAdvisor::Analyze(const std::string& input_path_utf8,
     const bool has_static_only =
         !rep.top_classes.empty() &&
         std::all_of(rep.top_classes.begin(), rep.top_classes.end(), IsStaticSpecimenClass);
-    rep.fast_moving_bio = (!has_static_only && max_bio_jump > frame_diag * 0.08);
+    // Do not treat cross-Z-plane box jumps as fast swimming when low-pass structure is static.
+    const bool physically_static_scene =
+        (lp_frames.size() >= 4 && lp_struct_corr >= 0.985 && rep.lp_drift < 0.065 &&
+         phase_resp_med >= 0.80);
+    rep.fast_moving_bio =
+        (!has_static_only && !physically_static_scene && max_bio_jump > frame_diag * 0.08);
   }
 
   // Decide best ISP preset.
