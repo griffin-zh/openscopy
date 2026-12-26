@@ -60,7 +60,9 @@ void PrintUsage() {
       << "                        [--with-recognize --model <dir> --device auto|gpu|cpu --live-sim]\n"
       << "  openscopy_cli compare --before <img|video|seq_dir> --after <img|video> --out <out.png|out.mp4>\n"
       << "                        [--left-label Original] [--right-label OpenScopy] [--auto-crop-left]\n"
-      << "                        [--um-per-px 0.0] [--objective 40x] [--illum Brightfield]\n";
+      << "                        [--um-per-px 0.0] [--objective 40x] [--illum Brightfield]\n"
+      << "  openscopy_cli export-tiff --input <img> --out <out.tif> [--um-per-px 0.0]\n"
+      << "                            [--objective 40x] [--illum Brightfield] [--burn-scale-bar]\n";
 }
 
 std::string GetArg(int argc, char** argv, const std::string& key, const std::string& def = "") {
@@ -1020,6 +1022,30 @@ int CmdCompare(int argc, char** argv) {
   return 0;
 }
 
+int CmdExportTiff(int argc, char** argv) {
+  const std::string input = GetArg(argc, argv, "--input");
+  const std::string out = GetArg(argc, argv, "--out");
+  if (input.empty() || out.empty()) {
+    std::cerr << "Missing --input or --out\n";
+    return 2;
+  }
+  const std::string ump_s = GetArg(argc, argv, "--um-per-px");
+  const double ump = ump_s.empty() ? 0.0 : std::stod(ump_s);
+  const std::string obj = GetArg(argc, argv, "--objective");
+  const std::string illum = GetArg(argc, argv, "--illum");
+  const int32_t burn = HasFlag(argc, argv, "--burn-scale-bar") ? 1 : 0;
+
+  const os_status_t st = os_export_calibrated_tiff(
+      input.c_str(), out.c_str(), ump, obj.empty() ? nullptr : obj.c_str(),
+      illum.empty() ? nullptr : illum.c_str(), burn);
+  if (st != OS_OK) {
+    std::cerr << "TIFF export failed (status=" << static_cast<int>(st) << ")\n";
+    return 1;
+  }
+  std::cout << "Exported calibrated TIFF: " << out << "\n";
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1037,6 +1063,7 @@ int main(int argc, char** argv) {
   if (cmd == "recognize") return CmdRecognize(argc, argv);
   if (cmd == "bench") return CmdBench(argc, argv);
   if (cmd == "compare") return CmdCompare(argc, argv);
+  if (cmd == "export-tiff") return CmdExportTiff(argc, argv);
   PrintUsage();
   return 2;
 }

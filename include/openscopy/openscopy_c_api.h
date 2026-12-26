@@ -335,6 +335,39 @@ typedef struct os_live_roi_t {
   int32_t coasting;  // 0 = matched this tick, 1..2 = held across brief missed detection
 } os_live_roi_t;
 
+#define OS_LIVE_TRAIL_MAX 16
+
+typedef struct os_live_roi_v2_t {
+  float x1_norm;
+  float y1_norm;
+  float x2_norm;
+  float y2_norm;
+  float conf;
+  float major_px;
+  float minor_px;
+  float angle_deg;        // [-90, +90] image-space major axis angle
+  float area_px2;
+  float circularity;      // (0, 1]
+  float major_um;         // > 0 only when um_per_pixel > 0
+  float minor_um;         // > 0 only when um_per_pixel > 0
+  float area_um2;         // > 0 only when um_per_pixel > 0
+  float speed_px_s;
+  float mean_speed_px_s;
+  float path_len_px;
+  float net_disp_px;
+  float linearity;        // [0, 1] net displacement / cumulative path length
+  float speed_um_s;
+  float mean_speed_um_s;
+  float path_len_um;
+  float net_disp_um;
+  int32_t track_id;
+  int32_t class_id;
+  int32_t coasting;
+  int32_t trail_count;    // [0, OS_LIVE_TRAIL_MAX]
+  float trail_x_norm[OS_LIVE_TRAIL_MAX];
+  float trail_y_norm[OS_LIVE_TRAIL_MAX];
+} os_live_roi_v2_t;
+
 typedef struct os_live_step_info_t {
   int32_t video_width;
   int32_t video_height;
@@ -371,6 +404,49 @@ OS_API const char* os_live_video_session_class_name(const os_live_video_session_
                                                     int32_t zh);
 
 OS_API void os_live_video_session_destroy(os_live_video_session_t* session);
+
+// Extended live recognition step returning rotation-invariant Feret morphometry, kinematics, and trails.
+OS_API os_status_t os_live_video_session_step_v2(os_live_video_session_t* session,
+                                                 double playback_ts_ms,
+                                                 double um_per_pixel,
+                                                 os_live_roi_v2_t* out_rois,
+                                                 int32_t capacity,
+                                                 int32_t* out_count,
+                                                 os_live_step_info_t* out_info);
+
+// Snaps a normalized cursor point to the strongest local optical edge on the active decoded frame,
+// optionally sampling a square RGBA pixel patch (patch_side x patch_side x 4 bytes) for a 4x loupe.
+OS_API os_status_t os_live_video_session_snap_point(os_live_video_session_t* session,
+                                                    double x_norm,
+                                                    double y_norm,
+                                                    int32_t radius_px,
+                                                    int32_t use_eyepiece_crop_space,
+                                                    double* out_x_norm,
+                                                    double* out_y_norm,
+                                                    double* out_strength,
+                                                    int32_t* out_snapped,
+                                                    uint8_t* out_rgba_patch,
+                                                    int32_t patch_side);
+
+// Snaps a normalized cursor point on a static image file (cached across drag ticks) and samples an RGBA patch.
+OS_API os_status_t os_snap_image_edge_point(const char* image_path_utf8,
+                                            double x_norm,
+                                            double y_norm,
+                                            int32_t radius_px,
+                                            double* out_x_norm,
+                                            double* out_y_norm,
+                                            double* out_strength,
+                                            int32_t* out_snapped,
+                                            uint8_t* out_rgba_patch,
+                                            int32_t patch_side);
+
+// Exports an 8-bit or 16-bit lossless Baseline TIFF embedding ImageJ spatial micron calibration tags.
+OS_API os_status_t os_export_calibrated_tiff(const char* input_image_path_utf8,
+                                             const char* output_tiff_path_utf8,
+                                             double um_per_pixel,
+                                             const char* objective_label_ascii,
+                                             const char* illumination_label_ascii,
+                                             int32_t burn_scale_bar);
 
 // Exports a share-ready side-by-side comparison PNG (still) or H.264 MP4 (video).
 // When extra_um_per_pixel > 0, overlays an honest scale bar on the right panel before compositing.

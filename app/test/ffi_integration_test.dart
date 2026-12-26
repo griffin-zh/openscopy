@@ -139,5 +139,31 @@ void main() {
     expect(sbsOk, isTrue);
     expect(File(sbsPng).existsSync(), isTrue);
     expect(File(sbsPng).lengthSync(), greaterThan(500));
+
+    // 5. ImageJ calibrated lossless Baseline TIFF export + subpixel edge snap with RGBA loupe patch.
+    final calTif = p.join(tmp.path, 'pollen_imagej_cal.tif');
+    final tifOk = await engine.exportCalibratedTiff(
+      inputImagePath: stackPipe.primaryOutputPath,
+      outputTiffPath: calTif,
+      umPerPixel: 0.425,
+      objectiveLabel: '40x',
+      illuminationLabel: 'Brightfield',
+    );
+    expect(tifOk, isTrue);
+    final tifBytes = File(calTif).readAsBytesSync();
+    expect(tifBytes.length, greaterThan(1000));
+    final tifAscii = String.fromCharCodes(tifBytes.take(512));
+    expect(tifAscii, contains('ImageJ=1.54f'));
+    expect(tifAscii, contains('unit=um'));
+
+    final snapSample = await engine.snapImagePoint(
+      imagePath: stackPipe.primaryOutputPath,
+      normPoint: const Offset(0.50, 0.50),
+      radiusPx: 10,
+      patchSide: 21,
+    );
+    expect(snapSample, isNotNull);
+    expect(snapSample!.rgbaPatch, isNotNull);
+    expect(snapSample.rgbaPatch!.length, 21 * 21 * 4);
   }, timeout: const Timeout(Duration(minutes: 4)));
 }

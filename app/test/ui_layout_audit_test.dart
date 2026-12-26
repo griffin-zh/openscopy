@@ -13,6 +13,7 @@ import 'package:openscopy_studio/ffi/openscopy_engine.dart';
 import 'package:openscopy_studio/l10n/app_strings.dart';
 import 'package:openscopy_studio/main.dart';
 import 'package:openscopy_studio/models/calibration_profile.dart';
+import 'package:openscopy_studio/models/metrology_models.dart';
 import 'package:openscopy_studio/models/triage_models.dart';
 import 'package:openscopy_studio/state/workbench_controller.dart';
 import 'package:openscopy_studio/widgets/advisor_panel.dart';
@@ -56,7 +57,20 @@ class _AuditLiveSession implements LiveRecognizerSession {
           predZh: '草履虫',
           conf: 0.93,
           trackId: 1,
-          sizeUm: umPerPixel > 0 ? 148.0 : 0.0,
+          majorPx: 148.0,
+          minorPx: 44.0,
+          angleDeg: 32.0,
+          areaPx2: 5110.0,
+          circularity: 0.52,
+          sizeUm: umPerPixel > 0 ? 148.0 * umPerPixel : 0.0,
+          minorUm: umPerPixel > 0 ? 44.0 * umPerPixel : 0.0,
+          speedPxS: 185.0,
+          speedUmS: umPerPixel > 0 ? 185.0 * umPerPixel : 0.0,
+          trailNorm: const [
+            Offset(0.31, 0.39),
+            Offset(0.34, 0.42),
+            Offset(0.38, 0.45),
+          ],
         ),
         DetectionBox(
           x1Norm: 0.58,
@@ -67,11 +81,33 @@ class _AuditLiveSession implements LiveRecognizerSession {
           predZh: '轮虫',
           conf: 0.87,
           trackId: 2,
-          sizeUm: umPerPixel > 0 ? 185.0 : 0.0,
+          majorPx: 162.0,
+          minorPx: 58.0,
+          angleDeg: -24.0,
+          areaPx2: 7380.0,
+          circularity: 0.61,
+          sizeUm: umPerPixel > 0 ? 162.0 * umPerPixel : 0.0,
+          minorUm: umPerPixel > 0 ? 58.0 * umPerPixel : 0.0,
+          speedPxS: 96.0,
+          speedUmS: umPerPixel > 0 ? 96.0 * umPerPixel : 0.0,
+          trailNorm: const [
+            Offset(0.64, 0.50),
+            Offset(0.66, 0.52),
+            Offset(0.68, 0.53),
+          ],
         ),
       ],
     );
   }
+
+  @override
+  Future<EdgeSnapSample?> snapActiveFramePoint(
+    Offset normPoint, {
+    int radiusPx = 10,
+    bool croppedSpace = false,
+    int patchSide = 21,
+  }) async =>
+      EdgeSnapSample(pointNorm: normPoint);
 
   @override
   Future<void> dispose() async {}
@@ -376,6 +412,26 @@ class _AuditOpenScopyEngine implements OpenScopyEngine {
     double extraUmPerPixel = 0.0,
     String objectiveLabel = '',
     String illuminationLabel = '',
+  }) async =>
+      true;
+
+  @override
+  Future<EdgeSnapSample?> snapImagePoint({
+    required String imagePath,
+    required Offset normPoint,
+    int radiusPx = 10,
+    int patchSide = 21,
+  }) async =>
+      EdgeSnapSample(pointNorm: normPoint);
+
+  @override
+  Future<bool> exportCalibratedTiff({
+    required String inputImagePath,
+    required String outputTiffPath,
+    double umPerPixel = 0.0,
+    String objectiveLabel = '',
+    String illuminationLabel = '',
+    bool burnScaleBar = false,
   }) async =>
       true;
 

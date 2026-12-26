@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:ui' show Offset;
 
 import '../l10n/app_strings.dart';
 
@@ -198,8 +199,24 @@ class DetectionBox {
     required this.predZh,
     required this.conf,
     this.trackId = 0,
+    this.majorPx = 0.0,
+    this.minorPx = 0.0,
+    this.angleDeg = 0.0,
+    this.areaPx2 = 0.0,
+    this.circularity = 0.0,
     this.sizeUm = 0.0,
+    this.minorUm = 0.0,
+    this.areaUm2 = 0.0,
+    this.speedPxS = 0.0,
+    this.meanSpeedPxS = 0.0,
+    this.pathLenPx = 0.0,
+    this.netDispPx = 0.0,
+    this.linearity = 1.0,
     this.speedUmS = 0.0,
+    this.meanSpeedUmS = 0.0,
+    this.pathLenUm = 0.0,
+    this.netDispUm = 0.0,
+    this.trailNorm = const [],
   });
 
   final double x1Norm;
@@ -210,8 +227,24 @@ class DetectionBox {
   final String predZh;
   final double conf;
   final int trackId;
+  final double majorPx;
+  final double minorPx;
+  final double angleDeg;
+  final double areaPx2;
+  final double circularity;
   final double sizeUm;
+  final double minorUm;
+  final double areaUm2;
+  final double speedPxS;
+  final double meanSpeedPxS;
+  final double pathLenPx;
+  final double netDispPx;
+  final double linearity;
   final double speedUmS;
+  final double meanSpeedUmS;
+  final double pathLenUm;
+  final double netDispUm;
+  final List<Offset> trailNorm;
 
   String displayLabel(bool zh) =>
       zh ? (predZh.isNotEmpty ? predZh : predClass) : formatClassNameEn(predClass);
@@ -229,7 +262,15 @@ class DetectionBox {
           : (j['pred_class'] as String? ?? ''),
       conf: (j['conf'] as num?)?.toDouble() ?? 0.0,
       trackId: (j['track_id'] as num?)?.toInt() ?? 0,
+      majorPx: (j['major_px'] as num?)?.toDouble() ?? 0.0,
+      minorPx: (j['minor_px'] as num?)?.toDouble() ?? 0.0,
+      angleDeg: (j['angle_deg'] as num?)?.toDouble() ?? 0.0,
+      areaPx2: (j['area_px2'] as num?)?.toDouble() ?? 0.0,
+      circularity: (j['circularity'] as num?)?.toDouble() ?? 0.0,
       sizeUm: (j['size_um'] as num?)?.toDouble() ?? 0.0,
+      minorUm: (j['minor_um'] as num?)?.toDouble() ?? 0.0,
+      areaUm2: (j['area_um2'] as num?)?.toDouble() ?? 0.0,
+      speedPxS: (j['speed_px_s'] as num?)?.toDouble() ?? 0.0,
       speedUmS: (j['speed_um_s'] as num?)?.toDouble() ?? 0.0,
     );
   }

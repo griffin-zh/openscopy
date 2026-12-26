@@ -3,10 +3,13 @@ import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
+import 'dart:ui' show Offset;
 import 'package:ffi/ffi.dart';
 import 'package:path/path.dart' as p;
 
 import 'openscopy_bindings.dart';
+import '../models/metrology_models.dart';
 import '../models/triage_models.dart';
 
 Map<String, dynamic> _decodeJsonMap(String raw) =>
@@ -489,6 +492,12 @@ abstract class LiveRecognizerSession {
   Future<bool> configure({required String modelDir, int devicePref = 0});
   Future<bool> openMedia(String mediaPath, {bool autoCropEyepiece = true});
   Future<LiveRecognitionSnapshot?> stepAtMs(double playbackTsMs, {double umPerPixel = 0.0});
+  Future<EdgeSnapSample?> snapActiveFramePoint(
+    Offset normPoint, {
+    int radiusPx = 10,
+    bool croppedSpace = false,
+    int patchSide = 21,
+  });
   Future<void> dispose();
 }
 
@@ -628,6 +637,22 @@ abstract class OpenScopyEngine {
     double extraUmPerPixel = 0.0,
     String objectiveLabel = '',
     String illuminationLabel = '',
+  });
+
+  Future<EdgeSnapSample?> snapImagePoint({
+    required String imagePath,
+    required Offset normPoint,
+    int radiusPx = 10,
+    int patchSide = 21,
+  });
+
+  Future<bool> exportCalibratedTiff({
+    required String inputImagePath,
+    required String outputTiffPath,
+    double umPerPixel = 0.0,
+    String objectiveLabel = '',
+    String illuminationLabel = '',
+    bool burnScaleBar = false,
   });
 }
 
@@ -1271,6 +1296,91 @@ class NativeOpenScopyEngine implements OpenScopyEngine {
       }
     });
   }
+
+  @override
+  Future<EdgeSnapSample?> snapImagePoint({
+    required String imagePath,
+    required Offset normPoint,
+    int radiusPx = 10,
+    int patchSide = 21,
+  }) async {
+    if (!isAvailable || imagePath.isEmpty || !File(imagePath).existsSync()) return null;
+    final b = _openSync();
+    final fn = b.snapImageEdgePoint;
+    if (fn == null) return null;
+
+    final pPtr = imagePath.toNativeUtf8();
+    final ox = calloc<Double>();
+    final oy = calloc<Double>();
+    final ostr = calloc<Double>();
+    final osnap = calloc<Int32>();
+    final pBytes = patchSide > 0 ? patchSide * patchSide * 4 : 0;
+    final patchPtr = pBytes > 0 ? calloc<Uint8>(pBytes) : nullptr;
+    try {
+      final rc = fn(
+        pPtr,
+        normPoint.dx,
+        normPoint.dy,
+        radiusPx,
+        ox,
+        oy,
+        ostr,
+        osnap,
+        patchPtr,
+        patchSide,
+      );
+      if (rc != 0) return null;
+      Uint8List? rgba;
+      if (patchPtr != nullptr && pBytes > 0) {
+        rgba = Uint8List.fromList(patchPtr.asTypedList(pBytes));
+      }
+      return EdgeSnapSample(
+        pointNorm: Offset(ox.value, oy.value),
+        snapped: osnap.value != 0,
+        edgeStrength: ostr.value,
+        rgbaPatch: rgba,
+        patchSide: patchSide,
+      );
+    } finally {
+      if (patchPtr != nullptr) calloc.free(patchPtr);
+      calloc.free(osnap);
+      calloc.free(ostr);
+      calloc.free(oy);
+      calloc.free(ox);
+      calloc.free(pPtr);
+    }
+  }
+
+  @override
+  Future<bool> exportCalibratedTiff({
+    required String inputImagePath,
+    required String outputTiffPath,
+    double umPerPixel = 0.0,
+    String objectiveLabel = '',
+    String illuminationLabel = '',
+    bool burnScaleBar = false,
+  }) async {
+    if (!isAvailable) return false;
+    final libPath = _libraryPath;
+    return Isolate.run<bool>(() {
+      final b = _openBindings(libPath);
+      final fn = b.exportCalibratedTiff;
+      if (fn == null) return false;
+      final ip = inputImagePath.toNativeUtf8();
+      final op = outputTiffPath.toNativeUtf8();
+      final obj = objectiveLabel.isEmpty ? nullptr : objectiveLabel.toNativeUtf8();
+      final ill = illuminationLabel.isEmpty ? nullptr : illuminationLabel.toNativeUtf8();
+      try {
+        final rc = fn(ip, op, umPerPixel, obj, ill, burnScaleBar ? 1 : 0);
+        return rc == 0 && File(outputTiffPath).existsSync();
+      } finally {
+        if (ill != nullptr) calloc.free(ill);
+        if (obj != nullptr) calloc.free(obj);
+        calloc.free(op);
+        calloc.free(ip);
+      }
+    });
+  }
 }
 
 // Persistent background Isolate owning one native os_live_video_session_t* so real-time
@@ -1340,6 +1450,23 @@ class _NativeIsolateLiveRecognizer implements LiveRecognizerSession {
   }
 
   @override
+  Future<EdgeSnapSample?> snapActiveFramePoint(
+    Offset normPoint, {
+    int radiusPx = 10,
+    bool croppedSpace = false,
+    int patchSide = 21,
+  }) async {
+    return _rpc<EdgeSnapSample>([
+      'snap',
+      normPoint.dx,
+      normPoint.dy,
+      radiusPx,
+      croppedSpace,
+      patchSide,
+    ]);
+  }
+
+  @override
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
@@ -1377,6 +1504,7 @@ void _liveWorkerMain(_LiveIsoInit init) {
   String activeMediaPath = '';
   const roiCap = 64;
   final roisBuf = calloc<OsLiveRoi>(roiCap);
+  final roisV2Buf = calloc<OsLiveRoiV2>(roiCap);
   final cntBuf = calloc<Int32>();
   final infoBuf = calloc<OsLiveStepInfo>();
 
@@ -1415,6 +1543,7 @@ void _liveWorkerMain(_LiveIsoInit init) {
       }
       calloc.free(infoBuf);
       calloc.free(cntBuf);
+      calloc.free(roisV2Buf);
       calloc.free(roisBuf);
       inbox.close();
       return;
@@ -1456,32 +1585,83 @@ void _liveWorkerMain(_LiveIsoInit init) {
         replyPort?.send([reqId, null]);
         return;
       }
-      final rc = b.liveSessionStep(session, tsMs, ump, roisBuf, roiCap, cntBuf, infoBuf);
-      if (rc != 0) {
-        replyPort?.send([reqId, null]);
-        return;
-      }
-      final total = cntBuf.value;
-      final n = total < roiCap ? total : roiCap;
+      final stepV2 = b.liveSessionStepV2;
       final boxes = <DetectionBox>[];
-      for (var i = 0; i < n; i++) {
-        final r = (roisBuf + i).ref;
-        final enPtr = b.liveSessionClassName(session, r.classId, 0);
-        final zhPtr = b.liveSessionClassName(session, r.classId, 1);
-        final en = enPtr == nullptr ? '' : enPtr.toDartString();
-        final zh = zhPtr == nullptr ? en : zhPtr.toDartString();
-        boxes.add(DetectionBox(
-          x1Norm: r.x1Norm,
-          y1Norm: r.y1Norm,
-          x2Norm: r.x2Norm,
-          y2Norm: r.y2Norm,
-          predClass: en,
-          predZh: zh.isEmpty ? en : zh,
-          conf: r.conf,
-          trackId: r.trackId,
-          sizeUm: r.sizeUm,
-          speedUmS: ump > 0.0 ? r.speedPxS * ump : 0.0,
-        ));
+      if (stepV2 != null) {
+        final rc = stepV2(session, tsMs, ump, roisV2Buf, roiCap, cntBuf, infoBuf);
+        if (rc != 0) {
+          replyPort?.send([reqId, null]);
+          return;
+        }
+        final total = cntBuf.value;
+        final n = total < roiCap ? total : roiCap;
+        for (var i = 0; i < n; i++) {
+          final r = (roisV2Buf + i).ref;
+          final enPtr = b.liveSessionClassName(session, r.classId, 0);
+          final zhPtr = b.liveSessionClassName(session, r.classId, 1);
+          final en = enPtr == nullptr ? '' : enPtr.toDartString();
+          final zh = zhPtr == nullptr ? en : zhPtr.toDartString();
+          final tCnt = r.trailCount.clamp(0, 16);
+          final trail = <Offset>[
+            for (var k = 0; k < tCnt; k++) Offset(r.trailXNorm[k], r.trailYNorm[k]),
+          ];
+          boxes.add(DetectionBox(
+            x1Norm: r.x1Norm,
+            y1Norm: r.y1Norm,
+            x2Norm: r.x2Norm,
+            y2Norm: r.y2Norm,
+            predClass: en,
+            predZh: zh.isEmpty ? en : zh,
+            conf: r.conf,
+            trackId: r.trackId,
+            majorPx: r.majorPx,
+            minorPx: r.minorPx,
+            angleDeg: r.angleDeg,
+            areaPx2: r.areaPx2,
+            circularity: r.circularity,
+            sizeUm: r.majorUm,
+            minorUm: r.minorUm,
+            areaUm2: r.areaUm2,
+            speedPxS: r.speedPxS,
+            meanSpeedPxS: r.meanSpeedPxS,
+            pathLenPx: r.pathLenPx,
+            netDispPx: r.netDispPx,
+            linearity: r.linearity,
+            speedUmS: r.speedUmS,
+            meanSpeedUmS: r.meanSpeedUmS,
+            pathLenUm: r.pathLenUm,
+            netDispUm: r.netDispUm,
+            trailNorm: trail,
+          ));
+        }
+      } else {
+        final rc = b.liveSessionStep(session, tsMs, ump, roisBuf, roiCap, cntBuf, infoBuf);
+        if (rc != 0) {
+          replyPort?.send([reqId, null]);
+          return;
+        }
+        final total = cntBuf.value;
+        final n = total < roiCap ? total : roiCap;
+        for (var i = 0; i < n; i++) {
+          final r = (roisBuf + i).ref;
+          final enPtr = b.liveSessionClassName(session, r.classId, 0);
+          final zhPtr = b.liveSessionClassName(session, r.classId, 1);
+          final en = enPtr == nullptr ? '' : enPtr.toDartString();
+          final zh = zhPtr == nullptr ? en : zhPtr.toDartString();
+          boxes.add(DetectionBox(
+            x1Norm: r.x1Norm,
+            y1Norm: r.y1Norm,
+            x2Norm: r.x2Norm,
+            y2Norm: r.y2Norm,
+            predClass: en,
+            predZh: zh.isEmpty ? en : zh,
+            conf: r.conf,
+            trackId: r.trackId,
+            sizeUm: r.sizeUm,
+            speedPxS: r.speedPxS,
+            speedUmS: ump > 0.0 ? r.speedPxS * ump : 0.0,
+          ));
+        }
       }
       final provPtr = b.liveSessionProvider(session);
       final prov = provPtr == nullptr ? '' : provPtr.toDartString();
@@ -1501,6 +1681,62 @@ void _liveWorkerMain(_LiveIsoInit init) {
           eyepieceCropped: info.eyepieceCropped != 0,
         ),
       ]);
+    } else if (op == 'snap') {
+      final xn = raw[2] as double;
+      final yn = raw[3] as double;
+      final rad = raw[4] as int;
+      final cropped = raw[5] as bool;
+      final side = raw[6] as int;
+      final fn = b?.liveSessionSnapPoint;
+      if (fn == null || session == nullptr || activeMediaPath.isEmpty) {
+        replyPort?.send([reqId, null]);
+        return;
+      }
+      final ox = calloc<Double>();
+      final oy = calloc<Double>();
+      final ostr = calloc<Double>();
+      final osnap = calloc<Int32>();
+      final pBytes = side > 0 ? side * side * 4 : 0;
+      final patchPtr = pBytes > 0 ? calloc<Uint8>(pBytes) : nullptr;
+      try {
+        final rc = fn(
+          session,
+          xn,
+          yn,
+          rad,
+          cropped ? 1 : 0,
+          ox,
+          oy,
+          ostr,
+          osnap,
+          patchPtr,
+          side,
+        );
+        if (rc != 0) {
+          replyPort?.send([reqId, null]);
+          return;
+        }
+        Uint8List? rgba;
+        if (patchPtr != nullptr && pBytes > 0) {
+          rgba = Uint8List.fromList(patchPtr.asTypedList(pBytes));
+        }
+        replyPort?.send([
+          reqId,
+          EdgeSnapSample(
+            pointNorm: Offset(ox.value, oy.value),
+            snapped: osnap.value != 0,
+            edgeStrength: ostr.value,
+            rgbaPatch: rgba,
+            patchSide: side,
+          ),
+        ]);
+      } finally {
+        if (patchPtr != nullptr) calloc.free(patchPtr);
+        calloc.free(osnap);
+        calloc.free(ostr);
+        calloc.free(oy);
+        calloc.free(ox);
+      }
     }
   });
 }

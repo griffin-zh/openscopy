@@ -282,6 +282,65 @@ final class OsLiveRoi extends Struct {
   external int coasting;
 }
 
+final class OsLiveRoiV2 extends Struct {
+  @Float()
+  external double x1Norm;
+  @Float()
+  external double y1Norm;
+  @Float()
+  external double x2Norm;
+  @Float()
+  external double y2Norm;
+  @Float()
+  external double conf;
+  @Float()
+  external double majorPx;
+  @Float()
+  external double minorPx;
+  @Float()
+  external double angleDeg;
+  @Float()
+  external double areaPx2;
+  @Float()
+  external double circularity;
+  @Float()
+  external double majorUm;
+  @Float()
+  external double minorUm;
+  @Float()
+  external double areaUm2;
+  @Float()
+  external double speedPxS;
+  @Float()
+  external double meanSpeedPxS;
+  @Float()
+  external double pathLenPx;
+  @Float()
+  external double netDispPx;
+  @Float()
+  external double linearity;
+  @Float()
+  external double speedUmS;
+  @Float()
+  external double meanSpeedUmS;
+  @Float()
+  external double pathLenUm;
+  @Float()
+  external double netDispUm;
+  @Int32()
+  external int trackId;
+  @Int32()
+  external int classId;
+  @Int32()
+  external int coasting;
+  @Int32()
+  external int trailCount;
+  @Array(16)
+  external Array<Float> trailXNorm;
+  @Array(16)
+  external Array<Float> trailYNorm;
+}
+
 final class OsLiveStepInfo extends Struct {
   @Int32()
   external int videoWidth;
@@ -561,6 +620,130 @@ typedef OsExportSideBySideDart = int Function(
   Pointer<Utf8>,
 );
 
+typedef OsLiveSessionStepV2Native = Int32 Function(
+  Pointer<Void>,
+  Double,
+  Double,
+  Pointer<OsLiveRoiV2>,
+  Int32,
+  Pointer<Int32>,
+  Pointer<OsLiveStepInfo>,
+);
+typedef OsLiveSessionStepV2Dart = int Function(
+  Pointer<Void>,
+  double,
+  double,
+  Pointer<OsLiveRoiV2>,
+  int,
+  Pointer<Int32>,
+  Pointer<OsLiveStepInfo>,
+);
+
+typedef OsLiveSessionSnapPointNative = Int32 Function(
+  Pointer<Void>,
+  Double,
+  Double,
+  Int32,
+  Int32,
+  Pointer<Double>,
+  Pointer<Double>,
+  Pointer<Double>,
+  Pointer<Int32>,
+  Pointer<Uint8>,
+  Int32,
+);
+typedef OsLiveSessionSnapPointDart = int Function(
+  Pointer<Void>,
+  double,
+  double,
+  int,
+  int,
+  Pointer<Double>,
+  Pointer<Double>,
+  Pointer<Double>,
+  Pointer<Int32>,
+  Pointer<Uint8>,
+  int,
+);
+
+typedef OsSnapImageEdgePointNative = Int32 Function(
+  Pointer<Utf8>,
+  Double,
+  Double,
+  Int32,
+  Pointer<Double>,
+  Pointer<Double>,
+  Pointer<Double>,
+  Pointer<Int32>,
+  Pointer<Uint8>,
+  Int32,
+);
+typedef OsSnapImageEdgePointDart = int Function(
+  Pointer<Utf8>,
+  double,
+  double,
+  int,
+  Pointer<Double>,
+  Pointer<Double>,
+  Pointer<Double>,
+  Pointer<Int32>,
+  Pointer<Uint8>,
+  int,
+);
+
+typedef OsExportCalibratedTiffNative = Int32 Function(
+  Pointer<Utf8>,
+  Pointer<Utf8>,
+  Double,
+  Pointer<Utf8>,
+  Pointer<Utf8>,
+  Int32,
+);
+typedef OsExportCalibratedTiffDart = int Function(
+  Pointer<Utf8>,
+  Pointer<Utf8>,
+  double,
+  Pointer<Utf8>,
+  Pointer<Utf8>,
+  int,
+);
+
+OsLiveSessionStepV2Dart? _lookupStepV2(DynamicLibrary lib) {
+  try {
+    return lib.lookupFunction<OsLiveSessionStepV2Native, OsLiveSessionStepV2Dart>(
+        'os_live_video_session_step_v2');
+  } catch (_) {
+    return null;
+  }
+}
+
+OsLiveSessionSnapPointDart? _lookupSessionSnap(DynamicLibrary lib) {
+  try {
+    return lib.lookupFunction<OsLiveSessionSnapPointNative, OsLiveSessionSnapPointDart>(
+        'os_live_video_session_snap_point');
+  } catch (_) {
+    return null;
+  }
+}
+
+OsSnapImageEdgePointDart? _lookupImageSnap(DynamicLibrary lib) {
+  try {
+    return lib.lookupFunction<OsSnapImageEdgePointNative, OsSnapImageEdgePointDart>(
+        'os_snap_image_edge_point');
+  } catch (_) {
+    return null;
+  }
+}
+
+OsExportCalibratedTiffDart? _lookupExportTiff(DynamicLibrary lib) {
+  try {
+    return lib.lookupFunction<OsExportCalibratedTiffNative, OsExportCalibratedTiffDart>(
+        'os_export_calibrated_tiff');
+  } catch (_) {
+    return null;
+  }
+}
+
 class OpenScopyBindings {
   OpenScopyBindings(DynamicLibrary lib)
       : stackVideoEx = lib.lookupFunction<OsStackExNative, OsStackExDart>('os_stack_video_ex'),
@@ -597,6 +780,8 @@ class OpenScopyBindings {
             'os_live_video_session_open'),
         liveSessionStep = lib.lookupFunction<OsLiveSessionStepNative, OsLiveSessionStepDart>(
             'os_live_video_session_step'),
+        liveSessionStepV2 = _lookupStepV2(lib),
+        liveSessionSnapPoint = _lookupSessionSnap(lib),
         liveSessionProvider =
             lib.lookupFunction<OsLiveSessionProviderNative, OsLiveSessionProviderDart>(
                 'os_live_video_session_provider'),
@@ -608,7 +793,9 @@ class OpenScopyBindings {
                 'os_live_video_session_destroy'),
         exportSideBySide =
             lib.lookupFunction<OsExportSideBySideNative, OsExportSideBySideDart>(
-                'os_export_side_by_side');
+                'os_export_side_by_side'),
+        snapImageEdgePoint = _lookupImageSnap(lib),
+        exportCalibratedTiff = _lookupExportTiff(lib);
 
   final OsStackExDart stackVideoEx;
   final OsEnhanceDart enhanceVideo;
@@ -626,8 +813,12 @@ class OpenScopyBindings {
   final OsLiveSessionCreateDart liveSessionCreate;
   final OsLiveSessionOpenDart liveSessionOpen;
   final OsLiveSessionStepDart liveSessionStep;
+  final OsLiveSessionStepV2Dart? liveSessionStepV2;
+  final OsLiveSessionSnapPointDart? liveSessionSnapPoint;
   final OsLiveSessionProviderDart liveSessionProvider;
   final OsLiveSessionClassNameDart liveSessionClassName;
   final OsLiveSessionDestroyDart liveSessionDestroy;
   final OsExportSideBySideDart exportSideBySide;
+  final OsSnapImageEdgePointDart? snapImageEdgePoint;
+  final OsExportCalibratedTiffDart? exportCalibratedTiff;
 }

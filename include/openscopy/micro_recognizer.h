@@ -25,6 +25,17 @@ struct LetterboxInfo {
   int new_h = 0;
 };
 
+struct SpecimenMorphometry {
+  double major_px = 0.0;       // Max Feret's caliper length
+  double minor_px = 0.0;       // Orthogonal true body width
+  double angle_deg = 0.0;      // Major axis angle in [-90, +90] degrees
+  double area_px2 = 0.0;       // Projected contour area
+  double perimeter_px = 0.0;
+  double circularity = 0.0;    // (0, 1], 1.0 for perfect circle
+  double aspect_ratio = 1.0;   // major / minor >= 1.0
+  bool from_contour = false;   // false when falling back to inscribed ellipse
+};
+
 struct SpecimenDetection {
   cv::Rect2d bbox_px;            // original-image pixels
   float roi_side_canvas = 0.0f;  // max(w, h) on the letterbox canvas
@@ -34,8 +45,11 @@ struct SpecimenDetection {
   std::vector<float> scores;     // raw class scores of the kept anchor
   int track_id = 0;              // 0 when untracked
   double speed_px_s = 0.0;
+  SpecimenMorphometry morph;
   // 0 when uncalibrated (never fabricate micrometers).
   double size_um = 0.0;
+  double minor_um = 0.0;
+  double area_um2 = 0.0;
   double speed_um_s = 0.0;
 };
 
@@ -123,6 +137,10 @@ class MicroPipeline {
   static SceneObservation BuildSceneObservation(int64_t frame_idx,
                                                 const cv::Size& frame_size,
                                                 const std::vector<SpecimenDetection>& dets);
+
+  // Extracts rotation-invariant Feret body length/width, contour area, and circularity inside bbox_px.
+  static SpecimenMorphometry ExtractRoiMorphometry(const cv::Mat& bgr, const cv::Rect2d& bbox_px);
+
   cv::Mat DrawAnnotations(const cv::Mat& bgr,
                           const std::vector<SpecimenDetection>& dets,
                           double infer_ms,

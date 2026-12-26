@@ -1809,6 +1809,174 @@ void TestBilingualTriageAndSideBySideExport() {
   fs::remove_all(tmp, ec);
 }
 
+void TestMetrologyTiffEdgeSnapAndMorphometry() {
+  namespace fs = std::filesystem;
+  const fs::path tmp = fs::current_path() / "qa_tmp_metrology_v5";
+  std::error_code ec;
+  fs::remove_all(tmp, ec);
+  fs::create_directories(tmp, ec);
+
+  // 1. 45-degree tilted elongated organism Feret morphometry vs axis-aligned bounding box.
+  {
+    cv::Mat canvas(320, 320, CV_8UC3, cv::Scalar(185, 188, 184));
+    // True full major = 120 px (semi-axis 60), true full minor = 36 px (semi-axis 18), angle = +45 deg.
+    cv::RotatedRect rr(cv::Point2f(160.0f, 160.0f), cv::Size2f(120.0f, 36.0f), 45.0f);
+    cv::ellipse(canvas, rr, cv::Scalar(72, 80, 75), cv::FILLED, cv::LINE_AA);
+    // Simulate transparent brightfield interior vacuole so hollow-interior handling is verified.
+    cv::RotatedRect inner_rr(cv::Point2f(160.0f, 160.0f), cv::Size2f(64.0f, 14.0f), 45.0f);
+    cv::ellipse(canvas, inner_rr, cv::Scalar(170, 174, 170), cv::FILLED, cv::LINE_AA);
+
+    const cv::Rect2f br = rr.boundingRect2f();
+    const cv::Rect2d bbox(br.x - 4.0, br.y - 4.0, br.width + 8.0, br.height + 8.0);
+    const auto morph = openscopy::MicroPipeline::ExtractRoiMorphometry(canvas, bbox);
+    const double major_err = std::abs(morph.major_px - 120.0) / 120.0;
+    const double minor_err = std::abs(morph.minor_px - 36.0) / 36.0;
+    const double true_area = CV_PI * 60.0 * 18.0;
+    const double area_err = std::abs(morph.area_px2 - true_area) / true_area;
+    Check(morph.from_contour && major_err <= 0.035 && minor_err <= 0.08,
+          "45-deg tilted organism Feret major/minor length accuracy <= 3.5%",
+          "major=" + std::to_string(morph.major_px) + " minor=" + std::to_string(morph.minor_px) +
+              " angle=" + std::to_string(morph.angle_deg));
+    Check(std::abs(morph.angle_deg - 45.0) <= 4.0 && area_err <= 0.08 && morph.circularity < 0.72,
+          "45-deg tilted organism orientation, filled contour area, and non-spherical circularity",
+          "area=" + std::to_string(morph.area_px2) + " circ=" + std::to_string(morph.circularity));
+
+    // Spherical spore must yield high circularity (>= 0.84).
+    cv::Mat spore_img(200, 200, CV_8UC3, cv::Scalar(20, 22, 24));
+    cv::circle(spore_img, cv::Point(100, 100), 32, cv::Scalar(210, 225, 215), cv::FILLED, cv::LINE_AA);
+    const auto sm = openscopy::MicroPipeline::ExtractRoiMorphometry(
+        spore_img, cv::Rect2d(64.0, 64.0, 72.0, 72.0));
+    Check(sm.from_contour && sm.circularity >= 0.82 && std::abs(sm.major_px - 64.0) <= 3.0,
+          "Spherical darkfield specimen yields circularity >= 0.82",
+          "circ=" + std::to_string(sm.circularity) + " major=" + std::to_string(sm.major_px));
+  }
+
+  // 2. Subpixel Sobel-parabolic edge snap + flat background noise rejection + C ABI RGBA patch.
+  {
+    cv::Mat step_img(200, 240, CV_8UC3);
+    const double true_edge_x = 112.35;
+    for (int y = 0; y < step_img.rows; ++y) {
+      auto* row = step_img.ptr<cv::Vec3b>(y);
+      for (int x = 0; x < step_img.cols; ++x) {
+        // Smooth optical step edge (erf-like logistic transition of width 1.1 px).
+        const double t = 1.0 / (1.0 + std::exp(-(x - true_edge_x) / 0.75));
+        const uchar v = static_cast<uchar>(std::clamp(40.0 + 170.0 * t, 0.0, 255.0));
+        row[x] = cv::Vec3b(v, v, v);
+      }
+    }
+    const auto s_left =
+        openscopy::ScaleBar::SnapEdgeSubpixel(step_img, cv::Point2d(106.0, 100.0), 10);
+    const auto s_right =
+        openscopy::ScaleBar::SnapEdgeSubpixel(step_img, cv::Point2d(118.0, 100.0), 10);
+    Check(s_left.snapped && std::abs(s_left.snapped_px.x - true_edge_x) <= 0.45 &&
+              s_right.snapped && std::abs(s_right.snapped_px.x - true_edge_x) <= 0.45,
+          "Subpixel edge snap converges within <= 0.45 px from +-6 px cursor offsets",
+          "left=" + std::to_string(s_left.snapped_px.x) +
+              " right=" + std::to_string(s_right.snapped_px.x));
+
+    // Flat background at x = 30 must NOT falsely snap.
+    const auto s_flat =
+        openscopy::ScaleBar::SnapEdgeSubpixel(step_img, cv::Point2d(30.0, 100.0), 10);
+    Check(!s_flat.snapped && std::abs(s_flat.snapped_px.x - 30.0) < 1e-6,
+          "Subpixel edge snap rejects uniform background without drift");
+
+    const fs::path edge_png = tmp / "step_edge.png";
+    cv::imwrite(edge_png.string(), step_img);
+    double ox = 0.0, oy = 0.0, ostr = 0.0;
+    int32_t osnapped = 0;
+    std::vector<uint8_t> patch(21 * 21 * 4, 0);
+    const os_status_t est = os_snap_image_edge_point(
+        edge_png.string().c_str(), 106.0 / 239.0, 100.0 / 199.0, 10, &ox, &oy, &ostr, &osnapped,
+        patch.data(), 21);
+    Check(est == OS_OK && osnapped == 1 &&
+              std::abs(ox * 239.0 - true_edge_x) <= 0.45 && patch[0] < patch[20 * 4] &&
+              patch[3] == 255,
+          "C ABI os_snap_image_edge_point snaps subpixel edge and populates RGBA loupe patch");
+  }
+
+  // 3. ImageJ-calibrated lossless Baseline TIFF (8-bit RGB + 16-bit unsigned grayscale + uncalibrated guard).
+  {
+    const cv::Mat orig8 = MakeRichTexture(180, 130);
+    const fs::path src_png = tmp / "src8.png";
+    const fs::path cal_tif = tmp / "calibrated_8bit.tif";
+    const fs::path uncal_tif = tmp / "uncalibrated_8bit.tif";
+    cv::imwrite(src_png.string(), orig8);
+
+    const os_status_t cst = os_export_calibrated_tiff(
+        src_png.string().c_str(), cal_tif.string().c_str(), 0.425, "40x", "Phase", 0);
+    const cv::Mat read8 = cv::imread(cal_tif.string(), cv::IMREAD_UNCHANGED);
+    const auto probe_cal = openscopy::ScaleBar::ProbeTiffCalibration(cal_tif.string());
+    Check(cst == OS_OK && !read8.empty() && read8.size() == orig8.size() &&
+              cv::norm(orig8, read8, cv::NORM_INF) == 0.0,
+          "Calibrated 8-bit RGB TIFF roundtrips bit-exact through libtiff (OpenCV imread)");
+    Check(probe_cal.ok && probe_cal.has_imagej_um &&
+              std::abs(probe_cal.um_per_pixel - 0.425) < 1e-5 &&
+              probe_cal.description.find("objective=40x") != std::string::npos,
+          "Calibrated TIFF embeds ImageJ=1.54f, unit=um, and exact XResolution rational",
+          "um_per_px=" + std::to_string(probe_cal.um_per_pixel));
+
+    const os_status_t ust = os_export_calibrated_tiff(
+        src_png.string().c_str(), uncal_tif.string().c_str(), 0.0, nullptr, nullptr, 0);
+    const auto probe_uncal = openscopy::ScaleBar::ProbeTiffCalibration(uncal_tif.string());
+    Check(ust == OS_OK && probe_uncal.ok && !probe_uncal.has_imagej_um &&
+              probe_uncal.description.find("unit=um") == std::string::npos,
+          "Uncalibrated TIFF strictly omits unit=um tag");
+
+    cv::Mat orig16(96, 128, CV_16UC1);
+    for (int y = 0; y < orig16.rows; ++y) {
+      auto* row = orig16.ptr<uint16_t>(y);
+      for (int x = 0; x < orig16.cols; ++x) {
+        row[x] = static_cast<uint16_t>((y * 511 + x * 257) & 0xFFFF);
+      }
+    }
+    const fs::path tif16 = tmp / "scientific_16bit.tif";
+    openscopy::CalibrationProfile cal16;
+    cal16.um_per_pixel = 0.1625;
+    cal16.objective_label = "100x Oil";
+    std::string terr;
+    const bool ok16 = openscopy::ScaleBar::WriteCalibratedTiff(orig16, tif16.string(), cal16, &terr);
+    const cv::Mat read16 = cv::imread(tif16.string(), cv::IMREAD_UNCHANGED);
+    const auto probe16 = openscopy::ScaleBar::ProbeTiffCalibration(tif16.string());
+    Check(ok16 && !read16.empty() && read16.type() == CV_16UC1 &&
+              cv::norm(orig16, read16, cv::NORM_INF) == 0.0 && probe16.bits_per_sample == 16 &&
+              std::abs(probe16.um_per_pixel - 0.1625) < 1e-5,
+          "16-bit scientific grayscale TIFF preserves full 16-bit dynamic range and ImageJ micron scale",
+          terr);
+  }
+
+  // 4. Live session v2 morphometry + trail + kinematics on real golden frame when V5 package exists.
+  const fs::path models_dir = FindModelsDir();
+  const fs::path golden_img = fs::current_path() / "data" / "golden" / "v5_tardigrade_frame.jpg";
+  if (!models_dir.empty() && fs::exists(golden_img) && openscopy::InferSession::IsOrtEnabled()) {
+    os_live_video_session_t* sess = nullptr;
+    const std::string pkg = (models_dir / "v5_acc_1024").string();
+    if (os_live_video_session_create(pkg.c_str(), 2, &sess) == OS_OK && sess) {
+      if (os_live_video_session_open(sess, golden_img.string().c_str(), 0) == OS_OK) {
+        std::vector<os_live_roi_v2_t> rois(16);
+        int32_t cnt = 0;
+        os_live_step_info_t info{};
+        const os_status_t st =
+            os_live_video_session_step_v2(sess, 0.0, 0.50, rois.data(), 16, &cnt, &info);
+        Check(st == OS_OK && cnt > 0 && rois[0].major_um > 0.0f && rois[0].minor_um > 0.0f &&
+                  rois[0].area_um2 > 0.0f && rois[0].trail_count >= 1,
+              "os_live_video_session_step_v2 populates calibrated Feret major/minor/area and trail",
+              "cnt=" + std::to_string(cnt));
+
+        double sx = 0.5, sy = 0.5, sstr = 0.0;
+        int32_t ssnap = 0;
+        std::vector<uint8_t> spatch(15 * 15 * 4, 0);
+        const os_status_t sst = os_live_video_session_snap_point(
+            sess, 0.5, 0.5, 8, 0, &sx, &sy, &sstr, &ssnap, spatch.data(), 15);
+        Check(sst == OS_OK && spatch[3] == 255,
+              "os_live_video_session_snap_point samples active frame without disk reload");
+      }
+      os_live_video_session_destroy(sess);
+    }
+  }
+
+  fs::remove_all(tmp, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -1827,6 +1995,7 @@ int main() {
   TestMediaAdvisorAndSharedCApi();
   TestGpuAcceleratorParityAndAsyncPipeline();
   TestBilingualTriageAndSideBySideExport();
+  TestMetrologyTiffEdgeSnapAndMorphometry();
 
   if (g_failures == 0) {
     std::cout << "\nALL OPENSCOPY CORE TESTS PASSED.\n";

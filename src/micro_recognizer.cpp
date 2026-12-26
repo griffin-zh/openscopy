@@ -117,12 +117,20 @@ std::string DetectionJson(const MicroPipeline& pipe, const SpecimenDetection& d,
   os << "],\"roi_side_canvas\":" << Fixed(d.roi_side_canvas, 1) << ",\"class_id\":" << d.class_id
      << ",\"pred_class\":\"" << EscapeJson(pipe.ClassName(d.class_id)) << "\",\"pred_zh\":\""
      << EscapeJson(pipe.ClassName(d.class_id, true)) << "\",\"conf\":" << Fixed(d.conf, 4)
-     << ",\"margin\":" << Fixed(d.margin, 4);
+     << ",\"margin\":" << Fixed(d.margin, 4)
+     << ",\"major_px\":" << Fixed(d.morph.major_px, 1)
+     << ",\"minor_px\":" << Fixed(d.morph.minor_px, 1)
+     << ",\"angle_deg\":" << Fixed(d.morph.angle_deg, 1)
+     << ",\"area_px2\":" << Fixed(d.morph.area_px2, 1)
+     << ",\"circularity\":" << Fixed(d.morph.circularity, 3);
   if (d.track_id > 0) {
     os << ",\"track_id\":" << d.track_id << ",\"speed_px_s\":" << Fixed(d.speed_px_s, 1);
   }
   if (calibrated) {
-    os << ",\"size_um\":" << Fixed(d.size_um, 1) << ",\"speed_um_s\":" << Fixed(d.speed_um_s, 1);
+    os << ",\"size_um\":" << Fixed(d.size_um, 1)
+       << ",\"minor_um\":" << Fixed(d.minor_um, 1)
+       << ",\"area_um2\":" << Fixed(d.area_um2, 1)
+       << ",\"speed_um_s\":" << Fixed(d.speed_um_s, 1);
   }
   os << "}";
   return os.str();
@@ -526,14 +534,246 @@ bool MicroPipeline::RunFrame(const cv::Mat& bgr,
     return false;
   }
   if (tracker) tracker->Update(dets, fps);
-  if (um_per_pixel > 0.0) {
-    for (auto& d : dets) {
-      d.size_um = std::max(d.bbox_px.width, d.bbox_px.height) * um_per_pixel;
+  for (auto& d : dets) {
+    d.morph = ExtractRoiMorphometry(bgr, d.bbox_px);
+    if (um_per_pixel > 0.0) {
+      d.size_um = d.morph.major_px * um_per_pixel;
+      d.minor_um = d.morph.minor_px * um_per_pixel;
+      d.area_um2 = d.morph.area_px2 * um_per_pixel * um_per_pixel;
       d.speed_um_s = d.speed_px_s * um_per_pixel;
     }
   }
   if (infer_ms) *infer_ms = MsSince(t0);
   return true;
+}
+
+SpecimenMorphometry MicroPipeline::ExtractRoiMorphometry(const cv::Mat& bgr,
+                                                         const cv::Rect2d& bbox_px) {
+  SpecimenMorphometry m;
+  const double bw = std::max(2.0, bbox_px.width);
+  const double bh = std::max(2.0, bbox_px.height);
+
+  auto set_ellipse_fallback = [&]() {
+    m.major_px = std::max(bw, bh) * 0.94;
+    m.minor_px = std::max(1.5, std::min(bw, bh) * 0.86);
+    m.angle_deg = (bw >= bh) ? 0.0 : 90.0;
+    m.area_px2 = CV_PI * 0.25 * m.major_px * m.minor_px;
+    const double a = m.major_px * 0.5;
+    const double b = m.minor_px * 0.5;
+    m.perimeter_px =
+        CV_PI * (3.0 * (a + b) - std::sqrt(std::max(0.0, (3.0 * a + b) * (a + 3.0 * b))));
+    m.circularity =
+        std::clamp(4.0 * CV_PI * m.area_px2 / std::max(1.0, m.perimeter_px * m.perimeter_px),
+                   0.05, 1.0);
+    m.aspect_ratio = m.major_px / std::max(1.0, m.minor_px);
+    m.from_contour = false;
+  };
+
+  if (bgr.empty() || bw < 6.0 || bh < 6.0) {
+    set_ellipse_fallback();
+    return m;
+  }
+
+  const double pad_x = std::max(3.0, bw * 0.07);
+  const double pad_y = std::max(3.0, bh * 0.07);
+  const int x0 = std::clamp(static_cast<int>(std::floor(bbox_px.x - pad_x)), 0, bgr.cols - 1);
+  const int y0 = std::clamp(static_cast<int>(std::floor(bbox_px.y - pad_y)), 0, bgr.rows - 1);
+  const int x1 =
+      std::clamp(static_cast<int>(std::ceil(bbox_px.x + bw + pad_x)), x0 + 1, bgr.cols);
+  const int y1 =
+      std::clamp(static_cast<int>(std::ceil(bbox_px.y + bh + pad_y)), y0 + 1, bgr.rows);
+  if (x1 - x0 < 6 || y1 - y0 < 6) {
+    set_ellipse_fallback();
+    return m;
+  }
+
+  cv::Mat patch = bgr(cv::Rect(x0, y0, x1 - x0, y1 - y0));
+  const int max_dim = std::max(patch.cols, patch.rows);
+  double ds = 1.0;
+  cv::Mat work;
+  if (max_dim > 96) {
+    ds = 96.0 / static_cast<double>(max_dim);
+    cv::resize(patch, work, cv::Size(), ds, ds, cv::INTER_AREA);
+  } else {
+    work = patch;
+  }
+  const double inv_ds = 1.0 / ds;
+
+  cv::Mat gray;
+  if (work.channels() == 3) {
+    cv::cvtColor(work, gray, cv::COLOR_BGR2GRAY);
+  } else if (work.channels() == 4) {
+    cv::cvtColor(work, gray, cv::COLOR_BGRA2GRAY);
+  } else {
+    gray = work.clone();
+  }
+  cv::GaussianBlur(gray, gray, cv::Size(3, 3), 0.8);
+
+  // Sample outer perimeter ring to estimate local background luminance for brightfield or darkfield.
+  std::vector<uint8_t> ring_vals;
+  ring_vals.reserve(static_cast<size_t>((gray.cols + gray.rows) * 4));
+  const int ring_t = std::max(1, std::min(gray.cols, gray.rows) / 18);
+  for (int y = 0; y < gray.rows; ++y) {
+    const auto* row = gray.ptr<uint8_t>(y);
+    for (int x = 0; x < gray.cols; ++x) {
+      if (x < ring_t || x >= gray.cols - ring_t || y < ring_t || y >= gray.rows - ring_t) {
+        ring_vals.push_back(row[x]);
+      }
+    }
+  }
+  uint8_t bg_med = 128;
+  if (!ring_vals.empty()) {
+    const size_t mid = ring_vals.size() / 2;
+    std::nth_element(ring_vals.begin(), ring_vals.begin() + static_cast<std::ptrdiff_t>(mid),
+                     ring_vals.end());
+    bg_med = ring_vals[mid];
+  }
+
+  const int ix0 = std::clamp(static_cast<int>(std::floor((bbox_px.x - x0) * ds)), 0, gray.cols - 1);
+  const int iy0 = std::clamp(static_cast<int>(std::floor((bbox_px.y - y0) * ds)), 0, gray.rows - 1);
+  const int ix1 =
+      std::clamp(static_cast<int>(std::ceil((bbox_px.x + bw - x0) * ds)), ix0 + 1, gray.cols);
+  const int iy1 =
+      std::clamp(static_cast<int>(std::ceil((bbox_px.y + bh - y0) * ds)), iy0 + 1, gray.rows);
+
+  cv::Mat diff_map = cv::Mat::zeros(gray.size(), CV_8U);
+  for (int y = iy0; y < iy1; ++y) {
+    const auto* gr = gray.ptr<uint8_t>(y);
+    auto* dm = diff_map.ptr<uint8_t>(y);
+    for (int x = ix0; x < ix1; ++x) {
+      dm[x] = static_cast<uint8_t>(std::abs(static_cast<int>(gr[x]) - static_cast<int>(bg_med)));
+    }
+  }
+
+  const cv::Rect inner_rc(ix0, iy0, ix1 - ix0, iy1 - iy0);
+  cv::Mat bin_inner;
+  const double otsu_diff =
+      cv::threshold(diff_map(inner_rc), bin_inner, 0, 255, cv::THRESH_BINARY | cv::THRESH_OTSU);
+
+  const int ksz = std::clamp((std::min(ix1 - ix0, iy1 - iy0) / 12) | 1, 3, 5);
+  const cv::Mat kern = cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(ksz, ksz));
+
+  cv::Mat mask = cv::Mat::zeros(gray.size(), CV_8U);
+  if (otsu_diff >= 14.0) {
+    // Pure luminance contrast preserves exact 50%-edge geometry without Sobel outer-lobe inflation.
+    bin_inner.copyTo(mask(inner_rc));
+    cv::morphologyEx(mask, mask, cv::MORPH_CLOSE, kern);
+  } else {
+    // Ultra-transparent brightfield shell fallback: fuse Sobel membrane energy, then strip 1px halo.
+    cv::Mat gx, gy, grad32, grad8;
+    cv::Sobel(gray, gx, CV_32F, 1, 0, 3);
+    cv::Sobel(gray, gy, CV_32F, 0, 1, 3);
+    cv::magnitude(gx, gy, grad32);
+    grad32.convertTo(grad8, CV_8U, 0.32);
+
+    cv::Mat energy = diff_map.clone();
+    for (int y = iy0; y < iy1; ++y) {
+      const auto* ed = grad8.ptr<uint8_t>(y);
+      auto* en = energy.ptr<uint8_t>(y);
+      for (int x = ix0; x < ix1; ++x) {
+        en[x] = std::max(en[x], ed[x]);
+      }
+    }
+    const double otsu_e =
+        cv::threshold(energy(inner_rc), bin_inner, 0, 255, cv::THRESH_BINARY | cv::THRESH_OTSU);
+    if (otsu_e < 9.0) {
+      cv::threshold(energy(inner_rc), bin_inner, 9.0, 255, cv::THRESH_BINARY);
+    }
+    bin_inner.copyTo(mask(inner_rc));
+    cv::morphologyEx(mask, mask, cv::MORPH_CLOSE, kern);
+    const cv::Mat er_k = cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(3, 3));
+    cv::erode(mask, mask, er_k);
+  }
+
+  std::vector<std::vector<cv::Point>> contours;
+  // RETR_EXTERNAL naturally treats enclosed transparent vacuoles as filled specimen interior.
+  cv::findContours(mask, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+
+  const double box_area_s = static_cast<double>((ix1 - ix0) * (iy1 - iy0));
+  const double bcx = 0.5 * (ix0 + ix1);
+  const double bcy = 0.5 * (iy0 + iy1);
+  const double bdiag = std::max(4.0, std::hypot(ix1 - ix0, iy1 - iy0));
+
+  int best_idx = -1;
+  double best_score = 0.0;
+  for (size_t i = 0; i < contours.size(); ++i) {
+    if (contours[i].size() < 5) continue;
+    const double a = cv::contourArea(contours[i]);
+    if (a < 0.04 * box_area_s || a > 0.98 * box_area_s) continue;
+    const cv::Moments mom = cv::moments(contours[i]);
+    double cx = bcx;
+    double cy = bcy;
+    if (mom.m00 > 1e-3) {
+      cx = mom.m10 / mom.m00;
+      cy = mom.m01 / mom.m00;
+    }
+    const double center_w = std::max(0.25, 1.0 - 0.85 * (std::hypot(cx - bcx, cy - bcy) / bdiag));
+    const double sc = a * center_w;
+    if (sc > best_score) {
+      best_score = sc;
+      best_idx = static_cast<int>(i);
+    }
+  }
+
+  if (best_idx < 0) {
+    set_ellipse_fallback();
+    return m;
+  }
+
+  const auto& cnt = contours[static_cast<size_t>(best_idx)];
+  std::vector<cv::Point> hull;
+  cv::convexHull(cnt, hull);
+  if (hull.size() < 3) {
+    set_ellipse_fallback();
+    return m;
+  }
+
+  // Exact Max Feret's caliper diameter across convex hull vertices.
+  double max_d2 = 0.0;
+  cv::Point p_a = hull[0];
+  cv::Point p_b = hull[1];
+  for (size_t i = 0; i < hull.size(); ++i) {
+    for (size_t j = i + 1; j < hull.size(); ++j) {
+      const double dx = static_cast<double>(hull[j].x - hull[i].x);
+      const double dy = static_cast<double>(hull[j].y - hull[i].y);
+      const double d2 = dx * dx + dy * dy;
+      if (d2 > max_d2) {
+        max_d2 = d2;
+        p_a = hull[i];
+        p_b = hull[j];
+      }
+    }
+  }
+
+  const double major_s = std::sqrt(std::max(1.0, max_d2));
+  double ux = (p_b.x - p_a.x) / major_s;
+  double uy = (p_b.y - p_a.y) / major_s;
+  if (ux < 0.0 || (std::abs(ux) < 1e-9 && uy < 0.0)) {
+    ux = -ux;
+    uy = -uy;
+  }
+
+  // Orthogonal true width via projection onto normal (-uy, ux).
+  double min_proj = 1e18;
+  double max_proj = -1e18;
+  for (const auto& pt : hull) {
+    const double proj = -uy * pt.x + ux * pt.y;
+    min_proj = std::min(min_proj, proj);
+    max_proj = std::max(max_proj, proj);
+  }
+  const double minor_s = std::max(1.5, max_proj - min_proj);
+
+  const double max_allowed = std::hypot(bw, bh) * 1.05;
+  m.major_px = std::clamp(major_s * inv_ds, std::max(bw, bh) * 0.35, max_allowed);
+  m.minor_px = std::clamp(minor_s * inv_ds, 1.5, m.major_px);
+  m.angle_deg = std::atan2(uy, ux) * (180.0 / CV_PI);
+  m.area_px2 = std::max(2.0, cv::contourArea(cnt) * inv_ds * inv_ds);
+  m.perimeter_px = std::max(4.0, cv::arcLength(cnt, true) * inv_ds);
+  m.circularity =
+      std::clamp(4.0 * CV_PI * m.area_px2 / (m.perimeter_px * m.perimeter_px), 0.02, 1.0);
+  m.aspect_ratio = m.major_px / std::max(1.0, m.minor_px);
+  m.from_contour = true;
+  return m;
 }
 
 SceneObservation MicroPipeline::BuildSceneObservation(int64_t frame_idx,

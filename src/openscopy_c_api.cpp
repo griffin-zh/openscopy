@@ -1690,11 +1690,11 @@ class StabilizedRoiTracker {
     tracks_.clear();
   }
 
-  std::vector<os_live_roi_t> Update(const std::vector<openscopy::SpecimenDetection>& dets,
-                                    double ts_ms,
-                                    int frame_w,
-                                    int frame_h,
-                                    double um_per_pixel) {
+  std::vector<os_live_roi_v2_t> Update(const std::vector<openscopy::SpecimenDetection>& dets,
+                                       double ts_ms,
+                                       int frame_w,
+                                       int frame_h,
+                                       double um_per_pixel) {
     const double fw = std::max(1, frame_w);
     const double fh = std::max(1, frame_h);
     const double dt_sec =
@@ -1709,6 +1709,11 @@ class StabilizedRoiTracker {
       const double rcy = d.bbox_px.y + d.bbox_px.height * 0.5;
       const double rw = std::max(2.0, d.bbox_px.width);
       const double rh = std::max(2.0, d.bbox_px.height);
+      const double rmaj = d.morph.major_px > 1.0 ? d.morph.major_px : std::max(rw, rh);
+      const double rmin = d.morph.minor_px > 1.0 ? d.morph.minor_px : std::min(rw, rh);
+      const double rarea = d.morph.area_px2 > 1.0 ? d.morph.area_px2 : (0.7854 * rmaj * rmin);
+      const double rcirc = d.morph.circularity > 0.0 ? d.morph.circularity : 0.75;
+      const double rang_rad = d.morph.angle_deg * (CV_PI / 180.0);
 
       int best_ti = -1;
       double best_score = 0.0;
@@ -1734,6 +1739,8 @@ class StabilizedRoiTracker {
       if (best_ti >= 0) {
         auto& tr = tracks_[best_ti];
         track_used[best_ti] = true;
+        const double prev_cx = tr.cx;
+        const double prev_cy = tr.cy;
         const double disp = std::hypot(rcx - tr.cx, rcy - tr.cy);
         const double diag = std::max(12.0, std::hypot(tr.w, tr.h));
         const double disp_ratio = disp / diag;
@@ -1748,6 +1755,20 @@ class StabilizedRoiTracker {
         tr.w = a_sz * rw + (1.0 - a_sz) * tr.w;
         tr.h = a_sz * rh + (1.0 - a_sz) * tr.h;
         tr.speed_px_s = std::hypot(tr.vx, tr.vy);
+
+        const double step_px = std::hypot(tr.cx - prev_cx, tr.cy - prev_cy);
+        tr.path_len_px += step_px;
+        tr.elapsed_sec += dt_sec;
+
+        // Smooth headless axis angle in doubled-angle vector space to prevent +-90 deg wrap jumps.
+        tr.major_px = 0.38 * rmaj + 0.62 * tr.major_px;
+        tr.minor_px = 0.38 * rmin + 0.62 * tr.minor_px;
+        tr.area_px2 = 0.38 * rarea + 0.62 * tr.area_px2;
+        tr.circularity = 0.35 * rcirc + 0.65 * tr.circularity;
+        tr.cos2a = 0.42 * std::cos(2.0 * rang_rad) + 0.58 * tr.cos2a;
+        tr.sin2a = 0.42 * std::sin(2.0 * rang_rad) + 0.58 * tr.sin2a;
+
+        AppendTrailPoint(tr, tr.cx, tr.cy, ts_ms, false);
 
         if (tr.scores.size() == d.scores.size() && !d.scores.empty()) {
           for (size_t k = 0; k < tr.scores.size(); ++k) {
@@ -1767,19 +1788,28 @@ class StabilizedRoiTracker {
         nt.id = next_id_++;
         nt.cx = rcx;
         nt.cy = rcy;
+        nt.origin_cx = rcx;
+        nt.origin_cy = rcy;
         nt.w = rw;
         nt.h = rh;
+        nt.major_px = rmaj;
+        nt.minor_px = rmin;
+        nt.area_px2 = rarea;
+        nt.circularity = rcirc;
+        nt.cos2a = std::cos(2.0 * rang_rad);
+        nt.sin2a = std::sin(2.0 * rang_rad);
         nt.scores = d.scores;
         nt.class_id = d.class_id;
         nt.conf = d.conf;
         nt.hits = 1;
         nt.missed = 0;
+        AppendTrailPoint(nt, rcx, rcy, ts_ms, true);
         tracks_.push_back(std::move(nt));
         track_used.push_back(true);
       }
     }
 
-    std::vector<os_live_roi_t> out;
+    std::vector<os_live_roi_v2_t> out;
     for (size_t i = 0; i < tracks_.size();) {
       auto& tr = tracks_[i];
       if (!track_used[i]) {
@@ -1802,18 +1832,61 @@ class StabilizedRoiTracker {
         const float y2 = static_cast<float>(std::clamp((tr.cy + tr.h * 0.5) / fh, 0.0, 1.0));
         if (x2 > x1 + 1e-4f && y2 > y1 + 1e-4f) {
           const float decay = tr.missed == 0 ? 1.0f : (tr.missed == 1 ? 0.90f : 0.78f);
-          const float major_px = static_cast<float>(std::max(tr.w, tr.h));
-          os_live_roi_t r{};
+          const double net_disp_px = std::hypot(tr.cx - tr.origin_cx, tr.cy - tr.origin_cy);
+          const double mean_spd_px =
+              tr.elapsed_sec > 1e-3 ? (tr.path_len_px / tr.elapsed_sec) : tr.speed_px_s;
+          const double lin =
+              tr.path_len_px > 2.0 ? std::clamp(net_disp_px / tr.path_len_px, 0.0, 1.0) : 1.0;
+          const double ang_deg = 0.5 * std::atan2(tr.sin2a, tr.cos2a) * (180.0 / CV_PI);
+
+          os_live_roi_v2_t r{};
           r.x1_norm = x1;
           r.y1_norm = y1;
           r.x2_norm = x2;
           r.y2_norm = y2;
           r.conf = tr.conf * decay;
-          r.size_um = um_per_pixel > 0.0 ? static_cast<float>(major_px * um_per_pixel) : 0.0f;
+          r.major_px = static_cast<float>(tr.major_px);
+          r.minor_px = static_cast<float>(std::min(tr.major_px, tr.minor_px));
+          r.angle_deg = static_cast<float>(ang_deg);
+          r.area_px2 = static_cast<float>(tr.area_px2);
+          r.circularity = static_cast<float>(std::clamp(tr.circularity, 0.01, 1.0));
           r.speed_px_s = static_cast<float>(tr.speed_px_s);
+          r.mean_speed_px_s = static_cast<float>(mean_spd_px);
+          r.path_len_px = static_cast<float>(tr.path_len_px);
+          r.net_disp_px = static_cast<float>(net_disp_px);
+          r.linearity = static_cast<float>(lin);
+
+          if (um_per_pixel > 0.0) {
+            const double u = um_per_pixel;
+            r.major_um = static_cast<float>(r.major_px * u);
+            r.minor_um = static_cast<float>(r.minor_px * u);
+            r.area_um2 = static_cast<float>(r.area_px2 * u * u);
+            r.speed_um_s = static_cast<float>(r.speed_px_s * u);
+            r.mean_speed_um_s = static_cast<float>(r.mean_speed_px_s * u);
+            r.path_len_um = static_cast<float>(r.path_len_px * u);
+            r.net_disp_um = static_cast<float>(r.net_disp_px * u);
+          }
+
           r.track_id = tr.id;
           r.class_id = tr.class_id;
           r.coasting = tr.missed;
+
+          const int n_trail =
+              std::min(static_cast<int>(tr.trail.size()), OS_LIVE_TRAIL_MAX);
+          r.trail_count = n_trail;
+          const size_t base = tr.trail.size() - static_cast<size_t>(n_trail);
+          for (int k = 0; k < n_trail; ++k) {
+            r.trail_x_norm[k] =
+                static_cast<float>(std::clamp(tr.trail[base + k].x / fw, 0.0, 1.0));
+            r.trail_y_norm[k] =
+                static_cast<float>(std::clamp(tr.trail[base + k].y / fh, 0.0, 1.0));
+          }
+          if (r.trail_count > 0) {
+            r.trail_x_norm[r.trail_count - 1] =
+                static_cast<float>(std::clamp(tr.cx / fw, 0.0, 1.0));
+            r.trail_y_norm[r.trail_count - 1] =
+                static_cast<float>(std::clamp(tr.cy / fh, 0.0, 1.0));
+          }
           out.push_back(r);
         }
       }
@@ -1826,8 +1899,15 @@ class StabilizedRoiTracker {
   struct Track {
     int id = 0;
     double cx = 0.0, cy = 0.0, w = 0.0, h = 0.0;
+    double origin_cx = 0.0, origin_cy = 0.0;
     double vx = 0.0, vy = 0.0;
     double speed_px_s = 0.0;
+    double path_len_px = 0.0;
+    double elapsed_sec = 0.0;
+    double major_px = 0.0, minor_px = 0.0, area_px2 = 0.0, circularity = 0.75;
+    double cos2a = 1.0, sin2a = 0.0;
+    double last_trail_ts_ms = -1e9;
+    std::vector<cv::Point2d> trail;
     std::vector<float> scores;
     int class_id = 0;
     float conf = 0.0f;
@@ -1835,10 +1915,124 @@ class StabilizedRoiTracker {
     int missed = 0;
   };
 
+  static void AppendTrailPoint(Track& tr, double x, double y, double ts_ms, bool force) {
+    if (!force && !tr.trail.empty()) {
+      const auto& back = tr.trail.back();
+      const double d = std::hypot(x - back.x, y - back.y);
+      if (d < 2.2 && (ts_ms - tr.last_trail_ts_ms) < 110.0) return;
+    }
+    if (static_cast<int>(tr.trail.size()) >= OS_LIVE_TRAIL_MAX) {
+      tr.trail.erase(tr.trail.begin());
+    }
+    tr.trail.emplace_back(x, y);
+    tr.last_trail_ts_ms = ts_ms;
+  }
+
   int next_id_ = 1;
   double last_ts_ms_ = -1.0;
   std::vector<Track> tracks_;
 };
+
+os_live_roi_t ToLegacyLiveRoi(const os_live_roi_v2_t& v2) {
+  os_live_roi_t r{};
+  r.x1_norm = v2.x1_norm;
+  r.y1_norm = v2.y1_norm;
+  r.x2_norm = v2.x2_norm;
+  r.y2_norm = v2.y2_norm;
+  r.conf = v2.conf;
+  r.size_um = v2.major_um;
+  r.speed_px_s = v2.speed_px_s;
+  r.track_id = v2.track_id;
+  r.class_id = v2.class_id;
+  r.coasting = v2.coasting;
+  return r;
+}
+
+void ExtractRgbaPatchAround(const cv::Mat& img,
+                            cv::Point2d center_px,
+                            uint8_t* out_rgba,
+                            int32_t patch_side) {
+  if (!out_rgba || patch_side <= 0 || img.empty()) return;
+  const int side = std::clamp(static_cast<int>(patch_side), 3, 64);
+  const int half = side / 2;
+  const int cx = static_cast<int>(std::llround(center_px.x));
+  const int cy = static_cast<int>(std::llround(center_px.y));
+
+  cv::Mat bgr8;
+  if (img.depth() == CV_8U && img.channels() == 3) {
+    bgr8 = img;
+  } else if (img.depth() == CV_8U && img.channels() == 1) {
+    cv::cvtColor(img, bgr8, cv::COLOR_GRAY2BGR);
+  } else if (img.depth() == CV_8U && img.channels() == 4) {
+    cv::cvtColor(img, bgr8, cv::COLOR_BGRA2BGR);
+  } else if (img.depth() == CV_16U) {
+    cv::Mat tmp8;
+    img.convertTo(tmp8, CV_8U, 1.0 / 257.0);
+    if (tmp8.channels() == 1) {
+      cv::cvtColor(tmp8, bgr8, cv::COLOR_GRAY2BGR);
+    } else if (tmp8.channels() == 4) {
+      cv::cvtColor(tmp8, bgr8, cv::COLOR_BGRA2BGR);
+    } else {
+      bgr8 = tmp8;
+    }
+  } else {
+    return;
+  }
+
+  size_t dst = 0;
+  for (int dy = 0; dy < side; ++dy) {
+    const int sy = std::clamp(cy - half + dy, 0, bgr8.rows - 1);
+    const auto* row = bgr8.ptr<cv::Vec3b>(sy);
+    for (int dx = 0; dx < side; ++dx) {
+      const int sx = std::clamp(cx - half + dx, 0, bgr8.cols - 1);
+      const cv::Vec3b px = row[sx];
+      out_rgba[dst++] = px[2];
+      out_rgba[dst++] = px[1];
+      out_rgba[dst++] = px[0];
+      out_rgba[dst++] = 255;
+    }
+  }
+}
+
+void SnapNormalizedAndSample(const cv::Mat& view_img,
+                             double x_norm,
+                             double y_norm,
+                             int32_t radius_px,
+                             double* out_x_norm,
+                             double* out_y_norm,
+                             double* out_strength,
+                             int32_t* out_snapped,
+                             uint8_t* out_rgba_patch,
+                             int32_t patch_side) {
+  const double cx_n = std::clamp(x_norm, 0.0, 1.0);
+  const double cy_n = std::clamp(y_norm, 0.0, 1.0);
+  if (view_img.empty() || view_img.cols < 2 || view_img.rows < 2) {
+    if (out_x_norm) *out_x_norm = cx_n;
+    if (out_y_norm) *out_y_norm = cy_n;
+    if (out_strength) *out_strength = 0.0;
+    if (out_snapped) *out_snapped = 0;
+    return;
+  }
+
+  const double w = static_cast<double>(view_img.cols);
+  const double h = static_cast<double>(view_img.rows);
+  const cv::Point2d q_px(cx_n * (w - 1.0), cy_n * (h - 1.0));
+  openscopy::EdgeSnapResult sr;
+  if (radius_px > 0) {
+    sr = openscopy::ScaleBar::SnapEdgeSubpixel(view_img, q_px, radius_px);
+  } else {
+    sr.snapped_px = q_px;
+  }
+  const cv::Point2d final_px = sr.snapped ? sr.snapped_px : q_px;
+
+  if (out_x_norm) *out_x_norm = std::clamp(final_px.x / std::max(1.0, w - 1.0), 0.0, 1.0);
+  if (out_y_norm) *out_y_norm = std::clamp(final_px.y / std::max(1.0, h - 1.0), 0.0, 1.0);
+  if (out_strength) *out_strength = sr.edge_strength;
+  if (out_snapped) *out_snapped = sr.snapped ? 1 : 0;
+  if (out_rgba_patch && patch_side > 0) {
+    ExtractRgbaPatchAround(view_img, final_px, out_rgba_patch, patch_side);
+  }
+}
 
 }  // namespace
 
@@ -1870,7 +2064,7 @@ struct os_live_video_session_t {
   double last_um_per_pixel = -1.0;
   double last_infer_ms = 0.0;
   double last_query_ts_ms = -1.0;
-  std::vector<os_live_roi_t> cached_rois;
+  std::vector<os_live_roi_v2_t> cached_rois;
   StabilizedRoiTracker stabilizer;
 
   void SyncMetadataFromPipe(const openscopy::MicroPipeline* pipe) {
@@ -1979,13 +2173,13 @@ os_status_t os_live_video_session_open(os_live_video_session_t* session,
   return OS_OK;
 }
 
-os_status_t os_live_video_session_step(os_live_video_session_t* session,
-                                       double playback_ts_ms,
-                                       double um_per_pixel,
-                                       os_live_roi_t* out_rois,
-                                       int32_t capacity,
-                                       int32_t* out_count,
-                                       os_live_step_info_t* out_info) {
+os_status_t os_live_video_session_step_v2(os_live_video_session_t* session,
+                                          double playback_ts_ms,
+                                          double um_per_pixel,
+                                          os_live_roi_v2_t* out_rois,
+                                          int32_t capacity,
+                                          int32_t* out_count,
+                                          os_live_step_info_t* out_info) {
   if (!session || !out_count) return OS_ERR_INVALID_ARG;
   std::lock_guard<std::mutex> lk(session->mu);
   if (!session->is_open) return OS_ERR_INVALID_ARG;
@@ -2104,6 +2298,117 @@ os_status_t os_live_video_session_step(os_live_video_session_t* session,
     out_info->eyepiece_cropped = session->crop.valid ? 1 : 0;
   }
   return OS_OK;
+}
+
+os_status_t os_live_video_session_step(os_live_video_session_t* session,
+                                       double playback_ts_ms,
+                                       double um_per_pixel,
+                                       os_live_roi_t* out_rois,
+                                       int32_t capacity,
+                                       int32_t* out_count,
+                                       os_live_step_info_t* out_info) {
+  if (!session || !out_count) return OS_ERR_INVALID_ARG;
+  std::vector<os_live_roi_v2_t> tmp(capacity > 0 ? static_cast<size_t>(capacity) : 0);
+  const os_status_t st = os_live_video_session_step_v2(
+      session, playback_ts_ms, um_per_pixel, tmp.empty() ? nullptr : tmp.data(), capacity,
+      out_count, out_info);
+  if (st != OS_OK) return st;
+  const int32_t n = (out_rois && capacity > 0) ? std::min(*out_count, capacity) : 0;
+  for (int32_t i = 0; i < n; ++i) out_rois[i] = ToLegacyLiveRoi(tmp[static_cast<size_t>(i)]);
+  return OS_OK;
+}
+
+os_status_t os_live_video_session_snap_point(os_live_video_session_t* session,
+                                             double x_norm,
+                                             double y_norm,
+                                             int32_t radius_px,
+                                             int32_t use_eyepiece_crop_space,
+                                             double* out_x_norm,
+                                             double* out_y_norm,
+                                             double* out_strength,
+                                             int32_t* out_snapped,
+                                             uint8_t* out_rgba_patch,
+                                             int32_t patch_side) {
+  if (!session) return OS_ERR_INVALID_ARG;
+  std::lock_guard<std::mutex> lk(session->mu);
+  if (!session->is_open || session->decoded_bgr.empty()) return OS_ERR_INVALID_ARG;
+  const cv::Mat view = (use_eyepiece_crop_space != 0 && session->crop.valid)
+                           ? openscopy::MicroIsp::CropFrame(session->decoded_bgr, session->crop)
+                           : session->decoded_bgr;
+  SnapNormalizedAndSample(view, x_norm, y_norm, radius_px, out_x_norm, out_y_norm, out_strength,
+                          out_snapped, out_rgba_patch, patch_side);
+  return OS_OK;
+}
+
+os_status_t os_snap_image_edge_point(const char* image_path_utf8,
+                                     double x_norm,
+                                     double y_norm,
+                                     int32_t radius_px,
+                                     double* out_x_norm,
+                                     double* out_y_norm,
+                                     double* out_strength,
+                                     int32_t* out_snapped,
+                                     uint8_t* out_rgba_patch,
+                                     int32_t patch_side) {
+  if (!image_path_utf8 || image_path_utf8[0] == '\0') return OS_ERR_INVALID_ARG;
+  static std::mutex cache_mu;
+  static std::string cached_path;
+  static fs::file_time_type cached_mtime{};
+  static cv::Mat cached_img;
+
+  cv::Mat img;
+  {
+    std::lock_guard<std::mutex> lk(cache_mu);
+    const fs::path p = Utf8ToPath(image_path_utf8);
+    std::error_code ec;
+    if (!fs::exists(p, ec)) return OS_ERR_IO;
+    const auto mt = fs::last_write_time(p, ec);
+    if (cached_path == image_path_utf8 && mt == cached_mtime && !cached_img.empty()) {
+      img = cached_img;
+    } else {
+      img = cv::imread(PathToU8(p), cv::IMREAD_UNCHANGED);
+      if (img.empty()) return OS_ERR_IO;
+      cached_path = image_path_utf8;
+      cached_mtime = mt;
+      cached_img = img;
+    }
+  }
+  SnapNormalizedAndSample(img, x_norm, y_norm, radius_px, out_x_norm, out_y_norm, out_strength,
+                          out_snapped, out_rgba_patch, patch_side);
+  return OS_OK;
+}
+
+os_status_t os_export_calibrated_tiff(const char* input_image_path_utf8,
+                                      const char* output_tiff_path_utf8,
+                                      double um_per_pixel,
+                                      const char* objective_label_ascii,
+                                      const char* illumination_label_ascii,
+                                      int32_t burn_scale_bar) {
+  if (!input_image_path_utf8 || !output_tiff_path_utf8 ||
+      input_image_path_utf8[0] == '\0' || output_tiff_path_utf8[0] == '\0') {
+    return OS_ERR_INVALID_ARG;
+  }
+  try {
+    const fs::path fs_in = Utf8ToPath(input_image_path_utf8);
+    if (!fs::exists(fs_in)) return OS_ERR_IO;
+    cv::Mat img = cv::imread(PathToU8(fs_in), cv::IMREAD_UNCHANGED);
+    if (img.empty()) return OS_ERR_IO;
+
+    openscopy::CalibrationProfile cal;
+    cal.um_per_pixel = um_per_pixel;
+    if (objective_label_ascii) cal.objective_label = objective_label_ascii;
+    if (illumination_label_ascii) cal.illumination_label = illumination_label_ascii;
+
+    if (burn_scale_bar != 0 && img.depth() == CV_8U && img.channels() == 3) {
+      img = openscopy::ScaleBar::DrawOverlay(img, cal);
+    }
+    std::string err;
+    return openscopy::ScaleBar::WriteCalibratedTiff(img, output_tiff_path_utf8, cal, &err)
+               ? OS_OK
+               : OS_ERR_IO;
+  } catch (...) {
+    return OS_ERR_PROCESSING;
+  }
 }
 
 const char* os_live_video_session_provider(const os_live_video_session_t* session) {

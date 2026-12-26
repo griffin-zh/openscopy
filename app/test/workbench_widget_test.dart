@@ -9,6 +9,7 @@ import 'package:openscopy_studio/l10n/app_strings.dart';
 import 'package:openscopy_studio/main.dart';
 import 'package:openscopy_studio/models/calibration_profile.dart';
 import 'package:openscopy_studio/models/media_tree_node.dart';
+import 'package:openscopy_studio/models/metrology_models.dart';
 import 'package:openscopy_studio/models/triage_models.dart';
 import 'package:openscopy_studio/state/live_color_matrix.dart';
 import 'package:openscopy_studio/state/live_mpv_isp_shader.dart';
@@ -53,11 +54,28 @@ class _FakeLiveRecognizerSession implements LiveRecognizerSession {
           predZh: '纤毛虫',
           conf: 0.89,
           trackId: 1,
-          sizeUm: umPerPixel > 0 ? 120.0 : 0.0,
+          majorPx: 240.0,
+          minorPx: 72.0,
+          angleDeg: 35.0,
+          areaPx2: 13570.0,
+          circularity: 0.56,
+          sizeUm: umPerPixel > 0 ? 240.0 * umPerPixel : 0.0,
+          minorUm: umPerPixel > 0 ? 72.0 * umPerPixel : 0.0,
+          speedPxS: 150.0,
+          speedUmS: umPerPixel > 0 ? 150.0 * umPerPixel : 0.0,
         ),
       ],
     );
   }
+
+  @override
+  Future<EdgeSnapSample?> snapActiveFramePoint(
+    Offset normPoint, {
+    int radiusPx = 10,
+    bool croppedSpace = false,
+    int patchSide = 21,
+  }) async =>
+      EdgeSnapSample(pointNorm: normPoint, snapped: radiusPx > 0, edgeStrength: 42.0);
 
   @override
   Future<void> dispose() async {}
@@ -69,6 +87,11 @@ class _FakeOpenScopyEngine implements OpenScopyEngine {
   int previewIspCalls = 0;
   int cancelCalls = 0;
   int exportSbsCalls = 0;
+  int exportTiffCalls = 0;
+  double lastTiffUmPerPx = -1.0;
+  int simulatedRawWidth = 1280;
+  int simulatedRawHeight = 720;
+  int? simulatedCroppedSize;
   bool _cancelPending = false;
   Duration triageDelay = Duration.zero;
   Completer<void>? pipelineHold;
@@ -110,8 +133,8 @@ class _FakeOpenScopyEngine implements OpenScopyEngine {
       error: '',
       inputPath: inputPath,
       mediaType: isSeq ? 'image_sequence' : 'video',
-      width: 1280,
-      height: 720,
+      width: simulatedRawWidth,
+      height: simulatedRawHeight,
       fps: isSeq ? 0.016 : 30.0,
       frameCount: isSeq ? 10 : 180,
       durationSec: isSeq ? 600.0 : 6.0,
@@ -431,6 +454,34 @@ class _FakeOpenScopyEngine implements OpenScopyEngine {
     File(outputPath)
       ..parent.createSync(recursive: true)
       ..writeAsStringSync('sbs:$leftLabel|$rightLabel');
+    return true;
+  }
+
+  @override
+  Future<EdgeSnapSample?> snapImagePoint({
+    required String imagePath,
+    required Offset normPoint,
+    int radiusPx = 10,
+    int patchSide = 21,
+  }) async =>
+      EdgeSnapSample(pointNorm: normPoint, snapped: radiusPx > 0, edgeStrength: 48.0);
+
+  @override
+  Future<bool> exportCalibratedTiff({
+    required String inputImagePath,
+    required String outputTiffPath,
+    double umPerPixel = 0.0,
+    String objectiveLabel = '',
+    String illuminationLabel = '',
+    bool burnScaleBar = false,
+  }) async {
+    exportTiffCalls++;
+    lastTiffUmPerPx = umPerPixel;
+    File(outputTiffPath)
+      ..parent.createSync(recursive: true)
+      ..writeAsStringSync(
+        umPerPixel > 0 ? 'ImageJ=1.54f\nunit=um\num=$umPerPixel' : 'OpenScopy uncalibrated',
+      );
     return true;
   }
 }
@@ -1154,5 +1205,206 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.locale, AppLocale.zh);
     expect(find.text('双视频并排同步'), findsOneWidget);
+  });
+
+  test(
+      'P0-P2 Metrology: crop-invariant um/px, BoxFit projection, 5 vector tools, hemocytometer density, and UTF-8 BOM CSV',
+      () async {
+    final tmpDir = Directory.systemTemp.createTempSync('openscopy_metrology_p0_p2_');
+    addTearDown(() => tmpDir.deleteSync(recursive: true));
+
+    final clip1080 = p.join(tmpDir.path, 'pollen_1080.mp4');
+    final clip4k = p.join(tmpDir.path, 'pollen_4k.mp4');
+    File(clip1080).writeAsStringSync('vid_1080');
+    File(clip4k).writeAsStringSync('vid_4k');
+
+    final engine = _FakeOpenScopyEngine()
+      ..simulatedRawWidth = 1920
+      ..simulatedRawHeight = 1080;
+    final controller = WorkbenchController(
+      engine: engine,
+      workRootDir: p.join(tmpDir.path, 'ws'),
+    );
+    addTearDown(controller.dispose);
+
+    await controller.loadMedia(clip1080);
+    expect(controller.rawSensorWidth, 1920);
+
+    // 1. Calibrate 200 px = 100 um on 1920x1080 raw video -> 0.50 um/px.
+    controller.setRulerPoints(const Offset(0.25, 0.50), const Offset(0.25 + 200.0 / 1920.0, 0.50));
+    expect(controller.rulerDistancePx, closeTo(200.0, 1e-3));
+    final cal = controller.saveCalibrationFromRuler(
+      knownUm: 100.0,
+      name: '40x Stage Micrometer',
+      objectiveLabel: '40x',
+      illuminationLabel: 'Brightfield',
+    );
+    expect(cal, isNotNull);
+    expect(controller.effectiveUmPerPixel, closeTo(0.50, 1e-6));
+
+    // Simulate Stage 1 Eyepiece Crop producing a 960x960 cropped Focus Stack image:
+    // physical pixel pitch MUST stay 0.50 um/px (0% drift, never doubled to 1.00 um/px!).
+    controller.activeClip!.pipelineOutput = PipelineRunResult(
+      ok: true,
+      isVideoOutput: false,
+      primaryOutputPath: clip1080,
+      outputWidth: 960,
+      outputHeight: 960,
+      eyepieceCropped: true,
+    );
+    controller.showStaticResultModal = true;
+    expect(controller.activeImageWidth, 960);
+    expect(controller.rawSensorWidth, 1920);
+    expect(controller.effectiveUmPerPixel, closeTo(0.50, 1e-6));
+
+    // Full-FOV 4K (3840x2160) capture on the same objective MUST rescale um/px to 0.25.
+    engine
+      ..simulatedRawWidth = 3840
+      ..simulatedRawHeight = 2160;
+    await controller.loadMedia(clip4k);
+    expect(controller.rawSensorWidth, 3840);
+    expect(controller.effectiveUmPerPixel, closeTo(0.25, 1e-6));
+
+    // Switch back to 1080p clip for 960x960 cropped canvas geometry verification.
+    engine
+      ..simulatedRawWidth = 1920
+      ..simulatedRawHeight = 1080;
+    await controller.loadMedia(clip1080);
+    controller.showStaticResultModal = true;
+    controller.clearAllMeasurements();
+
+    // 2. BoxFit.contain projection: 960x960 square inside 1280x720 stage sits at x=[280, 1000].
+    final xf = BoxFitImageTransform.fromViewport(
+      viewportSize: const Size(1280, 720),
+      canvasWidth: 960,
+      canvasHeight: 960,
+    );
+    expect(xf.imageRect.left, closeTo(280.0, 1e-4));
+    expect(xf.imageRect.width, closeTo(720.0, 1e-4));
+    final nLeft = xf.screenToImageNorm(const Offset(280.0, 360.0));
+    final nRight = xf.screenToImageNorm(const Offset(1000.0, 360.0));
+    expect(MetrologyGeometry.lineDistancePx(nLeft, nRight, 960, 960), closeTo(960.0, 1e-4));
+
+    // 3. All 5 vector geometry primitives + collinear safeguard.
+    // M1: Line 200 px -> 100.0 um.
+    final mLine = controller.addCompletedMeasurement(
+      MetrologyTool.line,
+      const [Offset(0.10, 0.20), Offset(0.10 + 200.0 / 960.0, 0.20)],
+    );
+    expect(
+      mLine.evaluate(canvasWidth: 960, canvasHeight: 960, umPerPixel: 0.50, zh: true).primaryVal,
+      closeTo(100.0, 1e-3),
+    );
+
+    // M2: Parallel rail perpendicular distance (horizontal base y=100, point at y=180 -> 80 px = 40 um).
+    final mPar = controller.addCompletedMeasurement(
+      MetrologyTool.parallel,
+      const [
+        Offset(100.0 / 960.0, 100.0 / 960.0),
+        Offset(500.0 / 960.0, 100.0 / 960.0),
+        Offset(320.0 / 960.0, 180.0 / 960.0),
+      ],
+    );
+    expect(
+      mPar.evaluate(canvasWidth: 960, canvasHeight: 960, umPerPixel: 0.50, zh: true).primaryVal,
+      closeTo(40.0, 1e-3),
+    );
+
+    // M3: 3-point circle around (480, 480) radius 100 px -> diameter 200 px = 100.0 um.
+    final mCir = controller.addCompletedMeasurement(
+      MetrologyTool.circle3Pt,
+      const [
+        Offset(380.0 / 960.0, 480.0 / 960.0),
+        Offset(480.0 / 960.0, 380.0 / 960.0),
+        Offset(580.0 / 960.0, 480.0 / 960.0),
+      ],
+    );
+    expect(
+      mCir.evaluate(canvasWidth: 960, canvasHeight: 960, umPerPixel: 0.50, zh: true).primaryVal,
+      closeTo(100.0, 1e-3),
+    );
+    expect(
+      MetrologyGeometry.fitCircle3Pt(
+        const Offset(0.1, 0.1),
+        const Offset(0.2, 0.2),
+        const Offset(0.3, 0.3),
+        960,
+        960,
+      ).valid,
+      isFalse,
+    );
+
+    // M4: 3-point angle -> 90.0 deg.
+    final mAng = controller.addCompletedMeasurement(
+      MetrologyTool.angle3Pt,
+      const [
+        Offset(600.0 / 960.0, 300.0 / 960.0),
+        Offset(300.0 / 960.0, 300.0 / 960.0),
+        Offset(300.0 / 960.0, 600.0 / 960.0),
+      ],
+    );
+    expect(
+      mAng.evaluate(canvasWidth: 960, canvasHeight: 960, umPerPixel: 0.50, zh: true).primaryVal,
+      closeTo(90.0, 1e-3),
+    );
+
+    // M5: Polygon 200x100 px rectangle -> 20000 px^2 * 0.25 = 5000 um^2, perim 600 px = 300 um.
+    final mPoly = controller.addCompletedMeasurement(
+      MetrologyTool.polygonArea,
+      const [
+        Offset(100.0 / 960.0, 100.0 / 960.0),
+        Offset(300.0 / 960.0, 100.0 / 960.0),
+        Offset(300.0 / 960.0, 200.0 / 960.0),
+        Offset(100.0 / 960.0, 200.0 / 960.0),
+      ],
+    );
+    final polyEv = mPoly.evaluate(canvasWidth: 960, canvasHeight: 960, umPerPixel: 0.50, zh: true);
+    expect(polyEv.primaryVal, closeTo(5000.0, 1e-2));
+    expect(polyEv.secondaryVal, closeTo(300.0, 1e-2));
+    expect(controller.measurements.length, 5);
+
+    // 4. Neubauer 0.10 mm hemocytometer chamber volume concentration:
+    // 1 cell in 1.0 mm x 1.0 mm FOV (2000x2000 px @ 0.50 um/px) at 0.10 mm depth = 10,000 cells/mL.
+    final pop = PopulationMetrologySummary.compute(
+      boxes: const [
+        DetectionBox(
+          x1Norm: 0.2,
+          y1Norm: 0.2,
+          x2Norm: 0.3,
+          y2Norm: 0.3,
+          predClass: 'chlorella',
+          predZh: '小球藻',
+          conf: 0.92,
+          trackId: 1,
+          sizeUm: 8.5,
+          minorUm: 8.2,
+        ),
+      ],
+      canvasWidth: 2000,
+      canvasHeight: 2000,
+      umPerPixel: 0.50,
+      zh: true,
+      chamberDepthMm: 0.10,
+    );
+    expect(pop.fovAreaMm2, closeTo(1.0, 1e-6));
+    expect(pop.densityPerMm2, closeTo(1.0, 1e-6));
+    expect(pop.cellsPerMl, closeTo(10000.0, 1e-2));
+    expect(pop.d50Length, closeTo(8.5, 1e-4));
+
+    // 5. Export UTF-8 with BOM CSV & calibrated ImageJ TIFF.
+    controller.setUseHemocytometerChamber(true);
+    final csvPath = p.join(tmpDir.path, 'report.csv');
+    expect(await controller.exportMetrologyCsv(csvPath), isTrue);
+    final csvBytes = File(csvPath).readAsBytesSync();
+    expect(csvBytes.sublist(0, 3), equals([0xEF, 0xBB, 0xBF]));
+    final csvText = String.fromCharCodes(csvBytes.sublist(3));
+    expect(csvText, contains('Summary,ScaleFactor,0.500000,um/px'));
+    expect(csvText, contains('M3'));
+    expect(csvText, contains('M5'));
+
+    final tifPath = p.join(tmpDir.path, 'calibrated.tif');
+    expect(await controller.exportCalibratedImageJTiff(tifPath), isTrue);
+    expect(engine.exportTiffCalls, 1);
+    expect(engine.lastTiffUmPerPx, closeTo(0.50, 1e-6));
   });
 }

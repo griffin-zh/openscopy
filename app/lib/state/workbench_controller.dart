@@ -9,6 +9,7 @@ import '../ffi/openscopy_engine.dart';
 import '../l10n/app_strings.dart';
 import '../models/calibration_profile.dart';
 import '../models/media_tree_node.dart';
+import '../models/metrology_models.dart';
 import '../models/playbooks.dart';
 import '../models/triage_models.dart';
 import 'live_color_matrix.dart';
@@ -82,6 +83,8 @@ class MediaClipEntry {
   SequencePreviewBundle? sequencePreview;
   MicroIspParams? renderedIspParams;
   bool renderedEnableIsp;
+  final List<MetrologyMeasurement> measurements = [];
+  int nextMeasurementSeq = 1;
 
   String get fileName => p.basename(inputPath);
 }
@@ -163,6 +166,18 @@ class WorkbenchController extends ChangeNotifier {
   bool rulerActive = false;
   Offset? rulerStartNorm;
   Offset? rulerEndNorm;
+  MetrologyTool activeMetrologyTool = MetrologyTool.line;
+  bool edgeSnapEnabled = true;
+  bool showAiMorphCalipers = true;
+  bool useHemocytometerChamber = false;
+  double chamberDepthMm = 0.10;
+  String? selectedMeasurementId;
+  final List<Offset> draftPointsNorm = [];
+  Offset? draftHoverNorm;
+  final List<MetrologyMeasurement> _scratchMeasurements = [];
+  int _scratchMeasurementSeq = 1;
+  final ValueNotifier<EdgeSnapSample?> loupeSampleNotifier =
+      ValueNotifier<EdgeSnapSample?>(null);
 
   // Non-blocking background pipeline render state scoped to the target clip path.
   String? _renderingClipPath;
@@ -395,23 +410,88 @@ class WorkbenchController extends ChangeNotifier {
   bool get canDualCompareVideos =>
       originalPlayableVideoPath.isNotEmpty && enhancedPlayableVideoPath.isNotEmpty;
 
-  int get activeImageWidth {
-    final out = lastOutput;
-    if (out != null && out.outputWidth > 0) return out.outputWidth;
+  // Uncropped source frame dimensions; cropping an eyepiece ROI must never alter sensor um/px.
+  int get rawSensorWidth {
     final trW = triage?.width ?? 0;
     if (trW > 0) return trW;
-    return liveRoiNotifier.value.videoWidth;
+    final seqW = activeClip?.sequencePreview?.width ?? 0;
+    if (seqW > 0) return seqW;
+    final liveW = liveRoiNotifier.value.videoWidth;
+    if (liveW > 0) return liveW;
+    return lastOutput?.outputWidth ?? 0;
+  }
+
+  int get rawSensorHeight {
+    final trH = triage?.height ?? 0;
+    if (trH > 0) return trH;
+    final seqH = activeClip?.sequencePreview?.height ?? 0;
+    if (seqH > 0) return seqH;
+    final liveH = liveRoiNotifier.value.videoHeight;
+    if (liveH > 0) return liveH;
+    return lastOutput?.outputHeight ?? 0;
+  }
+
+  bool get isMeasuringCroppedOutput {
+    final out = lastOutput;
+    if (out == null || out.outputWidth <= 0 || out.outputHeight <= 0) return false;
+    if (showStaticResultModal && hasStaticResultOutput) return true;
+    if (displayMode == ViewportDisplayMode.videoPlayer) {
+      return canDualCompareVideos && videoCompareLayout != VideoCompareLayout.singleOriginal;
+    }
+    return instantPreview == null;
+  }
+
+  int get activeImageWidth {
+    if (isMeasuringCroppedOutput) return lastOutput!.outputWidth;
+    final rw = rawSensorWidth;
+    return rw > 0 ? rw : (lastOutput?.outputWidth ?? 0);
   }
 
   int get activeImageHeight {
-    final out = lastOutput;
-    if (out != null && out.outputHeight > 0) return out.outputHeight;
-    final trH = triage?.height ?? 0;
-    if (trH > 0) return trH;
-    return liveRoiNotifier.value.videoHeight;
+    if (isMeasuringCroppedOutput) return lastOutput!.outputHeight;
+    final rh = rawSensorHeight;
+    return rh > 0 ? rh : (lastOutput?.outputHeight ?? 0);
   }
 
-  double get effectiveUmPerPixel => _activeProfile.effectiveUmPerPixel(activeImageWidth);
+  double get effectiveUmPerPixel =>
+      _activeProfile.effectiveUmPerPixel(rawSensorWidth > 0 ? rawSensorWidth : activeImageWidth);
+
+  List<MetrologyMeasurement> get measurements =>
+      List.unmodifiable(activeClip?.measurements ?? _scratchMeasurements);
+
+  List<MetrologyMeasurement> get _mutableMeasurements =>
+      activeClip?.measurements ?? _scratchMeasurements;
+
+  MetrologyMeasurement? get selectedMeasurement {
+    final id = selectedMeasurementId;
+    if (id == null) return null;
+    for (final m in _mutableMeasurements) {
+      if (m.id == id) return m;
+    }
+    return null;
+  }
+
+  List<DetectionBox> get activeDetectionsForMetrology {
+    final out = lastOutput;
+    if (out != null && out.ok) {
+      final fromOut = out.aiResults.boxesAtMs(
+        playbackPositionSec * 1000.0,
+        isStaticImage: !out.isVideoOutput,
+      );
+      if (fromOut.isNotEmpty) return fromOut;
+    }
+    return liveRoiNotifier.value.boxes;
+  }
+
+  PopulationMetrologySummary get activePopulationSummary =>
+      PopulationMetrologySummary.compute(
+        boxes: activeDetectionsForMetrology,
+        canvasWidth: activeImageWidth > 0 ? activeImageWidth : 1280,
+        canvasHeight: activeImageHeight > 0 ? activeImageHeight : 720,
+        umPerPixel: effectiveUmPerPixel,
+        zh: isZh,
+        chamberDepthMm: useHemocytometerChamber ? chamberDepthMm : 0.0,
+      );
 
   String get compareBeforePath {
     final inst = instantPreview;
@@ -651,24 +731,316 @@ class WorkbenchController extends ChangeNotifier {
 
   void toggleRulerTool() {
     rulerActive = !rulerActive;
-    if (rulerActive && rulerStartNorm == null) {
-      rulerStartNorm = const Offset(0.30, 0.50);
-      rulerEndNorm = const Offset(0.70, 0.50);
+    draftPointsNorm.clear();
+    draftHoverNorm = null;
+    loupeSampleNotifier.value = null;
+    if (rulerActive) {
+      if (_mutableMeasurements.isEmpty) {
+        const a = Offset(0.30, 0.50);
+        const b = Offset(0.70, 0.50);
+        final id = _allocateMeasurementId();
+        _mutableMeasurements.add(MetrologyMeasurement(
+          id: id,
+          tool: MetrologyTool.line,
+          pointsNorm: const [a, b],
+          timestampSec: playbackPositionSec,
+        ));
+        selectedMeasurementId = id;
+        rulerStartNorm = a;
+        rulerEndNorm = b;
+      } else {
+        _syncLegacyRulerEndpointsFromSelection();
+      }
     }
     notifyListeners();
   }
 
+  void setMetrologyTool(MetrologyTool tool) {
+    activeMetrologyTool = tool;
+    draftPointsNorm.clear();
+    draftHoverNorm = null;
+    loupeSampleNotifier.value = null;
+    if (!rulerActive) rulerActive = true;
+    notifyListeners();
+  }
+
+  void toggleEdgeSnap() {
+    edgeSnapEnabled = !edgeSnapEnabled;
+    if (!edgeSnapEnabled) loupeSampleNotifier.value = null;
+    notifyListeners();
+  }
+
+  void toggleAiMorphCalipers() {
+    showAiMorphCalipers = !showAiMorphCalipers;
+    notifyListeners();
+  }
+
+  void setUseHemocytometerChamber(bool enabled) {
+    useHemocytometerChamber = enabled;
+    notifyListeners();
+  }
+
+  String _allocateMeasurementId() {
+    final clip = activeClip;
+    if (clip != null) {
+      return 'M${clip.nextMeasurementSeq++}';
+    }
+    return 'M${_scratchMeasurementSeq++}';
+  }
+
+  void _syncLegacyRulerEndpointsFromSelection() {
+    final sel = selectedMeasurement;
+    if (sel != null && sel.tool == MetrologyTool.line && sel.pointsNorm.length >= 2) {
+      rulerStartNorm = sel.pointsNorm[0];
+      rulerEndNorm = sel.pointsNorm[1];
+      return;
+    }
+    for (var i = _mutableMeasurements.length - 1; i >= 0; i--) {
+      final m = _mutableMeasurements[i];
+      if (m.tool == MetrologyTool.line && m.pointsNorm.length >= 2) {
+        rulerStartNorm = m.pointsNorm[0];
+        rulerEndNorm = m.pointsNorm[1];
+        return;
+      }
+    }
+  }
+
+  void selectMeasurement(String? id) {
+    selectedMeasurementId = id;
+    _syncLegacyRulerEndpointsFromSelection();
+    notifyListeners();
+  }
+
+  MetrologyMeasurement addCompletedMeasurement(
+    MetrologyTool tool,
+    List<Offset> pointsNorm,
+  ) {
+    final clamped = [
+      for (final pt in pointsNorm)
+        Offset(pt.dx.clamp(0.0, 1.0), pt.dy.clamp(0.0, 1.0)),
+    ];
+    final id = _allocateMeasurementId();
+    final item = MetrologyMeasurement(
+      id: id,
+      tool: tool,
+      pointsNorm: clamped,
+      timestampSec: playbackPositionSec,
+    );
+    _mutableMeasurements.add(item);
+    selectedMeasurementId = id;
+    draftPointsNorm.clear();
+    draftHoverNorm = null;
+    if (tool == MetrologyTool.line && clamped.length >= 2) {
+      rulerStartNorm = clamped[0];
+      rulerEndNorm = clamped[1];
+    }
+    notifyListeners();
+    return item;
+  }
+
+  void addDraftPoint(Offset normPoint) {
+    final pt = Offset(normPoint.dx.clamp(0.0, 1.0), normPoint.dy.clamp(0.0, 1.0));
+    draftPointsNorm.add(pt);
+    draftHoverNorm = pt;
+    final needed = activeMetrologyTool.fixedPointCount;
+    if (needed > 0 && draftPointsNorm.length >= needed) {
+      addCompletedMeasurement(activeMetrologyTool, List<Offset>.from(draftPointsNorm));
+      return;
+    }
+    notifyListeners();
+  }
+
+  void updateDraftHover(Offset? normPoint) {
+    draftHoverNorm = normPoint == null
+        ? null
+        : Offset(normPoint.dx.clamp(0.0, 1.0), normPoint.dy.clamp(0.0, 1.0));
+    notifyListeners();
+  }
+
+  void finishPolygonDraft() {
+    if (activeMetrologyTool == MetrologyTool.polygonArea && draftPointsNorm.length >= 3) {
+      addCompletedMeasurement(
+        MetrologyTool.polygonArea,
+        List<Offset>.from(draftPointsNorm),
+      );
+    } else {
+      draftPointsNorm.clear();
+      draftHoverNorm = null;
+      notifyListeners();
+    }
+  }
+
+  void cancelDraftMeasurement() {
+    if (draftPointsNorm.isEmpty && draftHoverNorm == null) return;
+    draftPointsNorm.clear();
+    draftHoverNorm = null;
+    loupeSampleNotifier.value = null;
+    notifyListeners();
+  }
+
+  void updateMeasurementVertex(String id, int vertexIndex, Offset nextNorm) {
+    final list = _mutableMeasurements;
+    final idx = list.indexWhere((m) => m.id == id);
+    if (idx < 0) return;
+    final cur = list[idx];
+    if (vertexIndex < 0 || vertexIndex >= cur.pointsNorm.length) return;
+    final pts = List<Offset>.from(cur.pointsNorm);
+    pts[vertexIndex] = Offset(nextNorm.dx.clamp(0.0, 1.0), nextNorm.dy.clamp(0.0, 1.0));
+    list[idx] = cur.copyWith(pointsNorm: pts);
+    selectedMeasurementId = id;
+    _syncLegacyRulerEndpointsFromSelection();
+    notifyListeners();
+  }
+
+  void deleteMeasurement(String id) {
+    _mutableMeasurements.removeWhere((m) => m.id == id);
+    if (selectedMeasurementId == id) {
+      selectedMeasurementId =
+          _mutableMeasurements.isNotEmpty ? _mutableMeasurements.last.id : null;
+    }
+    _syncLegacyRulerEndpointsFromSelection();
+    notifyListeners();
+  }
+
+  void clearAllMeasurements() {
+    _mutableMeasurements.clear();
+    draftPointsNorm.clear();
+    draftHoverNorm = null;
+    selectedMeasurementId = null;
+    rulerStartNorm = null;
+    rulerEndNorm = null;
+    loupeSampleNotifier.value = null;
+    notifyListeners();
+  }
+
   void setRulerPoints(Offset startNorm, Offset endNorm) {
-    rulerStartNorm = Offset(startNorm.dx.clamp(0.0, 1.0), startNorm.dy.clamp(0.0, 1.0));
-    rulerEndNorm = Offset(endNorm.dx.clamp(0.0, 1.0), endNorm.dy.clamp(0.0, 1.0));
+    final a = Offset(startNorm.dx.clamp(0.0, 1.0), startNorm.dy.clamp(0.0, 1.0));
+    final b = Offset(endNorm.dx.clamp(0.0, 1.0), endNorm.dy.clamp(0.0, 1.0));
+    rulerStartNorm = a;
+    rulerEndNorm = b;
+    final sel = selectedMeasurement;
+    if (sel != null && sel.tool == MetrologyTool.line) {
+      final idx = _mutableMeasurements.indexWhere((m) => m.id == sel.id);
+      if (idx >= 0) {
+        _mutableMeasurements[idx] = sel.copyWith(pointsNorm: [a, b]);
+      }
+    } else {
+      final id = _allocateMeasurementId();
+      _mutableMeasurements.add(MetrologyMeasurement(
+        id: id,
+        tool: MetrologyTool.line,
+        pointsNorm: [a, b],
+        timestampSec: playbackPositionSec,
+      ));
+      selectedMeasurementId = id;
+    }
     notifyListeners();
   }
 
   void clearRuler() {
+    draftPointsNorm.clear();
+    draftHoverNorm = null;
+    loupeSampleNotifier.value = null;
     rulerStartNorm = null;
     rulerEndNorm = null;
     rulerActive = false;
     notifyListeners();
+  }
+
+  Future<EdgeSnapSample> snapAndSamplePoint(
+    Offset rawNorm, {
+    String? staticImagePath,
+    int patchSide = 21,
+  }) async {
+    final clamped = Offset(rawNorm.dx.clamp(0.0, 1.0), rawNorm.dy.clamp(0.0, 1.0));
+    final radius = edgeSnapEnabled ? 10 : 0;
+
+    String imgCandidate = staticImagePath ?? '';
+    if (imgCandidate.isEmpty) {
+      if (showStaticResultModal && hasStaticResultOutput) {
+        imgCandidate = lastOutput!.primaryOutputPath;
+      } else if (displayMode == ViewportDisplayMode.splitCompare && compareAfterPath.isNotEmpty) {
+        imgCandidate = compareAfterPath;
+      }
+    }
+
+    EdgeSnapSample? sample;
+    if (imgCandidate.isNotEmpty && File(imgCandidate).existsSync()) {
+      sample = await engine.snapImagePoint(
+        imagePath: imgCandidate,
+        normPoint: clamped,
+        radiusPx: radius,
+        patchSide: patchSide,
+      );
+    } else if (_liveSession != null) {
+      final croppedSpace = isMeasuringCroppedOutput && (lastOutput?.eyepieceCropped ?? false);
+      sample = await _liveSession!.snapActiveFramePoint(
+        clamped,
+        radiusPx: radius,
+        croppedSpace: croppedSpace,
+        patchSide: patchSide,
+      );
+    }
+    final resolved = sample ?? EdgeSnapSample(pointNorm: clamped);
+    loupeSampleNotifier.value = resolved;
+    return resolved;
+  }
+
+  void hideLoupe() {
+    if (loupeSampleNotifier.value != null) {
+      loupeSampleNotifier.value = null;
+    }
+  }
+
+  Future<bool> exportCalibratedImageJTiff(
+    String outputTiffPath, {
+    String? sourceImagePath,
+    bool burnScaleBar = false,
+  }) async {
+    String src = sourceImagePath ?? '';
+    if (src.isEmpty) {
+      if (hasStaticResultOutput) {
+        src = lastOutput!.primaryOutputPath;
+      } else if (compareAfterPath.isNotEmpty && File(compareAfterPath).existsSync()) {
+        src = compareAfterPath;
+      } else if (currentInputPath != null &&
+          MediaTreeNode.isImagePath(currentInputPath!) &&
+          File(currentInputPath!).existsSync()) {
+        src = currentInputPath!;
+      }
+    }
+    if (src.isEmpty || !File(src).existsSync()) return false;
+    return engine.exportCalibratedTiff(
+      inputImagePath: src,
+      outputTiffPath: outputTiffPath,
+      umPerPixel: effectiveUmPerPixel,
+      objectiveLabel: _activeProfile.objectiveLabel,
+      illuminationLabel: _activeProfile.illuminationLabel,
+      burnScaleBar: burnScaleBar,
+    );
+  }
+
+  Future<bool> exportMetrologyCsv(String outputCsvPath) async {
+    try {
+      final bytes = MetrologyCsvExporter.buildUtf8BomCsv(
+        mediaName: activeClip?.fileName ?? 'OpenScopy',
+        rawSensorWidth: rawSensorWidth > 0 ? rawSensorWidth : activeImageWidth,
+        canvasWidth: activeImageWidth > 0 ? activeImageWidth : 1280,
+        canvasHeight: activeImageHeight > 0 ? activeImageHeight : 720,
+        calibrationName: _activeProfile.displayName(isZh),
+        umPerPixel: effectiveUmPerPixel,
+        chamberDepthMm: useHemocytometerChamber ? chamberDepthMm : 0.0,
+        measurements: measurements,
+        detections: activeDetectionsForMetrology,
+        zh: isZh,
+      );
+      final f = File(outputCsvPath);
+      f.parent.createSync(recursive: true);
+      await f.writeAsBytes(bytes, flush: true);
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   // Called on every libmpv clock tick (~60ms): drives non-blocking live ROI stepping without UI rebuild spam.
@@ -804,7 +1176,10 @@ class WorkbenchController extends ChangeNotifier {
       objectiveLabel: objectiveLabel.trim(),
       illuminationLabel: illuminationLabel.trim(),
       umPerPixel: knownUm / px,
-      refWidth: activeImageWidth > 0 ? activeImageWidth : 1280,
+      // Anchor refWidth to the uncropped raw sensor width so Stage 1 cropping never rescales um/px.
+      refWidth: rawSensorWidth > 0
+          ? rawSensorWidth
+          : (activeImageWidth > 0 ? activeImageWidth : 1280),
     );
     saveCalibrationProfile(profile);
     return profile;
@@ -845,6 +1220,12 @@ class WorkbenchController extends ChangeNotifier {
     final entry = _clips[idx];
     entry.instantPreview = null;
     showStaticResultModal = false;
+    draftPointsNorm.clear();
+    draftHoverNorm = null;
+    loupeSampleNotifier.value = null;
+    selectedMeasurementId =
+        entry.measurements.isNotEmpty ? entry.measurements.last.id : null;
+    _syncLegacyRulerEndpointsFromSelection();
     _errorMessage = '';
     playbackPositionSec = 0.0;
     liveRoiNotifier.value = LiveRecognitionSnapshot.empty;
@@ -1321,6 +1702,7 @@ class WorkbenchController extends ChangeNotifier {
       unawaited(sess.dispose());
     }
     liveRoiNotifier.dispose();
+    loupeSampleNotifier.dispose();
     super.dispose();
   }
 

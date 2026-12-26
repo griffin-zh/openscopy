@@ -12,6 +12,17 @@ import '../models/triage_models.dart';
 import '../state/live_color_matrix.dart';
 import '../state/workbench_controller.dart';
 import '../theme/ui_tokens.dart';
+import 'metrology_overlay.dart';
+
+export 'metrology_overlay.dart'
+    show
+        AiBoxesOverlayPainter,
+        MetrologyCanvasLayer,
+        MetrologyLoupeLayer,
+        MetrologyOverlayWidget,
+        MetrologyToolbarDock,
+        promptAndExportImageJTiff,
+        promptAndExportMetrologyCsv;
 
 // Central workstation media stage:
 // - Single video playback before rendering;
@@ -703,8 +714,14 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                   activeBoxes: activeBoxes,
                 ),
                 if (c.rulerActive)
-                  RulerOverlayWidget(
+                  MetrologyOverlayWidget(
                     controller: c,
+                    isSplitSideBySide: _rawVideoCtrl != null &&
+                        mode == ViewportDisplayMode.videoPlayer &&
+                        dualVideoReady &&
+                        c.videoCompareLayout == VideoCompareLayout.sideBySide,
+                    staticImagePath:
+                        mode == ViewportDisplayMode.splitCompare && hasAfter ? afterPath : null,
                     onCalibrate: () => widget.onCalibrateFromRuler(c.rulerDistancePx),
                   ),
               ],
@@ -799,6 +816,8 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                       mediaWidth: snap.videoWidth > 0 ? snap.videoWidth : c.activeImageWidth,
                       mediaHeight:
                           snap.videoHeight > 0 ? snap.videoHeight : c.activeImageHeight,
+                      umPerPixel: c.effectiveUmPerPixel,
+                      showMorphCalipers: c.showAiMorphCalipers,
                       zh: zh,
                     ),
                   ),
@@ -834,6 +853,8 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                     boxes: boxes,
                     mediaWidth: c.activeImageWidth,
                     mediaHeight: c.activeImageHeight,
+                    umPerPixel: c.effectiveUmPerPixel,
+                    showMorphCalipers: c.showAiMorphCalipers,
                     zh: zh,
                   ),
                 ),
@@ -867,6 +888,8 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                 boxes: snap.boxes,
                 mediaWidth: mw,
                 mediaHeight: mh,
+                umPerPixel: c.effectiveUmPerPixel,
+                showMorphCalipers: c.showAiMorphCalipers,
                 zh: zh,
               ),
             ),
@@ -920,6 +943,8 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                     boxes: activeBoxes,
                     mediaWidth: c.lastOutput?.outputWidth ?? c.activeImageWidth,
                     mediaHeight: c.lastOutput?.outputHeight ?? c.activeImageHeight,
+                    umPerPixel: c.effectiveUmPerPixel,
+                    showMorphCalipers: c.showAiMorphCalipers,
                     zh: zh,
                   ),
                 ),
@@ -1597,209 +1622,6 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
       Process.run('xdg-open', [path]);
     }
   }
-}
-
-class RulerOverlayWidget extends StatelessWidget {
-  const RulerOverlayWidget({super.key, required this.controller, required this.onCalibrate});
-
-  final WorkbenchController controller;
-  final VoidCallback onCalibrate;
-
-  @override
-  Widget build(BuildContext context) {
-    final zh = controller.isZh;
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final w = math.max(1.0, constraints.maxWidth);
-        final h = math.max(1.0, constraints.maxHeight);
-        final aNorm = controller.rulerStartNorm ?? const Offset(0.3, 0.5);
-        final bNorm = controller.rulerEndNorm ?? const Offset(0.7, 0.5);
-        final aPx = Offset(aNorm.dx * w, aNorm.dy * h);
-        final bPx = Offset(bNorm.dx * w, bNorm.dy * h);
-        final mid = Offset((aPx.dx + bPx.dx) * 0.5, (aPx.dy + bPx.dy) * 0.5);
-        final distPx = controller.rulerDistancePx;
-        final distUm = controller.rulerDistanceUm;
-        final isCal = controller.activeProfile.isCalibrated;
-
-        return GestureDetector(
-          behavior: HitTestBehavior.translucent,
-          onPanStart: (d) {
-            final pNorm = Offset((d.localPosition.dx / w).clamp(0.0, 1.0),
-                (d.localPosition.dy / h).clamp(0.0, 1.0));
-            controller.setRulerPoints(pNorm, pNorm);
-          },
-          onPanUpdate: (d) {
-            final start = controller.rulerStartNorm ?? const Offset(0.3, 0.5);
-            final endNorm = Offset((d.localPosition.dx / w).clamp(0.0, 1.0),
-                (d.localPosition.dy / h).clamp(0.0, 1.0));
-            controller.setRulerPoints(start, endNorm);
-          },
-          child: Stack(
-            children: [
-              Positioned.fill(
-                child: CustomPaint(painter: _RulerLinePainter(aPx, bPx)),
-              ),
-              Positioned(
-                left: (mid.dx - 110).roundToDouble().clamp(8.0, math.max(8.0, w - 260)),
-                top: (mid.dy + 12).roundToDouble().clamp(8.0, math.max(8.0, h - 48)),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: UiTokens.bgScrim,
-                    borderRadius: BorderRadius.circular(UiTokens.rMd),
-                    border: Border.all(color: UiTokens.borderActive),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        isCal
-                            ? (zh
-                                ? '实测：${distUm.toStringAsFixed(1)} µm (${distPx.toStringAsFixed(1)} px)'
-                                : 'Measured: ${distUm.toStringAsFixed(1)} µm (${distPx.toStringAsFixed(1)} px)')
-                            : (zh
-                                ? '线段：${distPx.toStringAsFixed(1)} px'
-                                : 'Segment: ${distPx.toStringAsFixed(1)} px'),
-                        style: const TextStyle(
-                          fontSize: UiTokens.fsXs,
-                          color: UiTokens.textPrimary,
-                          fontFeatures: UiTokens.tabularFigures,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      InkWell(
-                        key: const Key('btn_calibrate_from_ruler'),
-                        borderRadius: BorderRadius.circular(UiTokens.rSm),
-                        onTap: distPx > 1.0 ? onCalibrate : null,
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(minHeight: 28, minWidth: 48),
-                          child: Center(
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 4),
-                              child: Text(
-                                isCal
-                                    ? (zh ? '重标定' : 'Recalibrate')
-                                    : (zh ? '输入已知 µm 标定 →' : 'Calibrate µm →'),
-                                style: const TextStyle(
-                                  fontSize: UiTokens.fsXs,
-                                  fontWeight: FontWeight.w700,
-                                  color: UiTokens.accentBright,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-}
-
-class _RulerLinePainter extends CustomPainter {
-  _RulerLinePainter(this.a, this.b);
-  final Offset a;
-  final Offset b;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final linePaint = Paint()
-      ..color = UiTokens.accent
-      ..strokeWidth = 2.0;
-    final fillPaint = Paint()..color = UiTokens.bgCanvas;
-    canvas.drawLine(a, b, linePaint);
-    for (final pt in [a, b]) {
-      canvas.drawCircle(pt, 5.5, fillPaint);
-      canvas.drawCircle(pt, 5.5, linePaint);
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _RulerLinePainter old) => old.a != a || old.b != b;
-}
-
-class AiBoxesOverlayPainter extends CustomPainter {
-  AiBoxesOverlayPainter({
-    required this.boxes,
-    this.mediaWidth = 0,
-    this.mediaHeight = 0,
-    this.zh = true,
-  });
-
-  final List<DetectionBox> boxes;
-  final int mediaWidth;
-  final int mediaHeight;
-  final bool zh;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    if (boxes.isEmpty || size.width <= 1 || size.height <= 1) return;
-
-    Rect dstRect = Offset.zero & size;
-    if (mediaWidth > 0 && mediaHeight > 0) {
-      final fitted = applyBoxFit(
-        BoxFit.contain,
-        Size(mediaWidth.toDouble(), mediaHeight.toDouble()),
-        size,
-      );
-      dstRect = Alignment.center.inscribe(fitted.destination, Offset.zero & size);
-    }
-
-    final boxPaint = Paint()
-      ..color = UiTokens.success
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.0;
-    final tagBg = Paint()..color = UiTokens.bgScrim;
-
-    for (final b in boxes) {
-      final rect = Rect.fromLTRB(
-        dstRect.left + b.x1Norm * dstRect.width,
-        dstRect.top + b.y1Norm * dstRect.height,
-        dstRect.left + b.x2Norm * dstRect.width,
-        dstRect.top + b.y2Norm * dstRect.height,
-      );
-      canvas.drawRect(rect, boxPaint);
-      final label =
-          '${b.trackId > 0 ? "#${b.trackId} " : ""}${b.displayLabel(zh)} ${(b.conf * 100).toStringAsFixed(0)}%'
-          '${b.sizeUm > 0 ? " · ${b.sizeUm.toStringAsFixed(0)}µm" : ""}';
-      // CustomPainter bypasses widget DefaultTextStyle; explicitly attach desktop font stack & tabular digits.
-      final tp = TextPainter(
-        text: TextSpan(
-          text: label,
-          style: const TextStyle(
-            fontSize: UiTokens.fsXs,
-            fontFamily: 'Segoe UI',
-            fontFamilyFallback: UiTokens.fontFallback,
-            fontFeatures: UiTokens.tabularFigures,
-            color: UiTokens.textPrimary,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-        textDirection: TextDirection.ltr,
-      )..layout();
-      final bgRect = Rect.fromLTWH(
-        rect.left,
-        math.max(dstRect.top, rect.top - tp.height - 4),
-        tp.width + 8,
-        tp.height + 4,
-      );
-      canvas.drawRect(bgRect, tagBg);
-      tp.paint(canvas, Offset(bgRect.left + 4, bgRect.top + 2));
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant AiBoxesOverlayPainter old) =>
-      old.boxes != boxes ||
-      old.mediaWidth != mediaWidth ||
-      old.mediaHeight != mediaHeight ||
-      old.zh != zh;
 }
 
 class _SharpnessSparklinePainter extends CustomPainter {

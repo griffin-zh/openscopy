@@ -73,6 +73,32 @@ class _StaticResultModalState extends State<StaticResultModal> {
     }
   }
 
+  Future<void> _exportImageJTiff(String afterPath) async {
+    final path = await promptAndExportImageJTiff(
+      context,
+      widget.controller,
+      sourceImagePath: afterPath,
+    );
+    if (path != null && mounted) {
+      final zh = widget.controller.isZh;
+      setState(() {
+        _savedNotice = zh
+            ? '已导出带 ImageJ 物理标定头的 TIFF：$path'
+            : 'Exported ImageJ calibrated TIFF: $path';
+      });
+    }
+  }
+
+  Future<void> _exportCsv() async {
+    final path = await promptAndExportMetrologyCsv(context, widget.controller);
+    if (path != null && mounted) {
+      final zh = widget.controller.isZh;
+      setState(() {
+        _savedNotice = zh ? '测量报表已导出至 $path' : 'Exported CSV report to $path';
+      });
+    }
+  }
+
   void _openExternally(String targetPath) {
     if (Platform.isWindows) {
       Process.run('explorer', [targetPath]);
@@ -242,31 +268,55 @@ class _StaticResultModalState extends State<StaticResultModal> {
                       child: Stack(
                         fit: StackFit.expand,
                         children: [
-                          _buildImageStage(
-                            afterPath: afterPath,
-                            beforePath: beforePath,
-                            hasBefore: hasBefore,
-                            isFocusStack: isFocusStack,
-                            rulerActive: c.rulerActive,
-                            zh: zh,
-                          ),
-                          if (boxes.isNotEmpty)
-                            IgnorePointer(
-                              child: CustomPaint(
-                                painter: AiBoxesOverlayPainter(
-                                  boxes: boxes,
-                                  mediaWidth: out.outputWidth,
-                                  mediaHeight: out.outputHeight,
+                          InteractiveViewer(
+                            minScale: 1.0,
+                            maxScale: 8.0,
+                            panEnabled: !c.rulerActive,
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                _buildImageStage(
+                                  afterPath: afterPath,
+                                  beforePath: beforePath,
+                                  hasBefore: hasBefore,
+                                  isFocusStack: isFocusStack,
                                   zh: zh,
                                 ),
+                                if (boxes.isNotEmpty)
+                                  IgnorePointer(
+                                    child: CustomPaint(
+                                      painter: AiBoxesOverlayPainter(
+                                        boxes: boxes,
+                                        mediaWidth: out.outputWidth,
+                                        mediaHeight: out.outputHeight,
+                                        umPerPixel: c.effectiveUmPerPixel,
+                                        showMorphCalipers: c.showAiMorphCalipers,
+                                        zh: zh,
+                                      ),
+                                    ),
+                                  ),
+                                if (c.rulerActive)
+                                  MetrologyCanvasLayer(
+                                    controller: c,
+                                    staticImagePath: afterPath,
+                                    topSafeInset: 52.0,
+                                    onCalibrate: () =>
+                                        widget.onCalibrateFromRuler(c.rulerDistancePx),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          if (c.rulerActive) ...[
+                            Positioned(
+                              top: 8,
+                              left: 8,
+                              right: 8,
+                              child: Center(
+                                child: MetrologyToolbarDock(controller: c),
                               ),
                             ),
-                          if (c.rulerActive)
-                            RulerOverlayWidget(
-                              controller: c,
-                              onCalibrate: () =>
-                                  widget.onCalibrateFromRuler(c.rulerDistancePx),
-                            ),
+                            MetrologyLoupeLayer(controller: c),
+                          ],
                         ],
                       ),
                     ),
@@ -285,8 +335,8 @@ class _StaticResultModalState extends State<StaticResultModal> {
                             _savedNotice.isNotEmpty
                                 ? _savedNotice
                                 : (zh
-                                    ? '滚轮 1×–8× 放大细节；拖动分隔线对比单帧失焦与全焦面成片'
-                                    : 'Scroll 1x-8x to zoom; drag divider to compare shallow DOF vs stacked result.'),
+                                    ? '滚轮 1×–8× 放大细节（标尺与磁吸寻边同步联动）'
+                                    : 'Scroll 1x-8x to zoom (synced with vector ruler & edge snap).'),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
@@ -297,34 +347,60 @@ class _StaticResultModalState extends State<StaticResultModal> {
                             ),
                           ),
                         ),
-                        const SizedBox(width: 8),
+                        const SizedBox(width: 6),
                         OutlinedButton.icon(
                           onPressed: () => _openExternally(File(afterPath).parent.path),
                           icon: const Icon(Icons.folder_open, size: 15),
                           label: Text(
-                            zh ? '打开输出目录' : 'Open Folder',
+                            compactModal
+                                ? (zh ? '目录' : 'Folder')
+                                : (zh ? '输出目录' : 'Open Folder'),
                             style: const TextStyle(fontSize: UiTokens.fsXs),
                           ),
                         ),
-                        const SizedBox(width: 8),
+                        const SizedBox(width: 6),
+                        OutlinedButton.icon(
+                          key: const Key('btn_static_export_csv'),
+                          onPressed: _exportCsv,
+                          icon: const Icon(Icons.table_view_outlined, size: 15),
+                          label: const Text(
+                            'CSV',
+                            style: TextStyle(fontSize: UiTokens.fsXs),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        OutlinedButton.icon(
+                          key: const Key('btn_export_imagej_tiff'),
+                          onPressed: () => _exportImageJTiff(afterPath),
+                          icon: const Icon(Icons.science_outlined, size: 15),
+                          label: Text(
+                            compactModal ? 'ImageJ TIFF' : (zh ? '导出 ImageJ TIFF...' : 'ImageJ TIFF...'),
+                            style: const TextStyle(fontSize: UiTokens.fsXs),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
                         if (hasBefore) ...[
                           OutlinedButton.icon(
                             key: const Key('btn_export_sbs_png'),
                             onPressed: c.exportingComparison ? null : _exportSideBySidePng,
                             icon: const Icon(Icons.compare, size: 15),
                             label: Text(
-                              zh ? '导出左右对比图...' : 'Export Side-by-Side...',
+                              compactModal
+                                  ? (zh ? '对比图' : 'Compare')
+                                  : (zh ? '导出左右对比图...' : 'Export Side-by-Side...'),
                               style: const TextStyle(fontSize: UiTokens.fsXs),
                             ),
                           ),
-                          const SizedBox(width: 8),
+                          const SizedBox(width: 6),
                         ],
                         FilledButton.icon(
                           key: const Key('btn_save_static_png'),
                           onPressed: () => _saveImageAs(afterPath),
                           icon: const Icon(Icons.save_alt, size: 16),
                           label: Text(
-                            zh ? '另存为无损 PNG...' : 'Save Lossless PNG...',
+                            compactModal
+                                ? (zh ? '另存 PNG' : 'Save PNG')
+                                : (zh ? '另存为无损 PNG...' : 'Save Lossless PNG...'),
                             style: const TextStyle(fontSize: UiTokens.fsSm),
                           ),
                         ),
@@ -345,7 +421,6 @@ class _StaticResultModalState extends State<StaticResultModal> {
     required String beforePath,
     required bool hasBefore,
     required bool isFocusStack,
-    required bool rulerActive,
     required bool zh,
   }) {
     Widget img(String path) => Image.file(
@@ -428,7 +503,6 @@ class _StaticResultModalState extends State<StaticResultModal> {
       );
     }
 
-    if (rulerActive) return content;
-    return InteractiveViewer(minScale: 1.0, maxScale: 8.0, child: content);
+    return content;
   }
 }

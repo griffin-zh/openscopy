@@ -4,6 +4,7 @@ import '../ffi/openscopy_engine.dart';
 import '../state/workbench_controller.dart';
 import '../theme/ui_tokens.dart';
 import 'home_playbook_view.dart';
+import 'metrology_overlay.dart';
 import 'render_progress_card.dart';
 
 const List<Color> _kWbTempGradient = [
@@ -1080,6 +1081,143 @@ class _ProCameraRawPanelState extends State<ProCameraRawPanel> {
                             ),
                           ],
                         ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            FilterChip(
+                              key: const Key('chip_ai_morph_calipers'),
+                              selected: c.showAiMorphCalipers,
+                              label: Text(
+                                zh ? '主轴卡尺' : 'Calipers',
+                                style: const TextStyle(fontSize: UiTokens.fsXs),
+                              ),
+                              visualDensity: VisualDensity.compact,
+                              onSelected: (_) => c.toggleAiMorphCalipers(),
+                            ),
+                            FilterChip(
+                              key: const Key('chip_hemocytometer_01mm'),
+                              selected: c.useHemocytometerChamber,
+                              label: Text(
+                                zh ? '0.1mm计数板' : '0.1mm Chamber',
+                                style: const TextStyle(fontSize: UiTokens.fsXs),
+                              ),
+                              visualDensity: VisualDensity.compact,
+                              onSelected: c.setUseHemocytometerChamber,
+                            ),
+                          ],
+                        ),
+                        ValueListenableBuilder<LiveRecognitionSnapshot>(
+                          valueListenable: c.liveRoiNotifier,
+                          builder: (context, _, _) {
+                            final pop = c.activePopulationSummary;
+                            if (pop.count <= 0 && c.measurements.isEmpty) {
+                              return const SizedBox.shrink();
+                            }
+                            final lUnit = pop.calibrated ? 'µm' : 'px';
+                            final sUnit = pop.calibrated ? 'µm/s' : 'px/s';
+                            final densStr = !pop.calibrated
+                                ? '${pop.count}'
+                                : (c.useHemocytometerChamber && pop.cellsPerMl > 0
+                                    ? '${_fmtCompactSci(pop.cellsPerMl)} /mL'
+                                    : '${pop.densityPerMm2.toStringAsFixed(1)} /mm²');
+                            return Padding(
+                              padding: const EdgeInsets.only(top: 8),
+                              child: Container(
+                                key: const Key('pro_population_stats_card'),
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                                decoration: BoxDecoration(
+                                  color: UiTokens.bgPanel,
+                                  borderRadius: BorderRadius.circular(UiTokens.rSm),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: [
+                                    if (pop.count > 0) ...[
+                                      Row(
+                                        children: [
+                                          Expanded(
+                                            child: _StatKvRow(
+                                              label: c.useHemocytometerChamber && pop.calibrated
+                                                  ? (zh ? '浓度' : 'Conc.')
+                                                  : (pop.calibrated
+                                                      ? (zh ? '密度' : 'Density')
+                                                      : (zh ? '检出' : 'Count')),
+                                              value: densStr,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: _StatKvRow(
+                                              label: 'D50',
+                                              value: '${pop.d50Length.toStringAsFixed(0)} $lUnit',
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Row(
+                                        children: [
+                                          Expanded(
+                                            child: _StatKvRow(
+                                              label: zh ? '均值' : 'Mean',
+                                              value:
+                                                  '${pop.meanLength.toStringAsFixed(0)}±${pop.stdLength.toStringAsFixed(0)}',
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: _StatKvRow(
+                                              label: zh ? '均速' : 'Speed',
+                                              value: '${pop.meanSpeed.toStringAsFixed(0)} $sUnit',
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ],
+                                    if (c.measurements.isNotEmpty) ...[
+                                      if (pop.count > 0) const SizedBox(height: 4),
+                                      _StatKvRow(
+                                        label: zh ? '几何标注' : 'Vectors',
+                                        value: '${c.measurements.length}',
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                key: const Key('btn_pro_export_csv'),
+                                onPressed: () => promptAndExportMetrologyCsv(context, c),
+                                icon: const Icon(Icons.table_view_outlined, size: 14),
+                                label: const Text(
+                                  'CSV',
+                                  style: TextStyle(fontSize: UiTokens.fsXs),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                key: const Key('btn_pro_export_tiff'),
+                                onPressed: () => promptAndExportImageJTiff(context, c),
+                                icon: const Icon(Icons.science_outlined, size: 14),
+                                label: const Text(
+                                  'ImageJ TIFF',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: UiTokens.fsXs),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                       ],
                     ),
                   ),
@@ -1393,6 +1531,51 @@ class _GroupHeader extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+String _fmtCompactSci(double val) {
+  if (val >= 1e6) return '${(val / 1e6).toStringAsFixed(2)}e6';
+  if (val >= 1e4) return '${(val / 1e4).toStringAsFixed(1)}e4';
+  return val.toStringAsFixed(0);
+}
+
+class _StatKvRow extends StatelessWidget {
+  const _StatKvRow({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Flexible(
+          flex: 0,
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: UiTokens.fsXs, color: UiTokens.textMuted),
+          ),
+        ),
+        const SizedBox(width: 4),
+        Expanded(
+          child: Text(
+            value,
+            maxLines: 1,
+            textAlign: TextAlign.right,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: UiTokens.fsXs,
+              fontWeight: FontWeight.w600,
+              color: UiTokens.textPrimary,
+              fontFeatures: UiTokens.tabularFigures,
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
