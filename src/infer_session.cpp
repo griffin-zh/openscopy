@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <sstream>
 #include <thread>
 
@@ -60,6 +61,22 @@ std::filesystem::path Utf8ToPath(const std::string& utf8) {
   return std::filesystem::path(
       std::u8string(reinterpret_cast<const char8_t*>(utf8.data()), utf8.size()));
 }
+
+#ifdef _WIN32
+bool HasNonAscii(const std::string& utf8) {
+  return std::any_of(utf8.begin(), utf8.end(), [](unsigned char c) { return c >= 0x80; });
+}
+
+bool ReadFileBytes(const std::filesystem::path& path, std::vector<char>& out) {
+  std::ifstream ifs(path, std::ios::binary | std::ios::ate);
+  if (!ifs) return false;
+  const auto sz = ifs.tellg();
+  if (sz <= 0) return false;
+  out.resize(static_cast<size_t>(sz));
+  ifs.seekg(0, std::ios::beg);
+  return static_cast<bool>(ifs.read(out.data(), sz));
+}
+#endif
 
 bool HasAvailableProvider(const std::string& provider_name) {
   const auto avail = Ort::GetAvailableProviders();
@@ -171,10 +188,23 @@ struct InferSession::Impl {
               ? cfg.cpu_fallback_model_path
               : model_path_utf8;
       const auto fs_path = Utf8ToPath(chosen_model_utf8);
+      std::unique_ptr<Ort::Session> cand_sess;
 #ifdef _WIN32
-      auto cand_sess = std::make_unique<Ort::Session>(SharedOrtEnv(), fs_path.c_str(), opts);
+      // Load non-ASCII paths via UTF-16 ifstream into memory so ORT's internal ModelPath
+      // never triggers Windows ANSI code-page conversion failures on cross-locale paths.
+      if (HasNonAscii(chosen_model_utf8)) {
+        std::vector<char> model_bytes;
+        if (!ReadFileBytes(fs_path, model_bytes)) {
+          fail_reason = ProviderToString(kind) + ": failed to read model file";
+          return false;
+        }
+        cand_sess = std::make_unique<Ort::Session>(
+            SharedOrtEnv(), model_bytes.data(), model_bytes.size(), opts);
+      } else {
+        cand_sess = std::make_unique<Ort::Session>(SharedOrtEnv(), fs_path.c_str(), opts);
+      }
 #else
-      auto cand_sess = std::make_unique<Ort::Session>(SharedOrtEnv(), fs_path.c_str(), opts);
+      cand_sess = std::make_unique<Ort::Session>(SharedOrtEnv(), fs_path.c_str(), opts);
 #endif
 
       Ort::AllocatorWithDefaultOptions alloc;
