@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 import '../models/media_tree_node.dart';
 import '../models/playbooks.dart';
 import '../state/workbench_controller.dart';
+import '../theme/ui_tokens.dart';
 import 'home_playbook_view.dart';
 
 class MediaBinPanel extends StatelessWidget {
@@ -27,53 +28,57 @@ class MediaBinPanel extends StatelessWidget {
     final hasAny = standalone.isNotEmpty || trees.isNotEmpty;
 
     return Material(
-      color: const Color(0xFF11141A),
+      color: UiTokens.bgPanel,
       child: DecoratedBox(
         decoration: const BoxDecoration(
-          border: Border(right: BorderSide(color: Color(0xFF262C38))),
+          border: Border(right: BorderSide(color: UiTokens.borderSubtle)),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Container(
-              height: 38,
-              padding: const EdgeInsets.symmetric(horizontal: 10),
+              height: 36,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
               decoration: const BoxDecoration(
-                color: Color(0xFF161A22),
-                border: Border(bottom: BorderSide(color: Color(0xFF262C38))),
+                color: UiTokens.bgPanel,
+                border: Border(bottom: BorderSide(color: UiTokens.borderSubtle)),
               ),
               child: Row(
                 children: [
                   Expanded(
                     child: Text(
-                      zh ? '素材目录树 (${controller.clips.length})' : 'Media Bin (${controller.clips.length})',
+                      zh
+                          ? '素材目录树 (${controller.clips.length})'
+                          : 'Media Bin (${controller.clips.length})',
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                      style: const TextStyle(
+                        fontSize: UiTokens.fsSm,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                   ),
                   IconButton(
                     key: const Key('bin_btn_import_folder'),
                     tooltip: zh ? '递归导入文件夹目录树' : 'Import Folder Tree',
                     onPressed: onPickFolderTree,
-                    icon: const Icon(Icons.create_new_folder_outlined, size: 17),
+                    icon: const Icon(Icons.create_new_folder_outlined, size: 16),
                     visualDensity: VisualDensity.compact,
                   ),
                   IconButton(
                     key: const Key('bin_btn_import_file'),
                     tooltip: zh ? '导入单个视频或图像' : 'Import Video or Image',
                     onPressed: onPickMediaFile,
-                    icon: const Icon(Icons.note_add_outlined, size: 17),
+                    icon: const Icon(Icons.note_add_outlined, size: 16),
                     visualDensity: VisualDensity.compact,
                   ),
                 ],
               ),
             ),
-
             Expanded(
               child: !hasAny
                   ? Center(
                       child: Padding(
-                        padding: const EdgeInsets.all(14),
+                        padding: const EdgeInsets.all(12),
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
@@ -82,15 +87,18 @@ class MediaBinPanel extends StatelessWidget {
                                   ? '支持递归导入多级文件夹或拖入单个显微视频'
                                   : 'Import a folder tree or drop microscopy videos & images',
                               textAlign: TextAlign.center,
-                              style: const TextStyle(fontSize: 12, color: Color(0xFF8B95A5)),
+                              style: const TextStyle(
+                                fontSize: UiTokens.fsXs,
+                                color: UiTokens.textMuted,
+                              ),
                             ),
-                            const SizedBox(height: 10),
+                            const SizedBox(height: 12),
                             OutlinedButton.icon(
                               onPressed: onPickFolderTree,
                               icon: const Icon(Icons.account_tree_outlined, size: 15),
                               label: Text(
                                 zh ? '导入目录树' : 'Import Folder',
-                                style: const TextStyle(fontSize: 12),
+                                style: const TextStyle(fontSize: UiTokens.fsXs),
                               ),
                             ),
                           ],
@@ -102,59 +110,62 @@ class MediaBinPanel extends StatelessWidget {
                       children: [
                         for (final root in trees) ...[
                           ..._buildTreeRows(root, 0, zh),
-                          const SizedBox(height: 6),
+                          const SizedBox(height: 4),
                         ],
                         if (standalone.isNotEmpty) ...[
                           if (trees.isNotEmpty)
                             Padding(
-                              padding: const EdgeInsets.fromLTRB(4, 4, 4, 6),
+                              padding: const EdgeInsets.fromLTRB(4, 4, 4, 4),
                               child: Text(
                                 zh ? '单文件导入' : 'Standalone Clips',
                                 style: const TextStyle(
-                                  fontSize: 12,
+                                  fontSize: UiTokens.fsXs,
                                   fontWeight: FontWeight.w700,
-                                  color: Color(0xFF8B95A5),
+                                  color: UiTokens.textMuted,
                                 ),
                               ),
                             ),
                           for (final clipIdx in standalone)
                             Padding(
-                              padding: const EdgeInsets.only(bottom: 6),
+                              padding: const EdgeInsets.only(bottom: 4),
                               child: _buildStandaloneCard(clipIdx, zh),
                             ),
                         ],
                       ],
                     ),
             ),
-
             Material(
-              color: const Color(0xFF161A22),
+              color: UiTokens.bgPanel,
               child: DecoratedBox(
                 decoration: const BoxDecoration(
-                  border: Border(top: BorderSide(color: Color(0xFF262C38))),
+                  border: Border(top: BorderSide(color: UiTokens.borderSubtle)),
                 ),
                 child: ExpansionTile(
                   tilePadding: const EdgeInsets.symmetric(horizontal: 12),
-                  childrenPadding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+                  childrenPadding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
                   dense: true,
                   title: Text(
                     zh ? '内置样片与伪影图鉴' : 'Demos & Artifact Guide',
-                    style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                    style: const TextStyle(
+                      fontSize: UiTokens.fsXs,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                   children: [
                     if (controller.sampleDataDir.isNotEmpty)
                       Padding(
-                        padding: const EdgeInsets.only(bottom: 6),
+                        padding: const EdgeInsets.only(bottom: 4),
                         child: OutlinedButton.icon(
                           key: const Key('btn_load_full_sample_tree'),
-                          onPressed: () => controller.importFolderTree(controller.sampleDataDir),
+                          onPressed: () =>
+                              controller.importFolderTree(controller.sampleDataDir),
                           style: OutlinedButton.styleFrom(
                             minimumSize: const Size.fromHeight(30),
                           ),
                           icon: const Icon(Icons.account_tree_outlined, size: 14),
                           label: Text(
                             zh ? '一键载入全部样片目录树' : 'Load All Demo Clips',
-                            style: const TextStyle(fontSize: 12),
+                            style: const TextStyle(fontSize: UiTokens.fsXs),
                           ),
                         ),
                       ),
@@ -163,25 +174,28 @@ class MediaBinPanel extends StatelessWidget {
                       if (samplePath.isEmpty) return const SizedBox.shrink();
                       return InkWell(
                         onTap: () => controller.loadMedia(samplePath),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 5),
-                          child: Row(
-                            children: [
-                              const Icon(
-                                Icons.play_circle_outline,
-                                size: 15,
-                                color: Color(0xFF38BDF8),
-                              ),
-                              const SizedBox(width: 6),
-                              Expanded(
-                                child: Text(
-                                  pb.title(zh),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(fontSize: 12),
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(minHeight: 28),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            child: Row(
+                              children: [
+                                const Icon(
+                                  Icons.play_circle_outline,
+                                  size: 15,
+                                  color: UiTokens.accent,
                                 ),
-                              ),
-                            ],
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    pb.title(zh),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: UiTokens.fsXs),
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       );
@@ -191,14 +205,10 @@ class MediaBinPanel extends StatelessWidget {
                       alignment: Alignment.centerLeft,
                       child: TextButton.icon(
                         onPressed: () => showArtifactGuideDialog(context, zh: zh),
-                        style: TextButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                          minimumSize: Size.zero,
-                        ),
                         icon: const Icon(Icons.help_outline, size: 14),
                         label: Text(
                           zh ? '常见伪影排雷图鉴' : 'Artifact Reference Guide',
-                          style: const TextStyle(fontSize: 12),
+                          style: const TextStyle(fontSize: UiTokens.fsXs),
                         ),
                       ),
                     ),
@@ -219,37 +229,49 @@ class MediaBinPanel extends StatelessWidget {
       final widgets = <Widget>[
         InkWell(
           key: Key('tree_folder_${node.name}'),
-          borderRadius: BorderRadius.circular(4),
+          borderRadius: BorderRadius.circular(UiTokens.rSm),
           onTap: () => controller.toggleFolderExpanded(node.path),
-          child: Padding(
-            padding: EdgeInsets.fromLTRB(4 + indent, 5, 4, 5),
-            child: Row(
-              children: [
-                Icon(
-                  expanded ? Icons.keyboard_arrow_down : Icons.keyboard_arrow_right,
-                  size: 16,
-                  color: const Color(0xFF94A3B8),
-                ),
-                const SizedBox(width: 2),
-                Icon(
-                  expanded ? Icons.folder_open : Icons.folder_outlined,
-                  size: 15,
-                  color: const Color(0xFF38BDF8),
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    node.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 28),
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(4 + indent, 6, 4, 6),
+              child: Row(
+                children: [
+                  Icon(
+                    expanded ? Icons.keyboard_arrow_down : Icons.keyboard_arrow_right,
+                    size: 16,
+                    color: UiTokens.textMuted,
                   ),
-                ),
-                Text(
-                  '${node.totalSelectableCount}',
-                  style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
-                ),
-              ],
+                  const SizedBox(width: 4),
+                  Icon(
+                    expanded ? Icons.folder_open : Icons.folder_outlined,
+                    size: 15,
+                    color: UiTokens.accent,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Tooltip(
+                      message: node.name,
+                      child: Text(
+                        node.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: UiTokens.fsXs,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ),
+                  Text(
+                    '${node.totalSelectableCount}',
+                    style: const TextStyle(
+                      fontSize: UiTokens.fsXs,
+                      color: UiTokens.textMuted,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -272,22 +294,26 @@ class MediaBinPanel extends StatelessWidget {
         ? Icons.burst_mode_outlined
         : (node.isVideoFile ? Icons.videocam_outlined : Icons.image_outlined);
     final topCls = tr?.diagnostics.topClassesDisplay(zh) ?? const <String>[];
+    final displayTitle = isSeq
+        ? (zh
+            ? '${node.name} (${node.sequenceFrameCount}帧)'
+            : '${node.name} (${node.sequenceFrameCount}f)')
+        : node.name;
 
     return [
       Padding(
-        padding: EdgeInsets.only(left: indent, bottom: 3),
+        padding: EdgeInsets.only(left: indent, bottom: 4),
         child: InkWell(
           key: Key('tree_media_${node.name}'),
-          borderRadius: BorderRadius.circular(5),
+          borderRadius: BorderRadius.circular(UiTokens.rMd),
           onTap: () => controller.loadMedia(node.path),
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 6),
+            constraints: const BoxConstraints(minHeight: 32),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
             decoration: BoxDecoration(
-              color: isActive ? const Color(0xFF17283A) : const Color(0xFF151922),
-              borderRadius: BorderRadius.circular(5),
-              border: Border.all(
-                color: isActive ? const Color(0xFF38BDF8) : const Color(0xFF222834),
-              ),
+              color: isActive ? UiTokens.bgAccentSubtle : UiTokens.bgElevated,
+              borderRadius: BorderRadius.circular(UiTokens.rMd),
+              border: isActive ? Border.all(color: UiTokens.borderActive) : null,
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -297,30 +323,29 @@ class MediaBinPanel extends StatelessWidget {
                     Icon(
                       icon,
                       size: 15,
-                      color: isActive ? const Color(0xFF38BDF8) : const Color(0xFF8B95A5),
+                      color: isActive ? UiTokens.accent : UiTokens.textMuted,
                     ),
                     const SizedBox(width: 6),
                     Expanded(
-                      child: Text(
-                        isSeq
-                            ? (zh
-                                ? '${node.name} (${node.sequenceFrameCount}帧序列)'
-                                : '${node.name} (${node.sequenceFrameCount}f seq)')
-                            : node.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: isActive ? FontWeight.w700 : FontWeight.w500,
-                          color: isActive ? const Color(0xFFE0F2FE) : const Color(0xFFCBD5E1),
+                      child: Tooltip(
+                        message: displayTitle,
+                        child: Text(
+                          displayTitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: UiTokens.fsXs,
+                            fontWeight: isActive ? FontWeight.w700 : FontWeight.w500,
+                            color: isActive ? UiTokens.textPrimary : UiTokens.textSecondary,
+                          ),
                         ),
                       ),
                     ),
                     if (isRendering) ...[
                       const SizedBox(width: 4),
                       const SizedBox(
-                        width: 11,
-                        height: 11,
+                        width: 12,
+                        height: 12,
                         child: CircularProgressIndicator(strokeWidth: 1.8),
                       ),
                     ],
@@ -330,7 +355,7 @@ class MediaBinPanel extends StatelessWidget {
                   const SizedBox(height: 4),
                   Wrap(
                     spacing: 4,
-                    runSpacing: 3,
+                    runSpacing: 4,
                     children: [
                       if (isRendering)
                         _MiniBadge(
@@ -385,16 +410,14 @@ class MediaBinPanel extends StatelessWidget {
 
     return InkWell(
       key: Key('clip_item_$index'),
-      borderRadius: BorderRadius.circular(5),
+      borderRadius: BorderRadius.circular(UiTokens.rMd),
       onTap: () => controller.selectClip(index),
       child: Container(
         padding: const EdgeInsets.all(8),
         decoration: BoxDecoration(
-          color: active ? const Color(0xFF1A2634) : const Color(0xFF161A22),
-          borderRadius: BorderRadius.circular(5),
-          border: Border.all(
-            color: active ? const Color(0xFF38BDF8) : const Color(0xFF262C38),
-          ),
+          color: active ? UiTokens.bgAccentSubtle : UiTokens.bgElevated,
+          borderRadius: BorderRadius.circular(UiTokens.rMd),
+          border: active ? Border.all(color: UiTokens.borderActive) : null,
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -403,16 +426,15 @@ class MediaBinPanel extends StatelessWidget {
               children: [
                 Container(
                   width: 48,
-                  height: 34,
+                  height: 32,
                   decoration: BoxDecoration(
-                    color: const Color(0xFF090B0E),
-                    borderRadius: BorderRadius.circular(3),
-                    border: Border.all(color: const Color(0xFF2B3240)),
+                    color: UiTokens.bgCanvas,
+                    borderRadius: BorderRadius.circular(UiTokens.rSm),
                   ),
                   clipBehavior: Clip.antiAlias,
                   child: (thumb.isNotEmpty && File(thumb).existsSync())
                       ? Image.file(File(thumb), fit: BoxFit.cover)
-                      : const Icon(Icons.movie_outlined, size: 16, color: Color(0xFF64748B)),
+                      : const Icon(Icons.movie_outlined, size: 16, color: UiTokens.textMuted),
                 ),
                 const SizedBox(width: 8),
                 Expanded(
@@ -423,7 +445,10 @@ class MediaBinPanel extends StatelessWidget {
                         item.fileName,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                        style: const TextStyle(
+                          fontSize: UiTokens.fsXs,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                       const SizedBox(height: 2),
                       Text(
@@ -433,7 +458,10 @@ class MediaBinPanel extends StatelessWidget {
                                 : (zh ? '已就绪' : 'Ready'))
                             : '${tr.width}x${tr.height}${tr.mediaType == "video" ? " · ${tr.durationSec.toStringAsFixed(1)}s" : ""}',
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 12, color: Color(0xFF8B95A5)),
+                        style: const TextStyle(
+                          fontSize: UiTokens.fsXs,
+                          color: UiTokens.textMuted,
+                        ),
                       ),
                     ],
                   ),
@@ -492,16 +520,16 @@ class _MiniBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       decoration: BoxDecoration(
-        color: accent ? const Color(0xFF122C3D) : const Color(0xFF202632),
-        borderRadius: BorderRadius.circular(3),
+        color: accent ? UiTokens.bgAccentSubtle : UiTokens.bgPanel,
+        borderRadius: BorderRadius.circular(UiTokens.rSm),
       ),
       child: Text(
         text,
         style: TextStyle(
-          fontSize: 12,
-          color: accent ? const Color(0xFF7DD3FC) : const Color(0xFFB0B8C5),
+          fontSize: UiTokens.fsXs,
+          color: accent ? UiTokens.accentBright : UiTokens.textSecondary,
         ),
       ),
     );

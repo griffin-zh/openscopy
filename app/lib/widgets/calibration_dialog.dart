@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../models/calibration_profile.dart';
 import '../state/workbench_controller.dart';
+import '../theme/ui_tokens.dart';
 
 class CalibrationDialog extends StatefulWidget {
   const CalibrationDialog({
@@ -65,10 +66,10 @@ class _CalibrationDialogState extends State<CalibrationDialog> {
     final fromRuler = (widget.initialMeasuredPx ?? c.rulerDistancePx) > 1.0;
 
     return AlertDialog(
-      backgroundColor: const Color(0xFF161A22),
+      backgroundColor: UiTokens.bgPanel,
       title: Text(
         zh ? '物镜物理标定与诚实比例尺' : 'Physical Objective Calibration & Honest Scale Bar',
-        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+        style: const TextStyle(fontSize: UiTokens.fsLg, fontWeight: FontWeight.w700),
       ),
       content: SizedBox(
         width: 560,
@@ -78,11 +79,10 @@ class _CalibrationDialogState extends State<CalibrationDialog> {
             mainAxisSize: MainAxisSize.min,
             children: [
               Container(
-                padding: const EdgeInsets.all(10),
+                padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF1D2430),
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: const Color(0xFF2C3647)),
+                  color: UiTokens.bgElevated,
+                  borderRadius: BorderRadius.circular(UiTokens.rMd),
                 ),
                 child: Text(
                   fromRuler
@@ -92,15 +92,19 @@ class _CalibrationDialogState extends State<CalibrationDialog> {
                       : (zh
                           ? '提示：可在主视口开启顶栏「画布标尺」直接在测微台尺画面上拉线，自动获取像素距离，无需人工估算。未标定时系统绝不虚构微米数。'
                           : 'Tip: enable Canvas Ruler in the viewport toolbar to drag across a stage micrometer image directly. OpenScopy never fabricates micrometer bars when uncalibrated.'),
-                  style: const TextStyle(fontSize: 12.5, color: Color(0xFFCBD5E1), height: 1.45),
+                  style: const TextStyle(
+                    fontSize: UiTokens.fsSm,
+                    color: UiTokens.textSecondary,
+                    height: 1.45,
+                  ),
                 ),
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 12),
               Text(
                 zh ? '已保存标定档案' : 'Saved Calibration Profiles',
-                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                style: const TextStyle(fontSize: UiTokens.fsSm, fontWeight: FontWeight.w700),
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: 4),
               ...c.profiles.map((p) {
                 final selected = p.id == c.activeProfile.id;
                 return ListTile(
@@ -111,18 +115,19 @@ class _CalibrationDialogState extends State<CalibrationDialog> {
                     selected ? Icons.radio_button_checked : Icons.radio_button_unchecked,
                     size: 18,
                   ),
-                  title: Text(p.displayName(zh), style: const TextStyle(fontSize: 13)),
+                  title: Text(p.displayName(zh), style: const TextStyle(fontSize: UiTokens.fsSm)),
                   subtitle: Text(
                     p.isCalibrated
                         ? (zh
                             ? '${p.umPerPixel.toStringAsFixed(4)} µm/px (基准宽 ${p.refWidth} px) · ${p.objectiveLabel}'
                             : '${p.umPerPixel.toStringAsFixed(4)} µm/px (ref width ${p.refWidth} px) · ${p.objectiveLabel}')
                         : (zh ? '安全隐藏微米比例尺' : 'Suppresses uncalibrated micrometer scale bar'),
-                    style: const TextStyle(fontSize: 12),
+                    style: const TextStyle(fontSize: UiTokens.fsXs),
                   ),
                   trailing: p.id == CalibrationProfile.uncalibrated.id
                       ? null
                       : IconButton(
+                          tooltip: zh ? '删除标定档案' : 'Delete calibration profile',
                           icon: const Icon(Icons.delete_outline, size: 18),
                           onPressed: () {
                             c.deleteCalibrationProfile(p.id);
@@ -135,19 +140,19 @@ class _CalibrationDialogState extends State<CalibrationDialog> {
                   },
                 );
               }),
-              const Divider(height: 24, color: Color(0xFF262C38)),
+              const Divider(height: 24, color: UiTokens.borderSubtle),
               Text(
                 zh ? '新建两点标定档案' : 'Create 2-Point Calibration Profile',
-                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                style: const TextStyle(fontSize: UiTokens.fsSm, fontWeight: FontWeight.w700),
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 8),
               Row(
                 children: [
                   Expanded(
                     child: TextField(
                       key: const Key('cal_name_input'),
                       controller: _nameCtrl,
-                      style: const TextStyle(fontSize: 13),
+                      style: const TextStyle(fontSize: UiTokens.fsSm),
                       decoration: InputDecoration(
                         labelText: zh ? '档案名称' : 'Profile Name',
                         border: const OutlineInputBorder(),
@@ -155,11 +160,11 @@ class _CalibrationDialogState extends State<CalibrationDialog> {
                       ),
                     ),
                   ),
-                  const SizedBox(width: 10),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: TextField(
                       controller: _objCtrl,
-                      style: const TextStyle(fontSize: 13),
+                      style: const TextStyle(fontSize: UiTokens.fsSm),
                       decoration: InputDecoration(
                         labelText: zh ? '物镜倍率' : 'Objective',
                         border: const OutlineInputBorder(),
@@ -167,11 +172,11 @@ class _CalibrationDialogState extends State<CalibrationDialog> {
                       ),
                     ),
                   ),
-                  const SizedBox(width: 10),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: TextField(
                       controller: _illumCtrl,
-                      style: const TextStyle(fontSize: 13),
+                      style: const TextStyle(fontSize: UiTokens.fsSm),
                       decoration: InputDecoration(
                         labelText: zh ? '照明光路' : 'Illumination',
                         border: const OutlineInputBorder(),
@@ -181,7 +186,7 @@ class _CalibrationDialogState extends State<CalibrationDialog> {
                   ),
                 ],
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 8),
               Row(
                 children: [
                   Expanded(
@@ -189,7 +194,7 @@ class _CalibrationDialogState extends State<CalibrationDialog> {
                       key: const Key('cal_um_input'),
                       controller: _knownUmCtrl,
                       onChanged: (_) => setState(() {}),
-                      style: const TextStyle(fontSize: 13),
+                      style: const TextStyle(fontSize: UiTokens.fsSm),
                       decoration: InputDecoration(
                         labelText: zh ? '已知物理长度 (µm)' : 'Known Physical Length (µm)',
                         border: const OutlineInputBorder(),
@@ -197,13 +202,13 @@ class _CalibrationDialogState extends State<CalibrationDialog> {
                       ),
                     ),
                   ),
-                  const SizedBox(width: 10),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: TextField(
                       key: const Key('cal_px_input'),
                       controller: _measuredPxCtrl,
                       onChanged: (_) => setState(() {}),
-                      style: const TextStyle(fontSize: 13),
+                      style: const TextStyle(fontSize: UiTokens.fsSm),
                       decoration: InputDecoration(
                         labelText: zh ? '画布实测像素距离 (px)' : 'Measured Pixel Distance (px)',
                         border: const OutlineInputBorder(),
@@ -213,7 +218,7 @@ class _CalibrationDialogState extends State<CalibrationDialog> {
                   ),
                 ],
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 8),
               Text(
                 _computedUmPerPx > 0
                     ? (zh
@@ -222,7 +227,7 @@ class _CalibrationDialogState extends State<CalibrationDialog> {
                         : 'Scale factor: ${_computedUmPerPx.toStringAsFixed(4)} µm/px'
                             '${previewCalc.valid ? " · Bar preview: ${previewCalc.barUm.toStringAsFixed(0)} µm = ${previewCalc.barPixels} px" : ""}')
                     : (zh ? '请输入正数以计算物理换算系数' : 'Enter positive numbers to compute µm/px'),
-                style: const TextStyle(fontSize: 12.5, color: Color(0xFF38BDF8)),
+                style: const TextStyle(fontSize: UiTokens.fsXs, color: UiTokens.accentBright),
               ),
             ],
           ),

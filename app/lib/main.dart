@@ -7,6 +7,7 @@ import 'package:media_kit/media_kit.dart';
 import 'ffi/openscopy_engine.dart';
 import 'l10n/app_strings.dart';
 import 'state/workbench_controller.dart';
+import 'theme/ui_tokens.dart';
 import 'widgets/advisor_panel.dart';
 import 'widgets/calibration_dialog.dart';
 import 'widgets/comparison_viewer.dart';
@@ -51,20 +52,10 @@ class OpenScopyStudioApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = ColorScheme.fromSeed(
-      seedColor: const Color(0xFF0284C7),
-      brightness: Brightness.dark,
-      surface: const Color(0xFF11141A),
-    );
     return MaterialApp(
       title: 'OpenScopy Studio',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        useMaterial3: true,
-        colorScheme: scheme,
-        scaffoldBackgroundColor: const Color(0xFF0C0E12),
-        fontFamilyFallback: const ['Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', 'Noto Sans CJK SC'],
-      ),
+      theme: UiTokens.buildDarkTheme(),
       home: WorkbenchScreen(
         controller: controller,
         enableEmbeddedVideoPlayer: enableEmbeddedVideoPlayer,
@@ -142,6 +133,13 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
         final hasMedia = c.hasActiveSelection;
         final showSidebar =
             c.showMediaBin && (c.clips.isNotEmpty || c.folderTrees.isNotEmpty || hasMedia);
+        final winWidth = MediaQuery.sizeOf(context).width;
+        final compactDesktop = winWidth < 1360;
+        final leftBinWidth = compactDesktop ? 200.0 : 228.0;
+        final rightPanelWidth = compactDesktop
+            ? (c.isProMode ? 316.0 : 304.0)
+            : (c.isProMode ? 344.0 : 332.0);
+
         return DropTarget(
           onDragEntered: (_) => setState(() => _dragging = true),
           onDragExited: (_) => setState(() => _dragging = false),
@@ -153,169 +151,166 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
           },
           child: Scaffold(
             appBar: PreferredSize(
-              preferredSize: const Size.fromHeight(44),
+              preferredSize: const Size.fromHeight(40),
               child: Container(
-                height: 44,
+                height: 40,
                 padding: const EdgeInsets.symmetric(horizontal: 12),
                 decoration: const BoxDecoration(
-                  color: Color(0xFF141820),
-                  border: Border(bottom: BorderSide(color: Color(0xFF262C38))),
+                  color: UiTokens.bgPanel,
+                  border: Border(bottom: BorderSide(color: UiTokens.borderSubtle)),
                 ),
                 child: LayoutBuilder(
-                  builder: (context, barConstraints) => SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(minWidth: barConstraints.maxWidth),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              IconButton(
-                                key: const Key('btn_toggle_bin'),
-                                tooltip: zh
-                                    ? (c.showMediaBin ? '收起素材列表' : '展开素材列表')
-                                    : (c.showMediaBin ? 'Hide Media Bin' : 'Show Media Bin'),
-                                onPressed: c.toggleMediaBin,
-                                icon: Icon(
-                                  c.showMediaBin ? Icons.view_sidebar : Icons.view_sidebar_outlined,
-                                  size: 18,
+                  builder: (context, barConstraints) {
+                    final scale = MediaQuery.textScalerOf(context).scale(1.0);
+                    final tightBar = barConstraints.maxWidth < 1180 || scale > 1.05;
+                    return SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(minWidth: barConstraints.maxWidth),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  key: const Key('btn_toggle_bin'),
+                                  tooltip: zh
+                                      ? (c.showMediaBin ? '收起素材列表' : '展开素材列表')
+                                      : (c.showMediaBin ? 'Hide Media Bin' : 'Show Media Bin'),
+                                  onPressed: c.toggleMediaBin,
+                                  icon: Icon(
+                                    c.showMediaBin
+                                        ? Icons.view_sidebar
+                                        : Icons.view_sidebar_outlined,
+                                    size: 18,
+                                  ),
+                                  visualDensity: VisualDensity.compact,
                                 ),
-                                visualDensity: VisualDensity.compact,
-                              ),
-                              const SizedBox(width: 4),
-                              Container(
-                                width: 8,
-                                height: 8,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  color: c.engine.isAvailable
-                                      ? const Color(0xFF22C55E)
-                                      : const Color(0xFFEF4444),
+                                const SizedBox(width: 4),
+                                Container(
+                                  width: 8,
+                                  height: 8,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: c.engine.isAvailable
+                                        ? UiTokens.success
+                                        : UiTokens.dangerStrong,
+                                  ),
                                 ),
-                              ),
-                              const SizedBox(width: 8),
-                              const Text(
-                                'OpenScopy Studio',
-                                style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
-                              ),
-                              const SizedBox(width: 12),
-                              SegmentedButton<WorkspaceTab>(
-                                key: const Key('top_workspace_switcher'),
-                                showSelectedIcon: false,
-                                style: const ButtonStyle(visualDensity: VisualDensity.compact),
-                                segments: [
-                                  ButtonSegment(
-                                    value: WorkspaceTab.guided,
-                                    icon: const Icon(Icons.auto_fix_high, size: 15),
-                                    label: Text(
-                                      zh ? '智能引导' : 'Guided',
-                                      style: const TextStyle(fontSize: 12),
+                                const SizedBox(width: 8),
+                                const Text(
+                                  'OpenScopy Studio',
+                                  style: TextStyle(
+                                    fontSize: UiTokens.fsMd,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                SegmentedButton<WorkspaceTab>(
+                                  key: const Key('top_workspace_switcher'),
+                                  showSelectedIcon: false,
+                                  segments: [
+                                    ButtonSegment(
+                                      value: WorkspaceTab.guided,
+                                      icon: const Icon(Icons.auto_fix_high, size: 15),
+                                      label: Text(
+                                        zh ? '智能引导' : 'Guided',
+                                        style: const TextStyle(fontSize: UiTokens.fsXs),
+                                      ),
+                                    ),
+                                    ButtonSegment(
+                                      value: WorkspaceTab.proPipeline,
+                                      icon: const Icon(Icons.tune, size: 15),
+                                      label: Text(
+                                        zh ? '专业管线 (Micro-ISP)' : 'Pro (Micro-ISP)',
+                                        style: const TextStyle(fontSize: UiTokens.fsXs),
+                                      ),
+                                    ),
+                                  ],
+                                  selected: {c.workspaceTab},
+                                  onSelectionChanged: (s) => c.setWorkspaceTab(s.first),
+                                ),
+                                const SizedBox(width: 8),
+                                OutlinedButton.icon(
+                                  onPressed: _pickMediaFile,
+                                  icon: const Icon(Icons.add, size: 15),
+                                  label: Text(
+                                    zh ? '导入素材' : (tightBar ? 'File' : 'Open File'),
+                                    style: const TextStyle(fontSize: UiTokens.fsXs),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                OutlinedButton.icon(
+                                  key: const Key('btn_pick_folder_tree'),
+                                  onPressed: _pickFolderTree,
+                                  icon: const Icon(Icons.account_tree_outlined, size: 15),
+                                  label: Text(
+                                    zh ? '导入目录树' : (tightBar ? 'Folder' : 'Open Folder'),
+                                    style: const TextStyle(fontSize: UiTokens.fsXs),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(width: 12),
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                OutlinedButton.icon(
+                                  key: const Key('btn_calibration'),
+                                  onPressed: () => _openCalibration(),
+                                  icon: Icon(
+                                    Icons.straighten,
+                                    size: 15,
+                                    color: c.activeProfile.isCalibrated
+                                        ? UiTokens.accent
+                                        : UiTokens.warning,
+                                  ),
+                                  label: Text(
+                                    c.activeProfile.isCalibrated
+                                        ? (zh
+                                            ? '已标定: ${c.activeProfile.displayName(true)}'
+                                            : 'Calibrated: ${c.activeProfile.displayName(false)}')
+                                        : (tightBar
+                                            ? (zh ? '未标定 (µm)' : 'Calibrate')
+                                            : (zh ? '未标定（点此标定）' : 'Calibrate (µm)')),
+                                    style: const TextStyle(fontSize: UiTokens.fsXs),
+                                  ),
+                                ),
+                                const SizedBox(width: 4),
+                                IconButton(
+                                  tooltip: zh
+                                      ? '配置本地 V5 ONNX 模型包目录'
+                                      : 'Configure optional local ONNX model package folder',
+                                  onPressed: _pickModelDir,
+                                  icon: Icon(
+                                    Icons.memory,
+                                    size: 18,
+                                    color: c.modelDir.isNotEmpty
+                                        ? UiTokens.accent
+                                        : UiTokens.textMuted,
+                                  ),
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                                const SizedBox(width: 4),
+                                OutlinedButton(
+                                  key: const Key('btn_toggle_locale'),
+                                  onPressed: c.toggleLocale,
+                                  child: Text(
+                                    zh ? 'EN' : '中文',
+                                    style: const TextStyle(
+                                      fontSize: UiTokens.fsXs,
+                                      fontWeight: FontWeight.w700,
                                     ),
                                   ),
-                                  ButtonSegment(
-                                    value: WorkspaceTab.proPipeline,
-                                    icon: const Icon(Icons.tune, size: 15),
-                                    label: Text(
-                                      zh ? '专业管线 (Micro-ISP)' : 'Pro (Micro-ISP)',
-                                      style: const TextStyle(fontSize: 12),
-                                    ),
-                                  ),
-                                ],
-                                selected: {c.workspaceTab},
-                                onSelectionChanged: (s) => c.setWorkspaceTab(s.first),
-                              ),
-                              const SizedBox(width: 10),
-                              OutlinedButton.icon(
-                                onPressed: _pickMediaFile,
-                                style: OutlinedButton.styleFrom(
-                                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
-                                  minimumSize: Size.zero,
                                 ),
-                                icon: const Icon(Icons.add, size: 15),
-                                label: Text(
-                                  zh ? '导入素材' : 'Open File',
-                                  style: const TextStyle(fontSize: 12),
-                                ),
-                              ),
-                              const SizedBox(width: 6),
-                              OutlinedButton.icon(
-                                key: const Key('btn_pick_folder_tree'),
-                                onPressed: _pickFolderTree,
-                                style: OutlinedButton.styleFrom(
-                                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
-                                  minimumSize: Size.zero,
-                                ),
-                                icon: const Icon(Icons.account_tree_outlined, size: 15),
-                                label: Text(
-                                  zh ? '导入目录树' : 'Open Folder',
-                                  style: const TextStyle(fontSize: 12),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(width: 12),
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              OutlinedButton.icon(
-                                key: const Key('btn_calibration'),
-                                onPressed: () => _openCalibration(),
-                                style: OutlinedButton.styleFrom(
-                                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
-                                  minimumSize: Size.zero,
-                                ),
-                                icon: Icon(
-                                  Icons.straighten,
-                                  size: 15,
-                                  color: c.activeProfile.isCalibrated
-                                      ? const Color(0xFF38BDF8)
-                                      : const Color(0xFFFBBF24),
-                                ),
-                                label: Text(
-                                  c.activeProfile.isCalibrated
-                                      ? (zh
-                                          ? '已标定: ${c.activeProfile.displayName(true)}'
-                                          : 'Calibrated: ${c.activeProfile.displayName(false)}')
-                                      : (zh ? '未标定（拉线或点此标定）' : 'Calibrate (µm)'),
-                                  style: const TextStyle(fontSize: 12),
-                                ),
-                              ),
-                              const SizedBox(width: 4),
-                              IconButton(
-                                tooltip: zh
-                                    ? '配置本地 V5 ONNX 模型包目录'
-                                    : 'Configure optional local ONNX model package folder',
-                                onPressed: _pickModelDir,
-                                icon: Icon(
-                                  Icons.memory,
-                                  size: 18,
-                                  color: c.modelDir.isNotEmpty
-                                      ? const Color(0xFF38BDF8)
-                                      : const Color(0xFF64748B),
-                                ),
-                                visualDensity: VisualDensity.compact,
-                              ),
-                              const SizedBox(width: 4),
-                              OutlinedButton(
-                                key: const Key('btn_toggle_locale'),
-                                onPressed: c.toggleLocale,
-                                style: OutlinedButton.styleFrom(
-                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                                  minimumSize: Size.zero,
-                                ),
-                                child: Text(
-                                  zh ? 'EN' : '中文',
-                                  style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
+                              ],
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                  ),
+                    );
+                  },
                 ),
               ),
             ),
@@ -326,11 +321,14 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
                     if (c.errorMessage.isNotEmpty)
                       Container(
                         width: double.infinity,
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-                        color: const Color(0xFF451A1A),
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                        color: UiTokens.bgDangerSubtle,
                         child: Text(
                           c.errorMessage,
-                          style: const TextStyle(color: Color(0xFFFECACA), fontSize: 12.5),
+                          style: const TextStyle(
+                            color: UiTokens.danger,
+                            fontSize: UiTokens.fsSm,
+                          ),
                         ),
                       ),
                     if (hasMedia && c.isProMode) ProPipelineNodeStrip(controller: c),
@@ -339,7 +337,7 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
                         children: [
                           if (showSidebar)
                             SizedBox(
-                              width: 236,
+                              width: leftBinWidth,
                               child: MediaBinPanel(
                                 controller: c,
                                 onPickMediaFile: _pickMediaFile,
@@ -362,12 +360,14 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
                           ),
                           if (hasMedia)
                             SizedBox(
-                              width: c.isProMode ? 356 : 340,
+                              width: rightPanelWidth,
                               child: Material(
-                                color: const Color(0xFF11141A),
+                                color: UiTokens.bgPanel,
                                 child: DecoratedBox(
                                   decoration: const BoxDecoration(
-                                    border: Border(left: BorderSide(color: Color(0xFF262C38))),
+                                    border: Border(
+                                      left: BorderSide(color: UiTokens.borderSubtle),
+                                    ),
                                   ),
                                   child: c.isProMode
                                       ? ProCameraRawPanel(
@@ -395,16 +395,16 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
                   ),
                 if (_dragging)
                   Container(
-                    color: const Color(0xB309131C),
+                    color: UiTokens.bgScrim,
                     child: Center(
                       child: Text(
                         zh
                             ? '松开鼠标即可导入工作台并自动编排处理管线'
                             : 'Drop media here to import and auto-plan processing pipeline',
                         style: const TextStyle(
-                          fontSize: 18,
+                          fontSize: UiTokens.fsXl,
                           fontWeight: FontWeight.w700,
-                          color: Color(0xFF7DD3FC),
+                          color: UiTokens.accentBright,
                         ),
                       ),
                     ),

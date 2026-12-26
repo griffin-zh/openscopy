@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../state/workbench_controller.dart';
+import '../theme/ui_tokens.dart';
+import 'home_playbook_view.dart';
 import 'render_progress_card.dart';
 
 class AdvisorPanel extends StatelessWidget {
@@ -23,40 +25,47 @@ class AdvisorPanel extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Container(
-            height: 38,
+            height: 36,
             padding: const EdgeInsets.symmetric(horizontal: 12),
-            decoration: const BoxDecoration(
-              color: Color(0xFF161A22),
-              border: Border(bottom: BorderSide(color: Color(0xFF262C38))),
-            ),
+            color: UiTokens.bgPanel,
             child: Align(
               alignment: Alignment.centerLeft,
               child: Text(
-                zh ? '智能诊断与推荐方案' : 'Auto Diagnosis & Guided Plan',
-                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                zh ? '智能引导' : 'Guided',
+                style: const TextStyle(fontSize: UiTokens.fsSm, fontWeight: FontWeight.w700),
               ),
             ),
           ),
           if (c.triageRunning) const LinearProgressIndicator(minHeight: 2),
           if (c.busy) RenderProgressCard(controller: c),
           Padding(
-            padding: const EdgeInsets.all(14),
+            padding: const EdgeInsets.all(12),
             child: Container(
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: const Color(0xFF151C26),
-                borderRadius: BorderRadius.circular(6),
-                border: Border.all(color: const Color(0xFF29384B)),
+                color: UiTokens.bgElevated,
+                borderRadius: BorderRadius.circular(UiTokens.rMd),
               ),
-              child: Text(
-                c.triageRunning
-                    ? (zh
-                        ? '正在后台静默分析光学模式与扫焦特征（视频已即时开播并启用实时物种识别，可随时在左侧目录树继续切换视频）...'
-                        : 'Analyzing optical modality and Z-sweep profile in background (playback stays live; feel free to switch clips anytime)...')
-                    : (zh
-                        ? '选择左侧素材即可自动生成推荐处理步骤。'
-                        : 'Select a clip on the left to automatically generate a processing plan.'),
-                style: const TextStyle(fontSize: 12.5, height: 1.45, color: Color(0xFFCBD5E1)),
+              child: Row(
+                children: [
+                  Icon(
+                    c.triageRunning ? Icons.radar : Icons.touch_app_outlined,
+                    size: 16,
+                    color: UiTokens.accent,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      c.triageRunning
+                          ? (zh ? '光学特征分析中…' : 'Analyzing optics...')
+                          : (zh ? '点选左侧素材自动编排' : 'Select a clip to auto-plan'),
+                      style: const TextStyle(
+                        fontSize: UiTokens.fsXs,
+                        color: UiTokens.textSecondary,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
@@ -65,43 +74,36 @@ class AdvisorPanel extends StatelessWidget {
     }
 
     final nonCalWarnings = rep.warnings.where((w) => w.code != 'uncalibrated').toList();
-    final orderedSteps = c.activeOrderedStepLabels;
     final isStaticOut = c.currentPlanProducesStaticImage;
     final isVideo = rep.mediaType == 'video';
     final isSeq = rep.mediaType == 'image_sequence';
     final recMode = c.recommendedReconMode;
     final isManualOverride = c.stage2ReconMode != recMode;
     final topCls = rep.diagnostics.topClassesDisplay(zh);
+    final flowChips = _buildActiveFlowChips(c, zh, isStaticOut);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Container(
-          height: 38,
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          decoration: const BoxDecoration(
-            color: Color(0xFF161A22),
-            border: Border(bottom: BorderSide(color: Color(0xFF262C38))),
-          ),
+          height: 34,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          color: UiTokens.bgPanel,
           child: Row(
             children: [
               Expanded(
                 child: Text(
-                  zh ? '智能诊断与推荐方案' : 'Auto Diagnosis & Guided Plan',
+                  zh ? '智能引导' : 'Guided',
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                  style: const TextStyle(fontSize: UiTokens.fsSm, fontWeight: FontWeight.w700),
                 ),
               ),
               TextButton(
                 key: const Key('btn_switch_to_pro'),
                 onPressed: () => c.setWorkspaceTab(WorkspaceTab.proPipeline),
-                style: TextButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  minimumSize: Size.zero,
-                ),
                 child: Text(
-                  zh ? '专业调色台 →' : 'Pro Grading ->',
-                  style: const TextStyle(fontSize: 12),
+                  zh ? '专业调色 →' : 'Pro ->',
+                  style: const TextStyle(fontSize: UiTokens.fsXs),
                 ),
               ),
             ],
@@ -109,113 +111,162 @@ class AdvisorPanel extends StatelessWidget {
         ),
         if (c.triageRunning) const LinearProgressIndicator(minHeight: 2),
         if (c.busy) RenderProgressCard(controller: c),
-
         Expanded(
           child: ListView(
-            padding: const EdgeInsets.all(12),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             children: [
+              // 1. Visual Triage Card (icon badges + sharpness curve, zero prose paragraph)
               Container(
-                padding: const EdgeInsets.all(12),
+                padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF161D27),
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: const Color(0xFF2A394A)),
+                  color: UiTokens.bgElevated,
+                  borderRadius: BorderRadius.circular(UiTokens.rMd),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
                       children: [
-                        const Icon(Icons.bolt, size: 16, color: Color(0xFF38BDF8)),
+                        const Icon(Icons.bolt, size: 15, color: UiTokens.accent),
                         const SizedBox(width: 4),
                         Text(
-                          zh ? '素材自动诊断' : 'Media Triage',
-                          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                          zh ? '自动诊断' : 'Triage',
+                          style: const TextStyle(
+                            fontSize: UiTokens.fsSm,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
                         const Spacer(),
                         Text(
                           '${rep.elapsedMs.toStringAsFixed(0)} ms',
-                          style: const TextStyle(fontSize: 12, color: Color(0xFF8B95A5)),
+                          style: UiTokens.monoStyle(
+                            fontSize: UiTokens.fsXs,
+                            color: UiTokens.textMuted,
+                          ),
                         ),
                       ],
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      rep.summary(zh),
-                      style: const TextStyle(fontSize: 13, height: 1.45, color: Color(0xFFE2E8F0)),
                     ),
                     const SizedBox(height: 8),
                     Wrap(
                       spacing: 6,
                       runSpacing: 6,
                       children: [
-                        _Tag('${rep.width}x${rep.height}'),
-                        if (rep.mediaType == 'video')
-                          _Tag('${rep.durationSec.toStringAsFixed(1)}s · ${rep.fps.toStringAsFixed(0)}fps'),
+                        _IconTag(
+                          Icons.aspect_ratio,
+                          rep.mediaType == 'video'
+                              ? '${rep.width}×${rep.height} · ${rep.fps.toStringAsFixed(0)}fps'
+                              : '${rep.width}×${rep.height}',
+                        ),
                         if (rep.diagnostics.eyepieceDetected)
-                          _Tag(zh ? '检测到目镜黑圈' : 'Eyepiece Circle', highlight: true),
+                          _IconTag(
+                            Icons.vignette_outlined,
+                            zh ? '目镜黑圈' : 'Eyepiece',
+                            highlight: true,
+                          ),
                         if (rep.diagnostics.isDarkfield)
-                          _Tag(zh ? '暗场/偏振' : 'Darkfield/Polarized', highlight: true),
+                          _IconTag(
+                            Icons.contrast,
+                            zh ? '暗场' : 'Darkfield',
+                            highlight: true,
+                          ),
                         if (rep.diagnostics.isLowContrast)
-                          _Tag(zh ? '透明低对比' : 'Low Contrast', highlight: true),
+                          _IconTag(
+                            Icons.opacity,
+                            zh ? '低对比' : 'Low Contrast',
+                            highlight: true,
+                          ),
                         if (rep.pipelinePlan.reconMode == 'focus_stack' ||
                             rep.diagnostics.zSweepGain >= 1.25)
-                          _Tag(
+                          _IconTag(
+                            Icons.layers,
                             zh
                                 ? '扫焦 ${rep.diagnostics.zSweepGain.toStringAsFixed(2)}×'
-                                : 'Z-Sweep ${rep.diagnostics.zSweepGain.toStringAsFixed(2)}x',
+                                : 'Z ${rep.diagnostics.zSweepGain.toStringAsFixed(2)}x',
                             highlight: true,
                           ),
                         if (topCls.isNotEmpty)
-                          _Tag(
-                            zh ? 'AI初筛: ${topCls.join("/")}' : 'AI: ${topCls.join("/")}',
+                          _IconTag(
+                            Icons.center_focus_strong,
+                            topCls.take(2).join('/'),
                             highlight: true,
                           ),
                       ],
                     ),
+                    if (rep.sharpnessCurve.length >= 2) ...[
+                      const SizedBox(height: 6),
+                      Tooltip(
+                        message: zh ? '焦点清晰度随时间起伏曲线' : 'Focus sharpness profile over time',
+                        child: Container(
+                          height: 22,
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: UiTokens.bgPanel,
+                            borderRadius: BorderRadius.circular(UiTokens.rSm),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.timeline, size: 13, color: UiTokens.textMuted),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: CustomPaint(
+                                  size: const Size(double.infinity, 16),
+                                  painter: _MiniFocusCurvePainter(rep.sharpnessCurve),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                    if (nonCalWarnings.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      ...nonCalWarnings.map(
+                        (w) => Tooltip(
+                          message: w.tip(zh),
+                          child: Container(
+                            margin: const EdgeInsets.only(top: 2),
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: UiTokens.bgWarnSubtle,
+                              borderRadius: BorderRadius.circular(UiTokens.rSm),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(
+                                  Icons.warning_amber_rounded,
+                                  size: 14,
+                                  color: UiTokens.warning,
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    w.title(zh),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: UiTokens.fsXs,
+                                      color: UiTokens.warning,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),
+              const SizedBox(height: 6),
 
-              if (nonCalWarnings.isNotEmpty) ...[
-                const SizedBox(height: 10),
-                ...nonCalWarnings.map(
-                  (w) => Container(
-                    margin: const EdgeInsets.only(bottom: 8),
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF261E12),
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: const Color(0xFF6B4F1D)),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          w.title(zh),
-                          style: const TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w700,
-                            color: Color(0xFFFCD34D),
-                          ),
-                        ),
-                        const SizedBox(height: 3),
-                        Text(w.tip(zh), style: const TextStyle(fontSize: 12, height: 1.4)),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-
-              const SizedBox(height: 12),
-
+              // 2. Visual Mode Selector + Inline Animated Before/After GIF Preview
               Container(
                 key: const Key('guided_mode_selector_card'),
-                padding: const EdgeInsets.all(12),
+                padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF151921),
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: const Color(0xFF262C38)),
+                  color: UiTokens.bgElevated,
+                  borderRadius: BorderRadius.circular(UiTokens.rMd),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -224,27 +275,27 @@ class AdvisorPanel extends StatelessWidget {
                       children: [
                         Expanded(
                           child: Text(
-                            zh ? '处理模式（可随时手动切换）' : 'Processing Mode (Manual Override)',
+                            zh ? '模式' : 'Mode',
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                            style: const TextStyle(
+                              fontSize: UiTokens.fsSm,
+                              fontWeight: FontWeight.w700,
+                            ),
                           ),
                         ),
                         if (isManualOverride)
                           TextButton(
                             key: const Key('btn_guided_restore_rec'),
-                            onPressed: c.isActiveClipRendering ? null : c.resetToRecommendedPlan,
-                            style: TextButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                              minimumSize: Size.zero,
-                            ),
+                            onPressed:
+                                c.isActiveClipRendering ? null : c.resetToRecommendedPlan,
                             child: Text(
-                              zh ? '恢复推荐' : 'Reset Auto',
-                              style: const TextStyle(fontSize: 12),
+                              zh ? '恢复推荐' : 'Auto',
+                              style: const TextStyle(fontSize: UiTokens.fsXs),
                             ),
                           ),
                       ],
                     ),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 6),
                     Row(
                       children: [
                         Expanded(
@@ -252,20 +303,20 @@ class AdvisorPanel extends StatelessWidget {
                             key: const Key('guided_mode_enhance'),
                             icon: Icons.auto_fix_high,
                             label: zh ? '画质增强' : 'Enhance',
-                            recLabel: zh ? '推荐' : 'Auto',
+                            recLabel: zh ? '荐' : 'Auto',
                             selected: c.stage2ReconMode == 0,
                             recommended: recMode == 0,
                             enabled: !c.isActiveClipRendering,
                             onTap: () => c.setStage2ReconMode(0),
                           ),
                         ),
-                        const SizedBox(width: 7),
+                        const SizedBox(width: 6),
                         Expanded(
                           child: _ModeTile(
                             key: const Key('guided_mode_stabilize'),
                             icon: Icons.vibration,
                             label: zh ? '防抖稳像' : 'Stabilize',
-                            recLabel: zh ? '推荐' : 'Auto',
+                            recLabel: zh ? '荐' : 'Auto',
                             selected: c.stage2ReconMode == 1,
                             recommended: recMode == 1,
                             enabled: !c.isActiveClipRendering && isVideo,
@@ -274,7 +325,7 @@ class AdvisorPanel extends StatelessWidget {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 7),
+                    const SizedBox(height: 6),
                     Row(
                       children: [
                         Expanded(
@@ -282,20 +333,20 @@ class AdvisorPanel extends StatelessWidget {
                             key: const Key('guided_mode_stack'),
                             icon: Icons.layers,
                             label: zh ? '焦点堆叠' : 'Focus Stack',
-                            recLabel: zh ? '推荐' : 'Auto',
+                            recLabel: zh ? '荐' : 'Auto',
                             selected: c.stage2ReconMode == 2,
                             recommended: recMode == 2,
                             enabled: !c.isActiveClipRendering && isVideo,
                             onTap: () => c.setStage2ReconMode(2),
                           ),
                         ),
-                        const SizedBox(width: 7),
+                        const SizedBox(width: 6),
                         Expanded(
                           child: _ModeTile(
                             key: const Key('guided_mode_timelapse'),
                             icon: Icons.timelapse,
                             label: zh ? '延时浓缩' : 'Time-Lapse',
-                            recLabel: zh ? '推荐' : 'Auto',
+                            recLabel: zh ? '荐' : 'Auto',
                             selected: c.stage2ReconMode == 3,
                             recommended: recMode == 3,
                             enabled: !c.isActiveClipRendering && (isVideo || isSeq),
@@ -305,110 +356,122 @@ class AdvisorPanel extends StatelessWidget {
                       ],
                     ),
                     if (c.stage2ReconMode == 2) ...[
-                      const SizedBox(height: 10),
-                      DropdownButtonFormField<int>(
-                        key: const Key('guided_stack_fusion_dropdown'),
-                        isExpanded: true,
-                        initialValue: c.stackFusionMode,
-                        decoration: InputDecoration(
-                          labelText: zh ? '焦点堆叠融合方式' : 'Focus Stacking Fusion Method',
-                          border: const OutlineInputBorder(),
-                          isDense: true,
+                      const SizedBox(height: 6),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(UiTokens.rSm),
+                        child: SizedBox(
+                          height: 68,
+                          width: double.infinity,
+                          child: GuideAbGifBanner(
+                            gifAsset: 'assets/guides/focus_stack_ab.gif',
+                            leftBadge: zh ? '单焦面扫掠' : 'Z-Sweep',
+                            rightBadge: zh ? '全焦面成片' : 'All-in-Focus',
+                            onTapZoom: () => showGuideGifLightbox(
+                              context,
+                              gifAsset: 'assets/guides/focus_stack_ab.gif',
+                              title: zh ? '焦点堆叠效果示意' : 'Focus Stacking Preview',
+                              leftBadge: zh ? '单焦面扫掠' : 'Raw Z-Sweep',
+                              rightBadge: zh ? '全焦面成片' : 'All-in-Focus',
+                              zh: zh,
+                            ),
+                          ),
                         ),
-                        items: [
-                          DropdownMenuItem(
-                            value: 0,
-                            child: Text(
-                              zh ? '多尺度极大值 (花粉刺 / 纤毛边缘更锐)' : 'Multi-Scale PMax (Pollen Spines & Fine Hairs)',
-                              style: const TextStyle(fontSize: 12),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          DropdownMenuItem(
-                            value: 1,
-                            child: Text(
-                              zh ? '连续焦面引导 (叶片组织 / 平整晶体)' : 'Depth-Map Guided DMap (Smooth Surfaces & Crystals)',
-                              style: const TextStyle(fontSize: 12),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        ],
-                        onChanged:
-                            c.isActiveClipRendering ? null : (v) => c.setStackFusionMode(v ?? 0),
                       ),
                       const SizedBox(height: 6),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              zh ? '最大融合帧数' : 'Max Keyframes',
-                              style: const TextStyle(fontSize: 12, color: Color(0xFFCBD5E1)),
+                      SizedBox(
+                        width: double.infinity,
+                        child: SegmentedButton<int>(
+                          key: const Key('guided_stack_fusion_dropdown'),
+                          showSelectedIcon: false,
+                          segments: [
+                            ButtonSegment(
+                              value: 0,
+                              icon: const Icon(Icons.flare, size: 14),
+                              label: Text(
+                                zh ? '纤毛锐化' : 'Spines',
+                                style: const TextStyle(fontSize: UiTokens.fsXs),
+                              ),
                             ),
-                          ),
-                          Text(
-                            zh ? '${c.stackMaxFrames} 帧' : '${c.stackMaxFrames} frames',
-                            style: const TextStyle(
-                              fontSize: 12,
-                              fontFamily: 'Consolas',
-                              color: Color(0xFFE0F2FE),
+                            ButtonSegment(
+                              value: 1,
+                              icon: const Icon(Icons.gradient, size: 14),
+                              label: Text(
+                                zh ? '平滑表面' : 'Smooth',
+                                style: const TextStyle(fontSize: UiTokens.fsXs),
+                              ),
                             ),
-                          ),
-                        ],
+                          ],
+                          selected: {c.stackFusionMode},
+                          onSelectionChanged: c.isActiveClipRendering
+                              ? null
+                              : (s) => c.setStackFusionMode(s.first),
+                        ),
                       ),
-                      Slider(
-                        key: const Key('guided_stack_frames_slider'),
+                      const SizedBox(height: 8),
+                      CompactParamSlider(
+                        sliderKey: const Key('guided_stack_frames_slider'),
+                        label: zh ? '融合帧数' : 'Keyframes',
+                        valueText: zh ? '${c.stackMaxFrames} 帧' : '${c.stackMaxFrames} f',
                         min: 8,
                         max: 40,
                         divisions: 32,
                         value: c.stackMaxFrames.toDouble().clamp(8, 40),
-                        onChanged:
-                            c.isActiveClipRendering ? null : (v) => c.setStackMaxFrames(v.round()),
+                        onDoubleTapReset: () => c.setStackMaxFrames(20),
+                        onChanged: c.isActiveClipRendering
+                            ? null
+                            : (v) => c.setStackMaxFrames(v.round()),
                       ),
                     ],
                     if (c.stage2ReconMode == 3) ...[
-                      const SizedBox(height: 10),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              zh ? '延时目标时长' : 'Target Duration',
-                              style: const TextStyle(fontSize: 12, color: Color(0xFFCBD5E1)),
+                      const SizedBox(height: 6),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(UiTokens.rSm),
+                        child: SizedBox(
+                          height: 68,
+                          width: double.infinity,
+                          child: GuideAbGifBanner(
+                            gifAsset: 'assets/guides/timelapse_ab.gif',
+                            leftBadge: zh ? '1× 原片' : '1x Raw',
+                            rightBadge: zh ? '稳像浓缩' : 'Time-Lapse',
+                            onTapZoom: () => showGuideGifLightbox(
+                              context,
+                              gifAsset: 'assets/guides/timelapse_ab.gif',
+                              title: zh ? '延时浓缩效果示意' : 'Time-Lapse Preview',
+                              leftBadge: zh ? '1× 原片' : '1x Raw',
+                              rightBadge: zh ? '稳像浓缩' : 'Stabilized TL',
+                              zh: zh,
                             ),
                           ),
-                          Text(
-                            zh
-                                ? '${c.timelapseTargetSec.toStringAsFixed(0)} 秒'
-                                : '${c.timelapseTargetSec.toStringAsFixed(0)} s',
-                            style: const TextStyle(
-                              fontSize: 12,
-                              fontFamily: 'Consolas',
-                              color: Color(0xFFE0F2FE),
-                            ),
-                          ),
-                        ],
+                        ),
                       ),
-                      Slider(
-                        key: const Key('guided_timelapse_sec_slider'),
+                      const SizedBox(height: 6),
+                      CompactParamSlider(
+                        sliderKey: const Key('guided_timelapse_sec_slider'),
+                        label: zh ? '成片时长' : 'Duration',
+                        valueText: zh
+                            ? '${c.timelapseTargetSec.toStringAsFixed(0)} 秒'
+                            : '${c.timelapseTargetSec.toStringAsFixed(0)} s',
                         min: 5,
                         max: 30,
                         divisions: 25,
                         value: c.timelapseTargetSec.clamp(5, 30),
-                        onChanged: c.isActiveClipRendering ? null : c.setTimelapseTargetSec,
+                        onDoubleTapReset: () => c.setTimelapseTargetSec(10.0),
+                        onChanged:
+                            c.isActiveClipRendering ? null : c.setTimelapseTargetSec,
                       ),
                     ],
                   ],
                 ),
               ),
+              const SizedBox(height: 6),
 
-              const SizedBox(height: 10),
-
+              // 3. Visual Pipeline Icon Chain + Compact Calibration Pill
               Container(
                 key: const Key('guided_pipeline_card'),
-                padding: const EdgeInsets.all(12),
+                padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF151921),
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: const Color(0xFF262C38)),
+                  color: UiTokens.bgElevated,
+                  borderRadius: BorderRadius.circular(UiTokens.rMd),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -417,116 +480,88 @@ class AdvisorPanel extends StatelessWidget {
                       children: [
                         Expanded(
                           child: Text(
-                            isManualOverride
-                                ? (zh ? '当前执行顺序（已手动切换）' : 'Active Pipeline Order (Manual)')
-                                : (zh ? '推荐执行顺序（自动串联）' : 'Recommended Pipeline Order'),
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                            zh ? '管线' : 'Pipeline',
+                            style: const TextStyle(
+                              fontSize: UiTokens.fsSm,
+                              fontWeight: FontWeight.w700,
+                            ),
                           ),
                         ),
-                        TextButton(
-                          onPressed: c.isActiveClipRendering ? null : c.resetToRecommendedPlan,
-                          style: TextButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                            minimumSize: Size.zero,
-                          ),
-                          child: Text(
-                            zh ? '恢复推荐' : 'Reset Auto',
-                            style: const TextStyle(fontSize: 12),
+                        Icon(
+                          isStaticOut ? Icons.photo_outlined : Icons.compare_outlined,
+                          size: 14,
+                          color: UiTokens.accentBright,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          isStaticOut
+                              ? (zh ? '静帧弹窗' : 'Still')
+                              : (zh ? '双路视频' : 'Dual Video'),
+                          style: const TextStyle(
+                            fontSize: UiTokens.fsXs,
+                            color: UiTokens.accentBright,
                           ),
                         ),
                       ],
                     ),
                     const SizedBox(height: 8),
-                    ...List.generate(orderedSteps.length, (i) {
-                      return Padding(
-                        padding: const EdgeInsets.only(bottom: 7),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.center,
-                          children: [
-                            Container(
-                              width: 22,
-                              height: 22,
-                              alignment: Alignment.center,
-                              decoration: BoxDecoration(
-                                color: const Color(0xFF0284C7),
-                                borderRadius: BorderRadius.circular(4),
-                              ),
-                              child: Text(
-                                '${i + 1}',
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
-                                  color: Colors.white,
+                    Wrap(
+                      spacing: 3,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        for (var i = 0; i < flowChips.length; i++) ...[
+                          if (i > 0)
+                            const Icon(
+                              Icons.arrow_forward_rounded,
+                              size: 12,
+                              color: UiTokens.textMuted,
+                            ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: UiTokens.bgPanel,
+                              borderRadius: BorderRadius.circular(UiTokens.rSm),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(flowChips[i].$1, size: 13, color: UiTokens.accent),
+                                const SizedBox(width: 4),
+                                Text(
+                                  flowChips[i].$2,
+                                  style: const TextStyle(
+                                    fontSize: UiTokens.fsXs,
+                                    color: UiTokens.textPrimary,
+                                  ),
                                 ),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                orderedSteps[i],
-                                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
-                              ),
-                            ),
-                          ],
-                        ),
-                      );
-                    }),
-                    const SizedBox(height: 4),
-                    Container(
-                      padding: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF111C28),
-                        borderRadius: BorderRadius.circular(5),
-                        border: Border.all(color: const Color(0xFF1E3A54)),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            isStaticOut ? Icons.layers_outlined : Icons.compare_outlined,
-                            size: 15,
-                            color: const Color(0xFF7DD3FC),
-                          ),
-                          const SizedBox(width: 7),
-                          Expanded(
-                            child: Text(
-                              isStaticOut
-                                  ? (zh
-                                      ? '产出类型：全焦面静态大图（合成后直接弹出成片检视窗）'
-                                      : 'Output: All-in-focus high-res PNG (opens directly in lightbox)')
-                                  : (zh
-                                      ? '产出类型：增强成片视频（完成后进入原片/成片共享进度条同步对比）'
-                                      : 'Output: Enhanced H.264 MP4 (opens in synchronized dual-video comparison)'),
-                              style: const TextStyle(fontSize: 12, color: Color(0xFFBAE6FD)),
+                              ],
                             ),
                           ),
                         ],
-                      ),
+                      ],
                     ),
                     if (!c.activeProfile.isCalibrated) ...[
-                      const Divider(height: 16, color: Color(0xFF262C38)),
+                      const SizedBox(height: 8),
                       Row(
                         children: [
-                          const Icon(Icons.lock_outline, size: 15, color: Color(0xFFFBBF24)),
+                          const Icon(Icons.straighten, size: 14, color: UiTokens.warning),
                           const SizedBox(width: 6),
                           Expanded(
                             child: Text(
-                              zh
-                                  ? '未标定物镜，暂不输出虚构微米比例尺'
-                                  : 'Uncalibrated objective: fake µm scale bar is suppressed',
-                              style: const TextStyle(fontSize: 12, color: Color(0xFF9AA3B2)),
+                              zh ? '未标定 µm' : 'Uncalibrated',
+                              style: const TextStyle(
+                                fontSize: UiTokens.fsXs,
+                                color: UiTokens.textMuted,
+                              ),
                             ),
                           ),
                           OutlinedButton(
                             key: const Key('unlock_measure_scale'),
                             onPressed: onOpenCalibration,
-                            style: OutlinedButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                              minimumSize: Size.zero,
-                            ),
                             child: Text(
-                              zh ? '去标定解锁' : 'Calibrate',
-                              style: const TextStyle(fontSize: 12),
+                              zh ? '标定' : 'Calibrate',
+                              style: const TextStyle(fontSize: UiTokens.fsXs),
                             ),
                           ),
                         ],
@@ -535,28 +570,12 @@ class AdvisorPanel extends StatelessWidget {
                   ],
                 ),
               ),
-
-              const SizedBox(height: 10),
-              OutlinedButton.icon(
-                onPressed: () => c.setWorkspaceTab(WorkspaceTab.proPipeline),
-                icon: const Icon(Icons.tune, size: 15),
-                label: Text(
-                  zh
-                      ? '切换到「专业管线」微调平场、曝光、色温与纹理 →'
-                      : 'Switch to Pro Pipeline for fine flat-field, WB & texture controls ->',
-                  style: const TextStyle(fontSize: 12),
-                ),
-              ),
             ],
           ),
         ),
-
         Container(
-          padding: const EdgeInsets.all(12),
-          decoration: const BoxDecoration(
-            color: Color(0xFF161A22),
-            border: Border(top: BorderSide(color: Color(0xFF262C38))),
-          ),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          color: UiTokens.bgPanel,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -565,37 +584,29 @@ class AdvisorPanel extends StatelessWidget {
                 child: FilledButton.icon(
                   key: const Key('btn_run_pipeline'),
                   onPressed: c.busy ? null : c.runOrderedPipeline,
-                  style: FilledButton.styleFrom(
-                    backgroundColor: const Color(0xFF0284C7),
-                    foregroundColor: Colors.white,
-                  ),
                   icon: c.busy
                       ? const SizedBox(
                           width: 16,
                           height: 16,
                           child: CircularProgressIndicator(
                             strokeWidth: 2.2,
-                            color: Colors.white,
+                            color: UiTokens.textPrimary,
                           ),
                         )
                       : Icon(
                           isStaticOut ? Icons.layers : Icons.play_arrow_rounded,
-                          size: 20,
+                          size: 18,
                         ),
                   label: Text(
                     c.busy
                         ? (c.isActiveClipRendering
-                            ? (zh ? '后台出片中（可继续播放与浏览）...' : 'Rendering in background...')
-                            : (zh
-                                ? '等待 ${c.renderingClipName ?? "后台任务"} 出片完成...'
-                                : 'Waiting for ${c.renderingClipName ?? "background job"}...'))
+                            ? (zh ? '出片中…' : 'Rendering...')
+                            : (zh ? '等待队列…' : 'Queued...'))
                         : (isStaticOut
-                            ? (zh ? '一键合成全焦面大图（直弹结果窗）' : '1-Click Fuse All-in-Focus Image')
-                            : (zh
-                                ? '按序一键出片（${orderedSteps.length} 步）'
-                                : '1-Click Render (${orderedSteps.length} Steps)')),
+                            ? (zh ? '一键合成全焦面大图' : 'Fuse All-in-Focus')
+                            : (zh ? '一键出片' : '1-Click Render')),
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+                    style: const TextStyle(fontSize: UiTokens.fsSm, fontWeight: FontWeight.w700),
                   ),
                 ),
               ),
@@ -605,24 +616,18 @@ class AdvisorPanel extends StatelessWidget {
                   children: [
                     Expanded(
                       child: Text(
-                        zh
-                            ? '已完成：${c.lastOutput!.metricsSummary(true)}'
-                            : 'Done: ${c.lastOutput!.metricsSummary(false)}',
-                        maxLines: 2,
+                        c.lastOutput!.metricsSummary(zh),
+                        maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 12, color: Color(0xFF4ADE80)),
+                        style: const TextStyle(fontSize: UiTokens.fsXs, color: UiTokens.success),
                       ),
                     ),
                     if (c.hasStaticResultOutput)
                       TextButton(
                         onPressed: c.openStaticResultModal,
-                        style: TextButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                          minimumSize: Size.zero,
-                        ),
                         child: Text(
-                          zh ? '弹出成片 ↗' : 'View Still ↗',
-                          style: const TextStyle(fontSize: 12),
+                          zh ? '成片 ↗' : 'View ↗',
+                          style: const TextStyle(fontSize: UiTokens.fsXs),
                         ),
                       ),
                   ],
@@ -634,31 +639,123 @@ class AdvisorPanel extends StatelessWidget {
       ],
     );
   }
+
+  List<(IconData, String)> _buildActiveFlowChips(
+    WorkbenchController c,
+    bool zh,
+    bool isStaticOut,
+  ) {
+    final chips = <(IconData, String)>[];
+    if (c.stage1AutoCrop) {
+      chips.add((Icons.crop_free, zh ? '裁切' : 'Crop'));
+    }
+    switch (c.stage2ReconMode) {
+      case 1:
+        chips.add((Icons.vibration, zh ? '稳像' : 'Stab'));
+      case 2:
+        chips.add((Icons.layers, zh ? '堆叠' : 'Stack'));
+      case 3:
+        chips.add((Icons.timelapse, zh ? '延时' : 'TL'));
+    }
+    if (c.stage3aEnableIsp) {
+      chips.add((Icons.auto_awesome, zh ? '显影' : 'ISP'));
+    }
+    if (c.stage3bEnableAi) {
+      chips.add((Icons.center_focus_strong, 'AI'));
+    }
+    if (chips.isEmpty) {
+      chips.add((
+        isStaticOut ? Icons.photo_outlined : Icons.play_circle_outline,
+        zh ? '直通' : 'Direct',
+      ));
+    }
+    return chips;
+  }
 }
 
-class _Tag extends StatelessWidget {
-  const _Tag(this.label, {this.highlight = false});
+class _IconTag extends StatelessWidget {
+  const _IconTag(this.icon, this.label, {this.highlight = false});
+
+  final IconData icon;
   final String label;
   final bool highlight;
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
       decoration: BoxDecoration(
-        color: highlight ? const Color(0xFF132A3A) : const Color(0xFF1B202B),
-        borderRadius: BorderRadius.circular(4),
-        border: Border.all(color: highlight ? const Color(0xFF0284C7) : const Color(0xFF2C3444)),
+        color: highlight ? UiTokens.bgAccentSubtle : UiTokens.bgPanel,
+        borderRadius: BorderRadius.circular(UiTokens.rSm),
       ),
-      child: Text(
-        label,
-        style: TextStyle(
-          fontSize: 12,
-          color: highlight ? const Color(0xFFBAE6FD) : const Color(0xFFCBD5E1),
-        ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            icon,
+            size: 13,
+            color: highlight ? UiTokens.accentBright : UiTokens.textMuted,
+          ),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: UiTokens.fsXs,
+              color: highlight ? UiTokens.accentBright : UiTokens.textSecondary,
+            ),
+          ),
+        ],
       ),
     );
   }
+}
+
+class _MiniFocusCurvePainter extends CustomPainter {
+  const _MiniFocusCurvePainter(this.curve);
+  final List<double> curve;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (curve.length < 2 || size.width <= 2 || size.height <= 2) return;
+    final fillPath = Path()..moveTo(0, size.height);
+    final linePath = Path();
+    var peakX = 0.0;
+    var peakY = size.height;
+    var maxVal = -1.0;
+
+    for (var i = 0; i < curve.length; i++) {
+      final v = curve[i].clamp(0.0, 1.0);
+      final x = (i / (curve.length - 1)) * size.width;
+      final y = size.height - v * (size.height - 4) - 2;
+      fillPath.lineTo(x, y);
+      if (i == 0) {
+        linePath.moveTo(x, y);
+      } else {
+        linePath.lineTo(x, y);
+      }
+      if (v > maxVal) {
+        maxVal = v;
+        peakX = x;
+        peakY = y;
+      }
+    }
+    fillPath
+      ..lineTo(size.width, size.height)
+      ..close();
+
+    canvas.drawPath(fillPath, Paint()..color = UiTokens.bgAccentSubtle);
+    canvas.drawPath(
+      linePath,
+      Paint()
+        ..color = UiTokens.accent
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.6,
+    );
+    canvas.drawCircle(Offset(peakX, peakY), 2.5, Paint()..color = UiTokens.accentBright);
+  }
+
+  @override
+  bool shouldRepaint(covariant _MiniFocusCurvePainter old) => old.curve != curve;
 }
 
 class _ModeTile extends StatelessWidget {
@@ -683,61 +780,79 @@ class _ModeTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final borderColor = !enabled
-        ? const Color(0xFF202530)
-        : selected
-            ? const Color(0xFF38BDF8)
-            : const Color(0xFF2C3444);
     final bgColor = !enabled
-        ? const Color(0xFF11141B)
+        ? UiTokens.bgWorkspace
         : selected
-            ? const Color(0xFF132A3A)
-            : const Color(0xFF181D27);
+            ? UiTokens.bgAccentSubtle
+            : UiTokens.bgPanel;
     final fgColor = !enabled
-        ? const Color(0xFF525C6D)
+        ? UiTokens.textMuted
         : selected
-            ? const Color(0xFFE0F2FE)
-            : const Color(0xFFCBD5E1);
-    return InkWell(
-      onTap: enabled ? onTap : null,
-      borderRadius: BorderRadius.circular(5),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
-        decoration: BoxDecoration(
-          color: bgColor,
-          borderRadius: BorderRadius.circular(5),
-          border: Border.all(color: borderColor),
-        ),
-        child: Row(
-          children: [
-            Icon(icon, size: 15, color: selected && enabled ? const Color(0xFF38BDF8) : fgColor),
-            const SizedBox(width: 6),
-            Expanded(
-              child: Text(
-                label,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                  color: fgColor,
-                ),
-              ),
+            ? UiTokens.textPrimary
+            : UiTokens.textSecondary;
+    final scale = MediaQuery.textScalerOf(context).scale(1.0);
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final minBadgeWidth = recLabel.length > 2 ? 158.0 : 136.0;
+        final showTextRecBadge =
+            recommended && constraints.maxWidth >= minBadgeWidth && scale <= 1.05;
+        return InkWell(
+          onTap: enabled ? onTap : null,
+          borderRadius: BorderRadius.circular(UiTokens.rMd),
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 30),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            decoration: BoxDecoration(
+              color: bgColor,
+              borderRadius: BorderRadius.circular(UiTokens.rMd),
+              border: (selected && enabled) ? Border.all(color: UiTokens.borderActive) : null,
             ),
-            if (recommended)
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF0C4A6E),
-                  borderRadius: BorderRadius.circular(3),
+            child: Row(
+              children: [
+                Icon(icon, size: 15, color: selected && enabled ? UiTokens.accent : fgColor),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: UiTokens.fsXs,
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                      color: fgColor,
+                    ),
+                  ),
                 ),
-                child: Text(
-                  recLabel,
-                  style: const TextStyle(fontSize: 10, color: Color(0xFF7DD3FC)),
-                ),
-              ),
-          ],
-        ),
-      ),
+                if (showTextRecBadge)
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: UiTokens.bgElevated,
+                      borderRadius: BorderRadius.circular(UiTokens.rSm),
+                    ),
+                    child: Text(
+                      recLabel,
+                      style: const TextStyle(
+                        fontSize: UiTokens.fsXs,
+                        color: UiTokens.accentBright,
+                      ),
+                    ),
+                  )
+                else if (recommended)
+                  Container(
+                    width: 6,
+                    height: 6,
+                    decoration: const BoxDecoration(
+                      color: UiTokens.accentBright,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 }

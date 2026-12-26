@@ -210,7 +210,7 @@ jobs:
             Expand-Archive -Path $dataZip -DestinationPath "data" -Force
           }
 
-      - name: Flutter pub get, static analyze & unit/widget/FFI tests
+      - name: Flutter pub get, static analyze, layout audit & unit/widget/FFI tests
         working-directory: app
         shell: pwsh
         run: |
@@ -218,7 +218,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           flutter analyze
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          flutter test test/workbench_widget_test.dart test/ffi_integration_test.dart -r expanded
+          flutter test test/ui_layout_audit_test.dart test/workbench_widget_test.dart test/ffi_integration_test.dart -r expanded
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run UI dataset stress suite (auto-adapts when Release data bundle is present)

@@ -2,7 +2,21 @@ import 'package:material_ui/material_ui.dart';
 
 import '../ffi/openscopy_engine.dart';
 import '../state/workbench_controller.dart';
+import '../theme/ui_tokens.dart';
+import 'home_playbook_view.dart';
 import 'render_progress_card.dart';
+
+const List<Color> _kWbTempGradient = [
+  Color(0xFF38BDF8),
+  Color(0xFFCBD5E1),
+  Color(0xFFF59E0B),
+];
+
+const List<Color> _kWbTintGradient = [
+  Color(0xFF34D399),
+  Color(0xFFCBD5E1),
+  Color(0xFFE879F9),
+];
 
 class ProPipelineNodeStrip extends StatelessWidget {
   const ProPipelineNodeStrip({super.key, required this.controller});
@@ -13,138 +27,182 @@ class ProPipelineNodeStrip extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = controller;
     final zh = c.isZh;
-    final reconLabel = switch (c.stage2ReconMode) {
-      1 => zh ? '相位防抖稳像' : 'Phase Stabilize',
-      2 => zh ? '扫焦焦点堆叠 (静帧输出)' : 'Focus Stack (Still)',
-      3 => zh ? '去闪烁延时浓缩' : 'Time-Lapse',
-      _ => zh ? '保持原帧率直通' : 'Pass-Through',
+    final reconShort = switch (c.stage2ReconMode) {
+      1 => zh ? '稳像' : 'Stab',
+      2 => zh ? '堆叠' : 'Stack',
+      3 => zh ? '延时' : 'TL',
+      _ => null,
     };
+    final scale = MediaQuery.textScalerOf(context).scale(1.0);
+
     return Container(
       key: const Key('pro_pipeline_node_strip'),
-      height: 46,
+      height: 38,
       padding: const EdgeInsets.symmetric(horizontal: 12),
       decoration: const BoxDecoration(
-        color: Color(0xFF12161E),
-        border: Border(bottom: BorderSide(color: Color(0xFF262C38))),
+        color: UiTokens.bgPanel,
+        border: Border(bottom: BorderSide(color: UiTokens.borderSubtle)),
       ),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(
-          children: [
-            _NodeChip(
-              key: const Key('pro_node_01'),
-              numLabel: '01',
-              title: zh ? '视野去黑圈与片段截取' : 'Eyepiece Crop & Trim',
-              subtitle: c.stage1AutoCrop
-                  ? (zh ? '去黑圈已开' : 'Auto-Crop On')
-                  : (zh ? '原画幅' : 'Full Frame'),
-              selected: c.activeProNode == ProPipelineNode.cropTrim,
-              enabled: true,
-              onTap: () => c.setActiveProNode(ProPipelineNode.cropTrim),
-            ),
-            const _NodeArrow(),
-            _NodeChip(
-              key: const Key('pro_node_02'),
-              numLabel: '02',
-              title: zh ? '时空处理' : 'Spatio-Temporal',
-              subtitle: reconLabel,
-              selected: c.activeProNode == ProPipelineNode.spatioTemporal,
-              enabled: c.stage2ReconMode != 0,
-              onTap: () => c.setActiveProNode(ProPipelineNode.spatioTemporal),
-            ),
-            const _NodeArrow(),
-            _NodeChip(
-              key: const Key('pro_node_03'),
-              numLabel: '03',
-              title: zh ? 'Micro-ISP 显微调色管线' : 'Micro-ISP Grading',
-              subtitle: c.stage3aEnableIsp
-                  ? '${WorkbenchController.ispPresetLabel(c.enhancePreset, zh: zh)}${c.ispParams.useCustomParams ? (zh ? " · 已微调" : " · Custom") : ""}'
-                  : (zh ? '已旁路关闭' : 'Bypassed'),
-              selected: c.activeProNode == ProPipelineNode.microIsp,
-              enabled: c.stage3aEnableIsp,
-              onTap: () => c.setActiveProNode(ProPipelineNode.microIsp),
-              onToggleBypass: () => c.updateInstantIspConfig(
-                enableIsp: !c.stage3aEnableIsp,
-                switchToFrameCompare: c.displayMode != ViewportDisplayMode.videoPlayer,
-              ),
-            ),
-            const _NodeArrow(),
-            _NodeChip(
-              key: const Key('pro_node_04'),
-              numLabel: '04',
-              title: zh ? '原始色度 AI 识别 & 比例尺' : 'AI Tracking & Scale Bar',
-              subtitle:
-                  '${c.stage3bEnableAi ? (zh ? "V5识别开" : "AI On") : (zh ? "AI关" : "AI Off")} · ${c.activeProfile.isCalibrated ? c.activeProfile.displayName(zh) : (zh ? "未标定" : "Uncalibrated")}',
-              selected: c.activeProNode == ProPipelineNode.aiMetrology,
-              enabled: c.stage3bEnableAi || c.activeProfile.isCalibrated,
-              onTap: () => c.setActiveProNode(ProPipelineNode.aiMetrology),
-            ),
-            if (c.busy) ...[
-              const SizedBox(width: 10),
-              Container(
-                key: const Key('pro_strip_rendering_badge'),
-                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                decoration: BoxDecoration(
-                  color: c.renderCancelling ? const Color(0xFF28171A) : const Color(0xFF102A3D),
-                  borderRadius: BorderRadius.circular(5),
-                  border: Border.all(
-                    color: c.renderCancelling ? const Color(0xFFB91C1C) : const Color(0xFF0284C7),
-                  ),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    SizedBox(
-                      width: 12,
-                      height: 12,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: c.renderCancelling
-                            ? const Color(0xFFF87171)
-                            : const Color(0xFF38BDF8),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final showSubtitles = constraints.maxWidth >= 1160 && scale <= 1.05;
+          return Row(
+            children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      _NodeChip(
+                        key: const Key('pro_node_01'),
+                        numLabel: '01',
+                        icon: Icons.crop_free,
+                        title: zh ? '裁切' : 'Crop',
+                        subtitle: showSubtitles && c.stage1AutoCrop
+                            ? (zh ? '去黑圈' : 'Auto')
+                            : null,
+                        selected: c.activeProNode == ProPipelineNode.cropTrim,
+                        enabled: c.stage1AutoCrop || c.trimStartSec > 0 || c.trimEndSec > 0,
+                        zh: zh,
+                        onTap: () => c.setActiveProNode(ProPipelineNode.cropTrim),
                       ),
-                    ),
-                    const SizedBox(width: 7),
-                    InkWell(
-                      onTap: c.isActiveClipRendering ? null : c.focusRenderingClip,
-                      child: Text(
-                        c.renderCancelling
-                            ? (zh ? '正在取消...' : 'Cancelling...')
-                            : (c.isActiveClipRendering
-                                ? (zh
-                                    ? '管线出片中 ${(c.renderProgress * 100).round()}%'
-                                    : 'Rendering ${(c.renderProgress * 100).round()}%')
-                                : (zh
-                                    ? '后台出片: ${c.renderingClipName ?? ""} ${(c.renderProgress * 100).round()}%'
-                                    : 'Rendering: ${c.renderingClipName ?? ""} ${(c.renderProgress * 100).round()}%')),
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: Color(0xFFBAE6FD),
+                      const _NodeArrow(),
+                      _NodeChip(
+                        key: const Key('pro_node_02'),
+                        numLabel: '02',
+                        icon: Icons.layers,
+                        title: zh ? '时空' : 'Recon',
+                        subtitle: showSubtitles ? reconShort : null,
+                        selected: c.activeProNode == ProPipelineNode.spatioTemporal,
+                        enabled: c.stage2ReconMode != 0,
+                        zh: zh,
+                        onTap: () => c.setActiveProNode(ProPipelineNode.spatioTemporal),
+                      ),
+                      const _NodeArrow(),
+                      _NodeChip(
+                        key: const Key('pro_node_03'),
+                        numLabel: '03',
+                        icon: Icons.auto_awesome,
+                        title: zh ? '调色' : 'Micro-ISP',
+                        subtitle: showSubtitles && c.stage3aEnableIsp
+                            ? _shortPresetName(c.enhancePreset, zh)
+                            : null,
+                        selected: c.activeProNode == ProPipelineNode.microIsp,
+                        enabled: c.stage3aEnableIsp,
+                        zh: zh,
+                        onTap: () => c.setActiveProNode(ProPipelineNode.microIsp),
+                        onToggleBypass: () => c.updateInstantIspConfig(
+                          enableIsp: !c.stage3aEnableIsp,
+                          switchToFrameCompare: c.displayMode != ViewportDisplayMode.videoPlayer,
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 6),
-                    InkWell(
-                      key: const Key('btn_pro_strip_cancel_pipeline'),
-                      onTap: c.renderCancelling
-                          ? null
-                          : () => showConfirmCancelPipelineDialog(context, c),
-                      child: Tooltip(
-                        message: zh ? '强制取消后台出片' : 'Cancel background pipeline',
-                        child: const Icon(Icons.close_rounded, size: 15, color: Color(0xFFFCA5A5)),
+                      const _NodeArrow(),
+                      _NodeChip(
+                        key: const Key('pro_node_04'),
+                        numLabel: '04',
+                        icon: Icons.center_focus_strong,
+                        title: zh ? 'AI·标尺' : 'AI & Scale',
+                        subtitle: showSubtitles && c.activeProfile.isCalibrated
+                            ? c.activeProfile.objectiveLabel
+                            : null,
+                        selected: c.activeProNode == ProPipelineNode.aiMetrology,
+                        enabled: c.stage3bEnableAi || c.activeProfile.isCalibrated,
+                        zh: zh,
+                        onTap: () => c.setActiveProNode(ProPipelineNode.aiMetrology),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
+              if (c.busy) ...[
+                const SizedBox(width: 8),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 200),
+                  child: Container(
+                    key: const Key('pro_strip_rendering_badge'),
+                    height: 30,
+                    padding: const EdgeInsets.only(left: 8, right: 2),
+                    decoration: BoxDecoration(
+                      color: c.renderCancelling
+                          ? UiTokens.bgDangerSubtle
+                          : UiTokens.bgAccentSubtle,
+                      borderRadius: BorderRadius.circular(UiTokens.rMd),
+                      border: Border.all(
+                        color: c.renderCancelling
+                            ? UiTokens.borderDanger
+                            : UiTokens.borderActive,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        SizedBox(
+                          width: 12,
+                          height: 12,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: c.renderCancelling ? UiTokens.danger : UiTokens.accent,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: InkWell(
+                            onTap: c.isActiveClipRendering ? null : c.focusRenderingClip,
+                            child: Text(
+                              c.renderCancelling
+                                  ? (zh ? '取消中…' : 'Aborting...')
+                                  : '${(c.renderProgress * 100).round()}%',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: UiTokens.monoStyle(fontSize: UiTokens.fsXs),
+                            ),
+                          ),
+                        ),
+                        Semantics(
+                          button: true,
+                          label: zh ? '强制取消后台出片' : 'Cancel background pipeline',
+                          child: Tooltip(
+                            message: zh ? '强制取消后台出片' : 'Cancel background pipeline',
+                            child: InkWell(
+                              key: const Key('btn_pro_strip_cancel_pipeline'),
+                              borderRadius: BorderRadius.circular(UiTokens.rSm),
+                              onTap: c.renderCancelling
+                                  ? null
+                                  : () => showConfirmCancelPipelineDialog(context, c),
+                              child: const SizedBox(
+                                width: 28,
+                                height: 28,
+                                child: Center(
+                                  child: Icon(
+                                    Icons.close_rounded,
+                                    size: 16,
+                                    color: UiTokens.danger,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
             ],
-          ],
-        ),
+          );
+        },
       ),
     );
   }
 }
+
+String _shortPresetName(int preset, bool zh) => switch (preset) {
+      2 => zh ? '浮雕' : 'Relief',
+      3 => zh ? '暗场' : 'Dark',
+      4 => zh ? '莱因' : 'Rhein',
+      5 => zh ? '荧光' : 'GFP',
+      _ => zh ? '明场' : 'Bright',
+    };
 
 class _NodeArrow extends StatelessWidget {
   const _NodeArrow();
@@ -152,8 +210,8 @@ class _NodeArrow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return const Padding(
-      padding: EdgeInsets.symmetric(horizontal: 6),
-      child: Icon(Icons.arrow_forward_rounded, size: 15, color: Color(0xFF64748B)),
+      padding: EdgeInsets.symmetric(horizontal: 4),
+      child: Icon(Icons.arrow_forward_rounded, size: 13, color: UiTokens.textMuted),
     );
   }
 }
@@ -162,19 +220,23 @@ class _NodeChip extends StatelessWidget {
   const _NodeChip({
     super.key,
     required this.numLabel,
+    required this.icon,
     required this.title,
-    required this.subtitle,
+    this.subtitle,
     required this.selected,
     required this.enabled,
+    required this.zh,
     required this.onTap,
     this.onToggleBypass,
   });
 
   final String numLabel;
+  final IconData icon;
   final String title;
-  final String subtitle;
+  final String? subtitle;
   final bool selected;
   final bool enabled;
+  final bool zh;
   final VoidCallback onTap;
   final VoidCallback? onToggleBypass;
 
@@ -182,48 +244,67 @@ class _NodeChip extends StatelessWidget {
   Widget build(BuildContext context) {
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(5),
+      borderRadius: BorderRadius.circular(UiTokens.rMd),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+        constraints: const BoxConstraints(minHeight: 28),
+        padding: EdgeInsets.only(left: 8, right: onToggleBypass != null ? 2 : 8),
         decoration: BoxDecoration(
-          color: selected ? const Color(0xFF14283B) : const Color(0xFF171C26),
-          borderRadius: BorderRadius.circular(5),
-          border: Border.all(
-            color: selected ? const Color(0xFF38BDF8) : const Color(0xFF2B3444),
-          ),
+          color: selected ? UiTokens.bgAccentSubtle : UiTokens.bgElevated,
+          borderRadius: BorderRadius.circular(UiTokens.rMd),
+          border: selected ? Border.all(color: UiTokens.borderActive) : null,
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-              decoration: BoxDecoration(
-                color: enabled ? const Color(0xFF0284C7) : const Color(0xFF28303E),
-                borderRadius: BorderRadius.circular(3),
-              ),
-              child: Text(
-                numLabel,
-                style: const TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                  fontFamily: 'Consolas',
-                  color: Colors.white,
-                ),
+            Text(
+              numLabel,
+              style: UiTokens.monoStyle(
+                fontSize: UiTokens.fsXs,
+                fontWeight: FontWeight.w700,
+                color: enabled ? UiTokens.accentBright : UiTokens.textMuted,
               ),
             ),
-            const SizedBox(width: 7),
-            Text(title, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-            const SizedBox(width: 6),
-            Text('($subtitle)', style: const TextStyle(fontSize: 12, color: Color(0xFF94A3B8))),
+            const SizedBox(width: 5),
+            Icon(
+              icon,
+              size: 14,
+              color: enabled ? UiTokens.accent : UiTokens.textMuted,
+            ),
+            const SizedBox(width: 4),
+            Text(
+              title,
+              style: const TextStyle(fontSize: UiTokens.fsXs, fontWeight: FontWeight.w600),
+            ),
+            if (subtitle != null && subtitle!.isNotEmpty) ...[
+              const SizedBox(width: 4),
+              Text(
+                '· $subtitle',
+                style: const TextStyle(fontSize: UiTokens.fsXs, color: UiTokens.textMuted),
+              ),
+            ],
             if (onToggleBypass != null) ...[
-              const SizedBox(width: 6),
-              InkWell(
-                key: const Key('btn_bypass_isp_node'),
-                onTap: onToggleBypass,
-                child: Icon(
-                  enabled ? Icons.visibility : Icons.visibility_off_outlined,
-                  size: 15,
-                  color: enabled ? const Color(0xFF38BDF8) : const Color(0xFF64748B),
+              const SizedBox(width: 2),
+              Semantics(
+                button: true,
+                label: zh ? '切换调色旁路开关' : 'Toggle Micro-ISP bypass',
+                child: Tooltip(
+                  message: zh ? '切换调色旁路开关' : 'Toggle Micro-ISP bypass',
+                  child: InkWell(
+                    key: const Key('btn_bypass_isp_node'),
+                    borderRadius: BorderRadius.circular(UiTokens.rSm),
+                    onTap: onToggleBypass,
+                    child: SizedBox(
+                      width: 28,
+                      height: 28,
+                      child: Center(
+                        child: Icon(
+                          enabled ? Icons.visibility : Icons.visibility_off_outlined,
+                          size: 15,
+                          color: enabled ? UiTokens.accent : UiTokens.textMuted,
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
               ),
             ],
@@ -302,7 +383,7 @@ class _ProCameraRawPanelState extends State<ProCameraRawPanel> {
       ctx,
       duration: const Duration(milliseconds: 220),
       curve: Curves.easeOutCubic,
-      alignment: 0.02,
+      alignment: node == ProPipelineNode.aiMetrology ? 1.0 : 0.0,
     );
   }
 
@@ -312,7 +393,8 @@ class _ProCameraRawPanelState extends State<ProCameraRawPanel> {
     final zh = c.isZh;
     final rep = c.triage;
     final p = c.ispParams;
-    final defaults = MicroIspParams.fromPreset(c.enhancePreset, global3aLock: c.enhanceGlobal3a);
+    final defaults =
+        MicroIspParams.fromPreset(c.enhancePreset, global3aLock: c.enhanceGlobal3a);
     final maxDur = rep?.durationSec ?? c.liveRoiNotifier.value.videoDurationSec;
     final isVidMedia = rep != null
         ? rep.mediaType == 'video'
@@ -324,31 +406,26 @@ class _ProCameraRawPanelState extends State<ProCameraRawPanel> {
       children: [
         if (c.triageRunning) const LinearProgressIndicator(minHeight: 2),
         Container(
-          height: 38,
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          decoration: const BoxDecoration(
-            color: Color(0xFF161A22),
-            border: Border(bottom: BorderSide(color: Color(0xFF262C38))),
-          ),
+          height: 34,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          color: UiTokens.bgPanel,
           child: Row(
             children: [
+              const Icon(Icons.tune, size: 15, color: UiTokens.accent),
+              const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  zh ? '专业管线与 Micro-ISP 调色台' : 'Pro Pipeline & Micro-ISP Grading',
+                  'Micro-ISP',
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                  style: const TextStyle(fontSize: UiTokens.fsSm, fontWeight: FontWeight.w700),
                 ),
               ),
               TextButton(
                 key: const Key('btn_reset_camera_raw'),
                 onPressed: c.isActiveClipRendering ? null : c.resetCameraRawToPresetDefaults,
-                style: TextButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  minimumSize: Size.zero,
-                ),
                 child: Text(
-                  zh ? '复位调色' : 'Reset Grading',
-                  style: const TextStyle(fontSize: 12),
+                  zh ? '复位' : 'Reset',
+                  style: const TextStyle(fontSize: UiTokens.fsXs),
                 ),
               ),
             ],
@@ -357,152 +434,167 @@ class _ProCameraRawPanelState extends State<ProCameraRawPanel> {
         if (c.busy)
           RenderProgressCard(
             controller: c,
-            margin: const EdgeInsets.fromLTRB(11, 9, 11, 0),
+            margin: const EdgeInsets.fromLTRB(10, 8, 10, 0),
           ),
-
         Expanded(
           child: SingleChildScrollView(
             key: const Key('pro_inspector_scroll'),
             controller: _scrollController,
-            padding: const EdgeInsets.all(11),
+            padding: const EdgeInsets.fromLTRB(10, 10, 10, 16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                // 01: Eyepiece Auto-Crop & Clip Trim (switch integrated directly into header)
                 KeyedSubtree(
                   key: _keyCropTrim,
                   child: _ProSectionCard(
                     key: const Key('pro_section_01'),
                     highlighted: c.activeProNode == ProPipelineNode.cropTrim,
-                    title: zh ? '01 · 视野去黑圈与片段截取' : '01 · Eyepiece Crop & Clip Trim',
-                    trailing: zh ? '实时裁切 / 截取' : 'Live Crop / Trim',
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        SwitchListTile(
-                          dense: true,
-                          contentPadding: EdgeInsets.zero,
-                          title: Text(
-                            zh
-                                ? '自动裁去手机目镜圆黑边 [实时预览]'
-                                : 'Auto-crop circular eyepiece black border [Live]',
-                            style: const TextStyle(fontSize: 12),
-                          ),
-                          value: c.stage1AutoCrop,
-                          onChanged: (v) => c.updateInstantIspConfig(autoCrop: v),
-                        ),
-                        if (isVidMedia && maxDur > 1.0) ...[
-                          Text(
-                            zh
-                                ? '片段入出点截取：${c.trimStartSec.toStringAsFixed(1)}s — ${(c.trimEndSec > 0 ? c.trimEndSec : maxDur).toStringAsFixed(1)}s'
-                                : 'Trim range: ${c.trimStartSec.toStringAsFixed(1)}s - ${(c.trimEndSec > 0 ? c.trimEndSec : maxDur).toStringAsFixed(1)}s',
-                            style: const TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
-                          ),
-                          RangeSlider(
-                            min: 0.0,
-                            max: maxDur,
-                            values: RangeValues(
-                              c.trimStartSec.clamp(0.0, maxDur),
-                              (c.trimEndSec > c.trimStartSec ? c.trimEndSec : maxDur)
-                                  .clamp(0.0, maxDur),
-                            ),
-                            onChanged: (rv) => c.setTrimRange(rv.start, rv.end),
-                          ),
-                        ],
-                      ],
+                    icon: Icons.crop_free,
+                    title: zh ? '01 · 目镜裁切' : '01 · Crop & Trim',
+                    headerTrailing: _HeaderSwitch(
+                      label: zh ? '自动裁去目镜黑边' : 'Auto-crop eyepiece border',
+                      value: c.stage1AutoCrop,
+                      onChanged: (v) => c.updateInstantIspConfig(autoCrop: v),
                     ),
+                    child: (isVidMedia && maxDur > 1.0)
+                        ? Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  const Icon(
+                                    Icons.content_cut,
+                                    size: 13,
+                                    color: UiTokens.textMuted,
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    '${c.trimStartSec.toStringAsFixed(1)}s – ${(c.trimEndSec > 0 ? c.trimEndSec : maxDur).toStringAsFixed(1)}s',
+                                    style: UiTokens.monoStyle(
+                                      fontSize: UiTokens.fsXs,
+                                      color: UiTokens.textSecondary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              SizedBox(
+                                height: 26,
+                                child: RangeSlider(
+                                  min: 0.0,
+                                  max: maxDur,
+                                  values: RangeValues(
+                                    c.trimStartSec.clamp(0.0, maxDur),
+                                    (c.trimEndSec > c.trimStartSec ? c.trimEndSec : maxDur)
+                                        .clamp(0.0, maxDur),
+                                  ),
+                                  onChanged: (rv) => c.setTrimRange(rv.start, rv.end),
+                                ),
+                              ),
+                            ],
+                          )
+                        : null,
                   ),
                 ),
-                const SizedBox(height: 9),
+                const SizedBox(height: 8),
 
+                // 02: 4-Icon Spatio-Temporal Mode Selector (no nested duplicate dropdown!)
                 KeyedSubtree(
                   key: _keySpatioTemporal,
                   child: _ProSectionCard(
                     key: const Key('pro_section_02'),
                     highlighted: c.activeProNode == ProPipelineNode.spatioTemporal,
-                    title: zh ? '02 · 时空重建管线' : '02 · Spatio-Temporal Reconstruction',
-                    trailing: zh ? '需渲染成片' : 'Rendered Output',
+                    icon: Icons.layers,
+                    title: zh ? '02 · 时空重建' : '02 · Spatio-Temporal',
                     child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        DropdownButtonFormField<int>(
+                        SegmentedButton<int>(
                           key: const Key('pro_recon_dropdown'),
-                          isExpanded: true,
-                          initialValue: c.stage2ReconMode,
-                          decoration: InputDecoration(
-                            labelText: zh ? '02 时空处理节点' : '02 Spatio-Temporal Mode',
-                            border: const OutlineInputBorder(),
-                            isDense: true,
-                          ),
-                          items: [
-                            DropdownMenuItem(
+                          showSelectedIcon: false,
+                          segments: [
+                            ButtonSegment(
                               value: 0,
-                              child: Text(
-                                zh ? '无时空重建（保持原帧率 / 单图直通）' : 'None (Keep Native Frame Rate / Still)',
-                                style: const TextStyle(fontSize: 12),
-                                overflow: TextOverflow.ellipsis,
+                              label: Text(
+                                zh ? '直通' : 'Off',
+                                style: const TextStyle(fontSize: UiTokens.fsXs),
                               ),
                             ),
-                            DropdownMenuItem(
+                            ButtonSegment(
                               value: 1,
-                              child: Text(
-                                zh ? '相位相关防抖稳像（手持活体视频）' : 'Phase-Correlation Stabilization (Handheld Video)',
-                                style: const TextStyle(fontSize: 12),
-                                overflow: TextOverflow.ellipsis,
+                              label: Text(
+                                zh ? '稳像' : 'Stab',
+                                style: const TextStyle(fontSize: UiTokens.fsXs),
                               ),
                             ),
-                            DropdownMenuItem(
+                            ButtonSegment(
                               value: 2,
-                              child: Text(
-                                zh ? '扫焦焦点堆叠（视频 → 直弹全焦面静帧）' : 'Video Focus Stacking (Z-Sweep -> All-in-Focus PNG)',
-                                style: const TextStyle(fontSize: 12),
-                                overflow: TextOverflow.ellipsis,
+                              label: Text(
+                                zh ? '堆叠' : 'Stack',
+                                style: const TextStyle(fontSize: UiTokens.fsXs),
                               ),
                             ),
-                            DropdownMenuItem(
+                            ButtonSegment(
                               value: 3,
-                              child: Text(
-                                zh ? '去闪烁防漂移延时浓缩（长视频 / 序列）' : 'Deflickered & Drift-Locked Time-Lapse',
-                                style: const TextStyle(fontSize: 12),
-                                overflow: TextOverflow.ellipsis,
+                              label: Text(
+                                zh ? '延时' : 'TL',
+                                style: const TextStyle(fontSize: UiTokens.fsXs),
                               ),
                             ),
                           ],
-                          onChanged: (v) => c.setStage2ReconMode(v ?? 0),
+                          selected: {c.stage2ReconMode},
+                          onSelectionChanged: (s) => c.setStage2ReconMode(s.first),
                         ),
                         if (c.stage2ReconMode == 2) ...[
                           const SizedBox(height: 8),
-                          DropdownButtonFormField<int>(
-                            isExpanded: true,
-                            initialValue: c.stackFusionMode,
-                            decoration: InputDecoration(
-                              labelText: zh ? '焦点堆叠融合算法' : 'Stacking Fusion Method',
-                              border: const OutlineInputBorder(),
-                              isDense: true,
-                            ),
-                            items: [
-                              DropdownMenuItem(
-                                value: 0,
-                                child: Text(
-                                  zh ? '多尺度极大值融合 (花粉刺 / 纤毛边缘更干净)' : 'Multi-Scale PMax (Pollen Spines & Fine Structures)',
-                                  style: const TextStyle(fontSize: 12),
-                                  overflow: TextOverflow.ellipsis,
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(UiTokens.rSm),
+                            child: SizedBox(
+                              height: 64,
+                              child: GuideAbGifBanner(
+                                gifAsset: 'assets/guides/focus_stack_ab.gif',
+                                leftBadge: zh ? '单焦面' : 'Z-Sweep',
+                                rightBadge: zh ? '全焦面' : 'Stacked',
+                                onTapZoom: () => showGuideGifLightbox(
+                                  context,
+                                  gifAsset: 'assets/guides/focus_stack_ab.gif',
+                                  title: zh ? '焦点堆叠效果示意' : 'Focus Stacking Preview',
+                                  leftBadge: zh ? '单焦面扫掠' : 'Raw Z-Sweep',
+                                  rightBadge: zh ? '全焦面成片' : 'All-in-Focus',
+                                  zh: zh,
                                 ),
                               ),
-                              DropdownMenuItem(
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          SegmentedButton<int>(
+                            showSelectedIcon: false,
+                            segments: [
+                              ButtonSegment(
+                                value: 0,
+                                icon: const Icon(Icons.flare, size: 14),
+                                label: Text(
+                                  zh ? '纤毛锐化' : 'Spines',
+                                  style: const TextStyle(fontSize: UiTokens.fsXs),
+                                ),
+                              ),
+                              ButtonSegment(
                                 value: 1,
-                                child: Text(
-                                  zh ? '连续焦面引导融合 (叶片组织 / 平整晶体)' : 'Depth-Map Guided DMap (Smooth Surfaces & Crystals)',
-                                  style: const TextStyle(fontSize: 12),
-                                  overflow: TextOverflow.ellipsis,
+                                icon: const Icon(Icons.gradient, size: 14),
+                                label: Text(
+                                  zh ? '平滑表面' : 'Smooth',
+                                  style: const TextStyle(fontSize: UiTokens.fsXs),
                                 ),
                               ),
                             ],
-                            onChanged: (v) => c.setStackFusionMode(v ?? 0),
+                            selected: {c.stackFusionMode},
+                            onSelectionChanged: (s) => c.setStackFusionMode(s.first),
                           ),
                           const SizedBox(height: 6),
-                          _CameraRawSlider(
-                            label: zh ? '最大融合关键焦面帧数' : 'Max Focal Keyframes',
-                            valueText: zh ? '${c.stackMaxFrames} 帧' : '${c.stackMaxFrames} frames',
+                          CompactParamSlider(
+                            label: zh ? '关键帧' : 'Keyframes',
+                            valueText:
+                                zh ? '${c.stackMaxFrames} 帧' : '${c.stackMaxFrames} f',
                             value: c.stackMaxFrames.toDouble(),
                             min: 8,
                             max: 40,
@@ -512,9 +604,29 @@ class _ProCameraRawPanelState extends State<ProCameraRawPanel> {
                           ),
                         ],
                         if (c.stage2ReconMode == 3) ...[
+                          const SizedBox(height: 8),
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(UiTokens.rSm),
+                            child: SizedBox(
+                              height: 64,
+                              child: GuideAbGifBanner(
+                                gifAsset: 'assets/guides/timelapse_ab.gif',
+                                leftBadge: zh ? '1× 原片' : '1x Raw',
+                                rightBadge: zh ? '稳像浓缩' : 'Time-Lapse',
+                                onTapZoom: () => showGuideGifLightbox(
+                                  context,
+                                  gifAsset: 'assets/guides/timelapse_ab.gif',
+                                  title: zh ? '延时浓缩效果示意' : 'Time-Lapse Preview',
+                                  leftBadge: zh ? '1× 原片' : '1x Raw',
+                                  rightBadge: zh ? '稳像浓缩' : 'Stabilized TL',
+                                  zh: zh,
+                                ),
+                              ),
+                            ),
+                          ),
                           const SizedBox(height: 6),
-                          _CameraRawSlider(
-                            label: zh ? '延时浓缩目标时长' : 'Time-Lapse Target Duration',
+                          CompactParamSlider(
+                            label: zh ? '时长' : 'Duration',
                             valueText: zh
                                 ? '${c.timelapseTargetSec.toStringAsFixed(0)} 秒'
                                 : '${c.timelapseTargetSec.toStringAsFixed(0)} s',
@@ -530,450 +642,444 @@ class _ProCameraRawPanelState extends State<ProCameraRawPanel> {
                     ),
                   ),
                 ),
-                const SizedBox(height: 9),
+                const SizedBox(height: 8),
 
+                // 03: Camera-Raw Visual Swatch Presets + Color-Gradient Sliders
                 KeyedSubtree(
                   key: _keyMicroIsp,
                   child: _ProSectionCard(
                     key: const Key('pro_section_03'),
                     highlighted: c.activeProNode == ProPipelineNode.microIsp,
-                    title: zh
-                        ? '03 · Micro-ISP 显微调色（类 Camera Raw）'
-                        : '03 · Micro-ISP Grading (Camera-Raw Style)',
-                    trailing: zh ? '6 阶显影' : '6-Stage GPU',
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        SwitchListTile(
-                          dense: true,
-                          contentPadding: EdgeInsets.zero,
-                          title: Text(
-                            zh ? '启用 Micro-ISP 6 阶显影管线' : 'Enable 6-Stage Micro-ISP Grading',
-                            style: const TextStyle(fontSize: 12),
-                          ),
-                          value: c.stage3aEnableIsp,
-                          onChanged: (v) => c.updateInstantIspConfig(
-                            enableIsp: v,
-                            switchToFrameCompare: liveColorSwitchToFrame,
-                          ),
-                        ),
-                        if (c.stage3aEnableIsp) ...[
-                          DropdownButtonFormField<int>(
-                            key: const Key('pro_preset_dropdown'),
-                            isExpanded: true,
-                            initialValue: c.enhancePreset,
-                            decoration: InputDecoration(
-                              labelText: zh ? '光学起步预设（切换将同步下方滑块）' : 'Optical Preset (Syncs Sliders Below)',
-                              border: const OutlineInputBorder(),
-                              isDense: true,
-                            ),
-                            items: [
-                              DropdownMenuItem(
-                                value: 1,
-                                child: Text(
-                                  zh ? '明场通透还原 (平场 + 白平衡)' : 'Brightfield Clean (Flat-Field + AWB)',
-                                  style: const TextStyle(fontSize: 12),
-                                  overflow: TextOverflow.ellipsis,
+                    icon: Icons.auto_awesome,
+                    title: zh ? '03 · 调色' : '03 · Micro-ISP',
+                    headerTrailing: _HeaderSwitch(
+                      label: zh ? '启用 Micro-ISP 调色' : 'Enable Micro-ISP grading',
+                      value: c.stage3aEnableIsp,
+                      onChanged: (v) => c.updateInstantIspConfig(
+                        enableIsp: v,
+                        switchToFrameCompare: liveColorSwitchToFrame,
+                      ),
+                    ),
+                    child: !c.stage3aEnableIsp
+                        ? null
+                        : Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              // Visual Optical Preset Swatch Strip
+                              Wrap(
+                                key: const Key('pro_preset_dropdown'),
+                                spacing: 6,
+                                runSpacing: 6,
+                                children: [
+                                  for (final item in const [
+                                    (1, Color(0xFFE2E8F0), Icons.wb_sunny_outlined),
+                                    (2, Color(0xFF7DD3FC), Icons.blur_circular),
+                                    (3, Color(0xFF38BDF8), Icons.dark_mode_outlined),
+                                    (4, Color(0xFFF59E0B), Icons.lens_blur),
+                                    (5, Color(0xFF4ADE80), Icons.auto_fix_high),
+                                  ])
+                                    _PresetSwatchChip(
+                                      label: _shortPresetName(item.$1, zh),
+                                      swatchColor: item.$2,
+                                      selected: c.enhancePreset == item.$1,
+                                      onTap: () => c.updateInstantIspConfig(
+                                        preset: item.$1,
+                                        switchToFrameCompare: liveColorSwitchToFrame,
+                                      ),
+                                    ),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 6,
+                                children: [
+                                  FilterChip(
+                                    selected: p.enableDpc,
+                                    label: Text(
+                                      zh ? '去坏点' : 'DPC',
+                                      style: const TextStyle(fontSize: UiTokens.fsXs),
+                                    ),
+                                    visualDensity: VisualDensity.compact,
+                                    onSelected: (v) => c.updateCameraRawParams(
+                                      p.copyWith(enableDpc: v),
+                                      switchToFrameCompare: liveColorSwitchToFrame,
+                                    ),
+                                  ),
+                                  FilterChip(
+                                    selected: p.enableAwb,
+                                    label: Text(
+                                      zh ? '锁白平衡' : 'AWB Lock',
+                                      style: const TextStyle(fontSize: UiTokens.fsXs),
+                                    ),
+                                    visualDensity: VisualDensity.compact,
+                                    onSelected: (v) => c.updateCameraRawParams(
+                                      p.copyWith(enableAwb: v, global3aLock: true),
+                                      switchToFrameCompare: liveColorSwitchToFrame,
+                                    ),
+                                  ),
+                                  FilterChip(
+                                    selected: p.enablePseudoPhase,
+                                    label: Text(
+                                      zh ? '浮雕' : 'Relief',
+                                      style: const TextStyle(fontSize: UiTokens.fsXs),
+                                    ),
+                                    visualDensity: VisualDensity.compact,
+                                    onSelected: (v) => c.updateCameraRawParams(
+                                      p.copyWith(enablePseudoPhase: v),
+                                      switchToFrameCompare: liveColorSwitchToFrame,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+
+                              _GroupHeader(Icons.blur_on, zh ? '光学' : 'Optics'),
+                              CompactParamSlider(
+                                sliderKey: const Key('slider_lsc'),
+                                label: zh ? '平场' : 'Vignette',
+                                valueText: '${(p.lscStrength * 100).round()}%',
+                                value: p.lscStrength,
+                                min: 0.0,
+                                max: 1.0,
+                                onDoubleTapReset: () => c.updateCameraRawParams(
+                                  p.copyWith(lscStrength: defaults.lscStrength),
+                                  switchToFrameCompare: liveColorSwitchToFrame,
+                                ),
+                                onChanged: (v) => c.updateCameraRawParams(
+                                  p.copyWith(lscStrength: v),
+                                  switchToFrameCompare: liveColorSwitchToFrame,
                                 ),
                               ),
-                              DropdownMenuItem(
-                                value: 2,
-                                child: Text(
-                                  zh ? '伪相衬浮雕 (透明无染色活体)' : 'Pseudo-Phase Relief (Unstained Translucent)',
-                                  style: const TextStyle(fontSize: 12),
-                                  overflow: TextOverflow.ellipsis,
+                              CompactParamSlider(
+                                sliderKey: const Key('slider_cac'),
+                                label: zh ? '去色差' : 'Defringe',
+                                valueText: '${(p.cacFringeStrength * 100).round()}%',
+                                value: p.cacFringeStrength,
+                                min: 0.0,
+                                max: 1.0,
+                                onDoubleTapReset: () => c.updateCameraRawParams(
+                                  p.copyWith(cacFringeStrength: defaults.cacFringeStrength),
+                                  switchToFrameCompare: liveColorSwitchToFrame,
+                                ),
+                                onChanged: (v) => c.updateCameraRawParams(
+                                  p.copyWith(cacFringeStrength: v),
+                                  switchToFrameCompare: liveColorSwitchToFrame,
                                 ),
                               ),
-                              DropdownMenuItem(
-                                value: 3,
-                                child: Text(
-                                  zh ? '暗场护黑降噪 (黑底发光标本)' : 'Darkfield Crisp (Black-Floor Denoise)',
-                                  style: const TextStyle(fontSize: 12),
-                                  overflow: TextOverflow.ellipsis,
+                              const SizedBox(height: 6),
+
+                              _GroupHeader(Icons.wb_twilight, zh ? '光影' : 'Light & WB'),
+                              CompactParamSlider(
+                                sliderKey: const Key('slider_exposure_ev'),
+                                label: zh ? '曝光' : 'Exposure',
+                                valueText:
+                                    '${p.exposureEv >= 0 ? "+" : ""}${p.exposureEv.toStringAsFixed(2)} EV',
+                                value: p.exposureEv,
+                                min: -1.5,
+                                max: 1.5,
+                                onDoubleTapReset: () => c.updateCameraRawParams(
+                                  p.copyWith(exposureEv: 0.0),
+                                  switchToFrameCompare: liveColorSwitchToFrame,
+                                ),
+                                onChanged: (v) => c.updateCameraRawParams(
+                                  p.copyWith(exposureEv: v),
+                                  switchToFrameCompare: liveColorSwitchToFrame,
                                 ),
                               ),
-                              DropdownMenuItem(
-                                value: 4,
-                                child: Text(
-                                  zh ? '莱因伯格虚拟暗场滤色' : 'Virtual Rheinberg Optical Tint',
-                                  style: const TextStyle(fontSize: 12),
-                                  overflow: TextOverflow.ellipsis,
+                              CompactParamSlider(
+                                sliderKey: const Key('slider_wb_temp'),
+                                label: zh ? '色温' : 'Temp',
+                                valueText:
+                                    '${p.wbTemperature > 0 ? "+" : ""}${(p.wbTemperature * 50).round()}',
+                                value: p.wbTemperature,
+                                min: -1.0,
+                                max: 1.0,
+                                trackGradientColors: _kWbTempGradient,
+                                onDoubleTapReset: () => c.updateCameraRawParams(
+                                  p.copyWith(wbTemperature: 0.0),
+                                  switchToFrameCompare: liveColorSwitchToFrame,
+                                ),
+                                onChanged: (v) => c.updateCameraRawParams(
+                                  p.copyWith(wbTemperature: v),
+                                  switchToFrameCompare: liveColorSwitchToFrame,
                                 ),
                               ),
-                              DropdownMenuItem(
-                                value: 5,
-                                child: Text(
-                                  zh ? '荧光绿增强滤色' : 'Virtual GFP Fluorescence Tint',
-                                  style: const TextStyle(fontSize: 12),
-                                  overflow: TextOverflow.ellipsis,
+                              CompactParamSlider(
+                                sliderKey: const Key('slider_wb_tint'),
+                                label: zh ? '色调' : 'Tint',
+                                valueText:
+                                    '${p.wbTint > 0 ? "+" : ""}${(p.wbTint * 50).round()}',
+                                value: p.wbTint,
+                                min: -1.0,
+                                max: 1.0,
+                                trackGradientColors: _kWbTintGradient,
+                                onDoubleTapReset: () => c.updateCameraRawParams(
+                                  p.copyWith(wbTint: 0.0),
+                                  switchToFrameCompare: liveColorSwitchToFrame,
+                                ),
+                                onChanged: (v) => c.updateCameraRawParams(
+                                  p.copyWith(wbTint: v),
+                                  switchToFrameCompare: liveColorSwitchToFrame,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+
+                              _GroupHeader(Icons.grain, zh ? '细节' : 'Detail'),
+                              CompactParamSlider(
+                                sliderKey: const Key('slider_contrast'),
+                                label: zh ? '对比度' : 'Contrast',
+                                valueText: '${(p.ldciStrength * 100).round()}%',
+                                value: p.ldciStrength,
+                                min: 0.0,
+                                max: 0.85,
+                                onDoubleTapReset: () => c.updateCameraRawParams(
+                                  p.copyWith(ldciStrength: defaults.ldciStrength),
+                                  switchToFrameCompare: liveColorSwitchToFrame,
+                                ),
+                                onChanged: (v) => c.updateCameraRawParams(
+                                  p.copyWith(ldciStrength: v),
+                                  switchToFrameCompare: liveColorSwitchToFrame,
+                                ),
+                              ),
+                              CompactParamSlider(
+                                sliderKey: const Key('slider_texture'),
+                                label: zh ? '清晰度' : 'Clarity',
+                                valueText: '${(p.textureStrength * 100).round()}%',
+                                value: p.textureStrength,
+                                min: 0.0,
+                                max: 1.0,
+                                onDoubleTapReset: () => c.updateCameraRawParams(
+                                  p.copyWith(textureStrength: defaults.textureStrength),
+                                  switchToFrameCompare: liveColorSwitchToFrame,
+                                ),
+                                onChanged: (v) => c.updateCameraRawParams(
+                                  p.copyWith(textureStrength: v),
+                                  switchToFrameCompare: liveColorSwitchToFrame,
+                                ),
+                              ),
+                              CompactParamSlider(
+                                sliderKey: const Key('slider_luma_nr'),
+                                label: zh ? '明度降噪' : 'Luma NR',
+                                valueText: '${(p.lumaDenoiseStrength * 100).round()}%',
+                                value: p.lumaDenoiseStrength,
+                                min: 0.0,
+                                max: 1.0,
+                                onDoubleTapReset: () => c.updateCameraRawParams(
+                                  p.copyWith(lumaDenoiseStrength: defaults.lumaDenoiseStrength),
+                                  switchToFrameCompare: liveColorSwitchToFrame,
+                                ),
+                                onChanged: (v) => c.updateCameraRawParams(
+                                  p.copyWith(lumaDenoiseStrength: v),
+                                  switchToFrameCompare: liveColorSwitchToFrame,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+
+                              _GroupHeader(Icons.palette_outlined, zh ? '色彩' : 'Color'),
+                              CompactParamSlider(
+                                sliderKey: const Key('slider_saturation'),
+                                label: zh ? '饱和度' : 'Saturation',
+                                valueText:
+                                    '${p.saturationGain >= 1.0 ? "+" : ""}${((p.saturationGain - 1.0) * 100).round()}%',
+                                value: p.saturationGain,
+                                min: 0.50,
+                                max: 1.80,
+                                onDoubleTapReset: () => c.updateCameraRawParams(
+                                  p.copyWith(saturationGain: defaults.saturationGain),
+                                  switchToFrameCompare: liveColorSwitchToFrame,
+                                ),
+                                onChanged: (v) => c.updateCameraRawParams(
+                                  p.copyWith(saturationGain: v),
+                                  switchToFrameCompare: liveColorSwitchToFrame,
+                                ),
+                              ),
+                              CompactParamSlider(
+                                sliderKey: const Key('slider_chroma_nr'),
+                                label: zh ? '彩噪' : 'Chroma NR',
+                                valueText: '${(p.chromaDenoiseStrength * 100).round()}%',
+                                value: p.chromaDenoiseStrength,
+                                min: 0.0,
+                                max: 1.0,
+                                onDoubleTapReset: () => c.updateCameraRawParams(
+                                  p.copyWith(
+                                    chromaDenoiseStrength: defaults.chromaDenoiseStrength,
+                                  ),
+                                  switchToFrameCompare: liveColorSwitchToFrame,
+                                ),
+                                onChanged: (v) => c.updateCameraRawParams(
+                                  p.copyWith(chromaDenoiseStrength: v),
+                                  switchToFrameCompare: liveColorSwitchToFrame,
+                                ),
+                              ),
+                              CompactParamSlider(
+                                label: zh ? '黑位' : 'Blacks',
+                                valueText: p.enableDarkfieldBlackFloor
+                                    ? '${(p.darkfieldBlackFloor * 100).toStringAsFixed(1)}%'
+                                    : (zh ? '关' : 'Off'),
+                                value:
+                                    p.enableDarkfieldBlackFloor ? p.darkfieldBlackFloor : 0.0,
+                                min: 0.0,
+                                max: 0.20,
+                                onDoubleTapReset: () => c.updateCameraRawParams(
+                                  p.copyWith(
+                                    enableDarkfieldBlackFloor:
+                                        defaults.enableDarkfieldBlackFloor,
+                                    darkfieldBlackFloor: defaults.darkfieldBlackFloor,
+                                  ),
+                                  switchToFrameCompare: liveColorSwitchToFrame,
+                                ),
+                                onChanged: (v) => c.updateCameraRawParams(
+                                  p.copyWith(
+                                    enableDarkfieldBlackFloor: v >= 0.005,
+                                    darkfieldBlackFloor: v,
+                                  ),
+                                  switchToFrameCompare: liveColorSwitchToFrame,
                                 ),
                               ),
                             ],
-                            onChanged: (v) => c.updateInstantIspConfig(
-                              preset: v ?? 1,
-                              switchToFrameCompare: liveColorSwitchToFrame,
-                            ),
                           ),
-                          const SizedBox(height: 10),
-
-                          _GroupHeader(zh ? '光学修复 (平场暗角与边缘色差)' : 'Optics (Flat-Field & Chromatic Aberration)'),
-                          _CameraRawSlider(
-                            sliderKey: const Key('slider_lsc'),
-                            label: zh ? '平场暗角消除' : 'Flat-Field Vignette Removal',
-                            valueText: '${(p.lscStrength * 100).round()}%',
-                            value: p.lscStrength,
-                            min: 0.0,
-                            max: 1.0,
-                            onDoubleTapReset: () => c.updateCameraRawParams(
-                              p.copyWith(lscStrength: defaults.lscStrength),
-                              switchToFrameCompare: liveColorSwitchToFrame,
-                            ),
-                            onChanged: (v) => c.updateCameraRawParams(
-                              p.copyWith(lscStrength: v),
-                              switchToFrameCompare: liveColorSwitchToFrame,
-                            ),
-                          ),
-                          _CameraRawSlider(
-                            sliderKey: const Key('slider_cac'),
-                            label: zh ? '边缘色差消除' : 'Chromatic Fringe Suppression',
-                            valueText: '${(p.cacFringeStrength * 100).round()}%',
-                            value: p.cacFringeStrength,
-                            min: 0.0,
-                            max: 1.0,
-                            onDoubleTapReset: () => c.updateCameraRawParams(
-                              p.copyWith(cacFringeStrength: defaults.cacFringeStrength),
-                              switchToFrameCompare: liveColorSwitchToFrame,
-                            ),
-                            onChanged: (v) => c.updateCameraRawParams(
-                              p.copyWith(cacFringeStrength: v),
-                              switchToFrameCompare: liveColorSwitchToFrame,
-                            ),
-                          ),
-                          SwitchListTile(
-                            dense: true,
-                            contentPadding: EdgeInsets.zero,
-                            title: Text(
-                              zh ? '传感器坏点与热噪抑制' : 'Hot / Dead Pixel Suppression (DPC)',
-                              style: const TextStyle(fontSize: 12),
-                            ),
-                            value: p.enableDpc,
-                            onChanged: (v) => c.updateCameraRawParams(
-                              p.copyWith(enableDpc: v),
-                              switchToFrameCompare: liveColorSwitchToFrame,
-                            ),
-                          ),
-                          const Divider(height: 14, color: Color(0xFF232B38)),
-
-                          _GroupHeader(zh ? '光影与白平衡 (曝光与冷暖)' : 'Exposure & White Balance'),
-                          SwitchListTile(
-                            dense: true,
-                            contentPadding: EdgeInsets.zero,
-                            title: Text(
-                              zh ? '自动白平衡与全片防闪烁锁定' : 'Auto White Balance & Global 3A Lock',
-                              style: const TextStyle(fontSize: 12),
-                            ),
-                            value: p.enableAwb,
-                            onChanged: (v) => c.updateCameraRawParams(
-                              p.copyWith(enableAwb: v, global3aLock: true),
-                              switchToFrameCompare: liveColorSwitchToFrame,
-                            ),
-                          ),
-                          _CameraRawSlider(
-                            sliderKey: const Key('slider_exposure_ev'),
-                            label: zh ? '曝光亮度偏移' : 'Exposure Offset',
-                            valueText:
-                                '${p.exposureEv >= 0 ? "+" : ""}${p.exposureEv.toStringAsFixed(2)} EV',
-                            value: p.exposureEv,
-                            min: -1.5,
-                            max: 1.5,
-                            onDoubleTapReset: () => c.updateCameraRawParams(
-                              p.copyWith(exposureEv: 0.0),
-                              switchToFrameCompare: liveColorSwitchToFrame,
-                            ),
-                            onChanged: (v) => c.updateCameraRawParams(
-                              p.copyWith(exposureEv: v),
-                              switchToFrameCompare: liveColorSwitchToFrame,
-                            ),
-                          ),
-                          _CameraRawSlider(
-                            sliderKey: const Key('slider_wb_temp'),
-                            label: zh ? '色温微调 (冷 ↔ 暖)' : 'Temperature (Cool <-> Warm)',
-                            valueText:
-                                '${p.wbTemperature > 0 ? "+" : ""}${(p.wbTemperature * 50).round()}',
-                            value: p.wbTemperature,
-                            min: -1.0,
-                            max: 1.0,
-                            onDoubleTapReset: () => c.updateCameraRawParams(
-                              p.copyWith(wbTemperature: 0.0),
-                              switchToFrameCompare: liveColorSwitchToFrame,
-                            ),
-                            onChanged: (v) => c.updateCameraRawParams(
-                              p.copyWith(wbTemperature: v),
-                              switchToFrameCompare: liveColorSwitchToFrame,
-                            ),
-                          ),
-                          _CameraRawSlider(
-                            sliderKey: const Key('slider_wb_tint'),
-                            label: zh ? '色调微调 (绿 ↔ 洋红)' : 'Tint (Green <-> Magenta)',
-                            valueText: '${p.wbTint > 0 ? "+" : ""}${(p.wbTint * 50).round()}',
-                            value: p.wbTint,
-                            min: -1.0,
-                            max: 1.0,
-                            onDoubleTapReset: () => c.updateCameraRawParams(
-                              p.copyWith(wbTint: 0.0),
-                              switchToFrameCompare: liveColorSwitchToFrame,
-                            ),
-                            onChanged: (v) => c.updateCameraRawParams(
-                              p.copyWith(wbTint: v),
-                              switchToFrameCompare: liveColorSwitchToFrame,
-                            ),
-                          ),
-                          const Divider(height: 14, color: Color(0xFF232B38)),
-
-                          _GroupHeader(zh ? '细节与对比度 (细胞壁与纤毛纹理)' : 'Detail & Local Contrast'),
-                          _CameraRawSlider(
-                            sliderKey: const Key('slider_contrast'),
-                            label: zh ? '局部动态对比度' : 'Local Dynamic Contrast (CLAHE)',
-                            valueText: '${(p.ldciStrength * 100).round()}%',
-                            value: p.ldciStrength,
-                            min: 0.0,
-                            max: 0.85,
-                            onDoubleTapReset: () => c.updateCameraRawParams(
-                              p.copyWith(ldciStrength: defaults.ldciStrength),
-                              switchToFrameCompare: liveColorSwitchToFrame,
-                            ),
-                            onChanged: (v) => c.updateCameraRawParams(
-                              p.copyWith(ldciStrength: v),
-                              switchToFrameCompare: liveColorSwitchToFrame,
-                            ),
-                          ),
-                          _CameraRawSlider(
-                            sliderKey: const Key('slider_texture'),
-                            label: zh ? '微观纹理清晰度' : 'Fine Micro-Texture Clarity',
-                            valueText: '${(p.textureStrength * 100).round()}%',
-                            value: p.textureStrength,
-                            min: 0.0,
-                            max: 1.0,
-                            onDoubleTapReset: () => c.updateCameraRawParams(
-                              p.copyWith(textureStrength: defaults.textureStrength),
-                              switchToFrameCompare: liveColorSwitchToFrame,
-                            ),
-                            onChanged: (v) => c.updateCameraRawParams(
-                              p.copyWith(textureStrength: v),
-                              switchToFrameCompare: liveColorSwitchToFrame,
-                            ),
-                          ),
-                          SwitchListTile(
-                            dense: true,
-                            contentPadding: EdgeInsets.zero,
-                            title: Text(
-                              zh ? '伪相衬浮雕立体感' : 'Pseudo-Phase Relief Depth',
-                              style: const TextStyle(fontSize: 12),
-                            ),
-                            value: p.enablePseudoPhase,
-                            onChanged: (v) => c.updateCameraRawParams(
-                              p.copyWith(enablePseudoPhase: v),
-                              switchToFrameCompare: liveColorSwitchToFrame,
-                            ),
-                          ),
-                          _CameraRawSlider(
-                            sliderKey: const Key('slider_luma_nr'),
-                            label: zh ? '画面亮度降噪' : 'Luminance Denoise',
-                            valueText: '${(p.lumaDenoiseStrength * 100).round()}%',
-                            value: p.lumaDenoiseStrength,
-                            min: 0.0,
-                            max: 1.0,
-                            onDoubleTapReset: () => c.updateCameraRawParams(
-                              p.copyWith(lumaDenoiseStrength: defaults.lumaDenoiseStrength),
-                              switchToFrameCompare: liveColorSwitchToFrame,
-                            ),
-                            onChanged: (v) => c.updateCameraRawParams(
-                              p.copyWith(lumaDenoiseStrength: v),
-                              switchToFrameCompare: liveColorSwitchToFrame,
-                            ),
-                          ),
-                          const Divider(height: 14, color: Color(0xFF232B38)),
-
-                          _GroupHeader(zh ? '色彩与暗场黑位' : 'Color & Darkfield Black Floor'),
-                          _CameraRawSlider(
-                            sliderKey: const Key('slider_saturation'),
-                            label: zh ? '色彩饱和度' : 'Saturation',
-                            valueText:
-                                '${p.saturationGain >= 1.0 ? "+" : ""}${((p.saturationGain - 1.0) * 100).round()}%',
-                            value: p.saturationGain,
-                            min: 0.50,
-                            max: 1.80,
-                            onDoubleTapReset: () => c.updateCameraRawParams(
-                              p.copyWith(saturationGain: defaults.saturationGain),
-                              switchToFrameCompare: liveColorSwitchToFrame,
-                            ),
-                            onChanged: (v) => c.updateCameraRawParams(
-                              p.copyWith(saturationGain: v),
-                              switchToFrameCompare: liveColorSwitchToFrame,
-                            ),
-                          ),
-                          _CameraRawSlider(
-                            sliderKey: const Key('slider_chroma_nr'),
-                            label: zh ? '彩噪抑制' : 'Chroma Noise Suppression',
-                            valueText: '${(p.chromaDenoiseStrength * 100).round()}%',
-                            value: p.chromaDenoiseStrength,
-                            min: 0.0,
-                            max: 1.0,
-                            onDoubleTapReset: () => c.updateCameraRawParams(
-                              p.copyWith(chromaDenoiseStrength: defaults.chromaDenoiseStrength),
-                              switchToFrameCompare: liveColorSwitchToFrame,
-                            ),
-                            onChanged: (v) => c.updateCameraRawParams(
-                              p.copyWith(chromaDenoiseStrength: v),
-                              switchToFrameCompare: liveColorSwitchToFrame,
-                            ),
-                          ),
-                          _CameraRawSlider(
-                            label: zh ? '暗场黑位压制 (去背景灰雾)' : 'Darkfield Black-Floor Clamp',
-                            valueText: p.enableDarkfieldBlackFloor
-                                ? '${(p.darkfieldBlackFloor * 100).toStringAsFixed(1)}%'
-                                : (zh ? '关' : 'Off'),
-                            value: p.enableDarkfieldBlackFloor ? p.darkfieldBlackFloor : 0.0,
-                            min: 0.0,
-                            max: 0.20,
-                            onDoubleTapReset: () => c.updateCameraRawParams(
-                              p.copyWith(
-                                enableDarkfieldBlackFloor: defaults.enableDarkfieldBlackFloor,
-                                darkfieldBlackFloor: defaults.darkfieldBlackFloor,
-                              ),
-                              switchToFrameCompare: liveColorSwitchToFrame,
-                            ),
-                            onChanged: (v) => c.updateCameraRawParams(
-                              p.copyWith(
-                                enableDarkfieldBlackFloor: v >= 0.005,
-                                darkfieldBlackFloor: v,
-                              ),
-                              switchToFrameCompare: liveColorSwitchToFrame,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
                   ),
                 ),
-                const SizedBox(height: 9),
+                const SizedBox(height: 8),
 
+                // 04: AI Backend Segmented Pill + 2x2 Visual Telemetry Mini-Gauges
                 KeyedSubtree(
                   key: _keyAiMetrology,
                   child: _ProSectionCard(
                     key: const Key('pro_section_04'),
                     highlighted: c.activeProNode == ProPipelineNode.aiMetrology,
-                    title: zh
-                        ? '04 · 原始色度 V5 识别、标定与遥测'
-                        : '04 · Natural-Color AI, Calibration & Telemetry',
-                    trailing: zh ? '不受调色偏移影响' : 'Zero Color-Shift',
+                    icon: Icons.center_focus_strong,
+                    title: zh ? '04 · AI · 标尺' : '04 · AI & Scale',
+                    headerTrailing: _HeaderSwitch(
+                      label: zh ? '启用 AI 物种识别' : 'Enable ONNX specimen tracking',
+                      value: c.stage3bEnableAi,
+                      onChanged: c.setStage3bEnableAi,
+                    ),
                     child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        SwitchListTile(
-                          dense: true,
-                          contentPadding: EdgeInsets.zero,
-                          title: Text(
-                            zh ? '启用 V5 物种识别与时间戳矢量框' : 'Enable Optional ONNX Specimen Tracking',
-                            style: const TextStyle(fontSize: 12),
-                          ),
-                          subtitle: Text(
-                            zh
-                                ? '绑定去黑圈/稳像后的原始自然色度画面，防止白平衡干扰分类'
-                                : 'Runs on pre-ISP natural-color frames so grading never shifts AI accuracy',
-                            style: const TextStyle(fontSize: 12, color: Color(0xFF8B95A5)),
-                          ),
-                          value: c.stage3bEnableAi,
-                          onChanged: c.setStage3bEnableAi,
-                        ),
                         if (c.stage3bEnableAi) ...[
-                          DropdownButtonFormField<int>(
-                            isExpanded: true,
-                            initialValue: c.recognizeDevicePref,
-                            decoration: InputDecoration(
-                              labelText: zh ? '推理硬件后端' : 'Inference Backend',
-                              border: const OutlineInputBorder(),
-                              isDense: true,
-                            ),
-                            items: [
-                              DropdownMenuItem(
-                                value: 0,
-                                child: Text(
-                                  zh ? '自动 (优先 DirectML GPU，失败回退 CPU)' : 'Auto (DirectML GPU -> CPU Fallback)',
-                                  style: const TextStyle(fontSize: 12),
-                                  overflow: TextOverflow.ellipsis,
+                          Row(
+                            children: [
+                              Expanded(
+                                child: SegmentedButton<int>(
+                                  showSelectedIcon: false,
+                                  segments: [
+                                    ButtonSegment(
+                                      value: 0,
+                                      label: Text(
+                                        zh ? '自动' : 'Auto',
+                                        style: const TextStyle(fontSize: UiTokens.fsXs),
+                                      ),
+                                    ),
+                                    const ButtonSegment(
+                                      value: 1,
+                                      label: Text(
+                                        'GPU',
+                                        style: TextStyle(fontSize: UiTokens.fsXs),
+                                      ),
+                                    ),
+                                    const ButtonSegment(
+                                      value: 2,
+                                      label: Text(
+                                        'CPU',
+                                        style: TextStyle(fontSize: UiTokens.fsXs),
+                                      ),
+                                    ),
+                                  ],
+                                  selected: {c.recognizeDevicePref},
+                                  onSelectionChanged: (s) =>
+                                      c.setRecognizeDevicePref(s.first),
                                 ),
                               ),
-                              DropdownMenuItem(
-                                value: 1,
-                                child: Text(
-                                  zh ? '优先 GPU' : 'Prefer GPU',
-                                  style: const TextStyle(fontSize: 12),
+                              const SizedBox(width: 6),
+                              FilterChip(
+                                selected: c.burnAnnotationsOnExport,
+                                label: Text(
+                                  zh ? '烧录框' : 'Burn',
+                                  style: const TextStyle(fontSize: UiTokens.fsXs),
+                                ),
+                                visualDensity: VisualDensity.compact,
+                                onSelected: c.setBurnAnnotationsOnExport,
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                        ],
+                        if (rep != null) ...[
+                          Row(
+                            children: [
+                              Expanded(
+                                child: _TelemetryGaugeTile(
+                                  label: zh ? '暗角' : 'Vignette',
+                                  valueText:
+                                      '${(rep.diagnostics.vignetteDrop * 100).toStringAsFixed(0)}%',
+                                  ratio: (rep.diagnostics.vignetteDrop / 0.45).clamp(0.0, 1.0),
                                 ),
                               ),
-                              DropdownMenuItem(
-                                value: 2,
-                                child: Text(
-                                  zh ? '仅使用 CPU' : 'CPU Only',
-                                  style: const TextStyle(fontSize: 12),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: _TelemetryGaugeTile(
+                                  label: zh ? '色偏' : 'Cast',
+                                  valueText: rep.diagnostics.colorCastStrength
+                                      .toStringAsFixed(2),
+                                  ratio:
+                                      (rep.diagnostics.colorCastStrength / 0.6).clamp(0.0, 1.0),
                                 ),
                               ),
                             ],
-                            onChanged: (v) => c.setRecognizeDevicePref(v ?? 0),
                           ),
-                          SwitchListTile(
-                            dense: true,
-                            contentPadding: EdgeInsets.zero,
-                            title: Text(
-                              zh ? '同时导出烧录标框副本' : 'Also export burned-in annotation copy',
-                              style: const TextStyle(fontSize: 12),
-                            ),
-                            value: c.burnAnnotationsOnExport,
-                            onChanged: c.setBurnAnnotationsOnExport,
-                          ),
-                        ],
-                        const Divider(height: 12, color: Color(0xFF232B38)),
-                        _kvRow(
-                          zh ? '物理物镜标定' : 'Objective Calibration',
-                          c.activeProfile.isCalibrated
-                              ? c.activeProfile.displayName(zh)
-                              : (zh ? '未标定 (不虚标微米)' : 'Uncalibrated (No Fake µm)'),
-                        ),
-                        if (rep != null) ...[
-                          _kvRow(
-                            zh ? '色偏 / 暗角衰减' : 'Color Cast / Vignette',
-                            '${rep.diagnostics.colorCastStrength.toStringAsFixed(2)} / ${(rep.diagnostics.vignetteDrop * 100).toStringAsFixed(1)}%',
-                          ),
-                          _kvRow(
-                            zh ? 'Z 轴扫焦增益 / 漂移' : 'Z-Sweep Gain / Drift',
-                            '${rep.diagnostics.zSweepGain.toStringAsFixed(2)}x / ${rep.diagnostics.lpDrift.toStringAsFixed(3)}',
-                          ),
-                          _kvRow(
-                            zh ? '帧间抖动 / 闪烁' : 'Frame Jitter / Flicker',
-                            '${rep.diagnostics.jitterPx.toStringAsFixed(2)} px / ${rep.diagnostics.flickerDl.toStringAsFixed(2)}',
-                          ),
-                        ] else
-                          _kvRow(
-                            zh ? '光学遥测' : 'Optical Telemetry',
-                            zh ? '正在后台抽样分析...' : 'Sampling in background...',
-                          ),
-                        if (!c.activeProfile.isCalibrated) ...[
                           const SizedBox(height: 6),
-                          Align(
-                            alignment: Alignment.centerRight,
-                            child: OutlinedButton(
-                              onPressed: widget.onOpenCalibration,
-                              style: OutlinedButton.styleFrom(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                                minimumSize: Size.zero,
+                          Row(
+                            children: [
+                              Expanded(
+                                child: _TelemetryGaugeTile(
+                                  label: zh ? '扫焦' : 'Z-Gain',
+                                  valueText:
+                                      '${rep.diagnostics.zSweepGain.toStringAsFixed(2)}×',
+                                  ratio: ((rep.diagnostics.zSweepGain - 1.0) / 1.5)
+                                      .clamp(0.0, 1.0),
+                                ),
                               ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: _TelemetryGaugeTile(
+                                  label: zh ? '抖动' : 'Jitter',
+                                  valueText:
+                                      '${rep.diagnostics.jitterPx.toStringAsFixed(1)} px',
+                                  ratio: (rep.diagnostics.jitterPx / 6.0).clamp(0.0, 1.0),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                        ],
+                        Row(
+                          children: [
+                            const Icon(Icons.straighten, size: 14, color: UiTokens.warning),
+                            const SizedBox(width: 6),
+                            Expanded(
                               child: Text(
-                                zh ? '配置物镜微米标定...' : 'Configure µm Calibration...',
-                                style: const TextStyle(fontSize: 12),
+                                c.activeProfile.isCalibrated
+                                    ? c.activeProfile.displayName(zh)
+                                    : (zh ? '未标定 µm' : 'Uncalibrated'),
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: UiTokens.fsXs,
+                                  color: UiTokens.textSecondary,
+                                ),
                               ),
                             ),
-                          ),
-                        ],
+                            OutlinedButton(
+                              onPressed: widget.onOpenCalibration,
+                              child: Text(
+                                zh ? '标定' : 'Calibrate',
+                                style: const TextStyle(fontSize: UiTokens.fsXs),
+                              ),
+                            ),
+                          ],
+                        ),
                       ],
                     ),
                   ),
@@ -982,44 +1088,39 @@ class _ProCameraRawPanelState extends State<ProCameraRawPanel> {
             ),
           ),
         ),
-
         Container(
-          padding: const EdgeInsets.all(11),
-          decoration: const BoxDecoration(
-            color: Color(0xFF161A22),
-            border: Border(top: BorderSide(color: Color(0xFF262C38))),
-          ),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          color: UiTokens.bgPanel,
           child: SizedBox(
             height: 38,
             child: FilledButton.icon(
               key: const Key('btn_pro_render_pipeline'),
               onPressed: c.busy ? null : c.runOrderedPipeline,
-              style: FilledButton.styleFrom(
-                backgroundColor: const Color(0xFF0284C7),
-                foregroundColor: Colors.white,
-              ),
               icon: c.busy
                   ? const SizedBox(
                       width: 16,
                       height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2.2, color: Colors.white),
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.2,
+                        color: UiTokens.textPrimary,
+                      ),
                     )
                   : Icon(
-                      c.currentPlanProducesStaticImage ? Icons.layers : Icons.play_arrow_rounded,
-                      size: 19,
+                      c.currentPlanProducesStaticImage
+                          ? Icons.layers
+                          : Icons.play_arrow_rounded,
+                      size: 18,
                     ),
               label: Text(
                 c.busy
                     ? (c.isActiveClipRendering
-                        ? (zh ? '后台渲染中（可继续播放与浏览）...' : 'Rendering in background...')
-                        : (zh
-                            ? '等待 ${c.renderingClipName ?? "后台任务"} 完成...'
-                            : 'Waiting for ${c.renderingClipName ?? "background job"}...'))
+                        ? (zh ? '渲染中…' : 'Rendering...')
+                        : (zh ? '队列等待…' : 'Queued...'))
                     : (c.currentPlanProducesStaticImage
-                        ? (zh ? '合成全焦面静帧成片（直弹结果窗）' : 'Render All-in-Focus Still')
-                        : (zh ? '按当前管线渲染对比视频' : 'Render Enhanced Comparison Video')),
+                        ? (zh ? '合成全焦图' : 'Render Still')
+                        : (zh ? '渲染成片' : 'Render Video')),
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                style: const TextStyle(fontSize: UiTokens.fsSm, fontWeight: FontWeight.w700),
               ),
             ),
           ),
@@ -1027,27 +1128,154 @@ class _ProCameraRawPanelState extends State<ProCameraRawPanel> {
       ],
     );
   }
+}
 
-  Widget _kvRow(String k, String v) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 2),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              k,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 12, color: Color(0xFF8B95A5)),
-            ),
+class _HeaderSwitch extends StatelessWidget {
+  const _HeaderSwitch({
+    required this.label,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final String label;
+  final bool value;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      label: label,
+      toggled: value,
+      child: Tooltip(
+        message: label,
+        child: SizedBox(
+          height: 28,
+          child: Switch(
+            value: value,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            onChanged: onChanged,
           ),
-          const SizedBox(width: 8),
-          Flexible(
-            child: Text(
-              v,
-              textAlign: TextAlign.right,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 12, fontFamily: 'Consolas'),
+        ),
+      ),
+    );
+  }
+}
+
+class _PresetSwatchChip extends StatelessWidget {
+  const _PresetSwatchChip({
+    required this.label,
+    required this.swatchColor,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final Color swatchColor;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(UiTokens.rMd),
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 28, minWidth: 52),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          color: selected ? UiTokens.bgAccentSubtle : UiTokens.bgPanel,
+          borderRadius: BorderRadius.circular(UiTokens.rMd),
+          border: selected ? Border.all(color: UiTokens.borderActive) : null,
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            CustomPaint(
+              size: const Size(8, 8),
+              painter: _DotSwatchPainter(swatchColor),
             ),
+            const SizedBox(width: 5),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: UiTokens.fsXs,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                color: selected ? UiTokens.accentBright : UiTokens.textSecondary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _DotSwatchPainter extends CustomPainter {
+  const _DotSwatchPainter(this.color);
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.drawCircle(
+      Offset(size.width * 0.5, size.height * 0.5),
+      size.width * 0.5,
+      Paint()..color = color,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _DotSwatchPainter old) => old.color != color;
+}
+
+class _TelemetryGaugeTile extends StatelessWidget {
+  const _TelemetryGaugeTile({
+    required this.label,
+    required this.valueText,
+    required this.ratio,
+  });
+
+  final String label;
+  final String valueText;
+  final double ratio;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      decoration: BoxDecoration(
+        color: UiTokens.bgPanel,
+        borderRadius: BorderRadius.circular(UiTokens.rSm),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  label,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: UiTokens.fsXs,
+                    color: UiTokens.textMuted,
+                  ),
+                ),
+              ),
+              Text(
+                valueText,
+                style: const TextStyle(
+                  fontSize: UiTokens.fsXs,
+                  fontWeight: FontWeight.w600,
+                  color: UiTokens.textPrimary,
+                  fontFeatures: UiTokens.tabularFigures,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          CustomPaint(
+            size: const Size(double.infinity, 3),
+            painter: _MiniBarPainter(ratio),
           ),
         ],
       ),
@@ -1055,29 +1283,54 @@ class _ProCameraRawPanelState extends State<ProCameraRawPanel> {
   }
 }
 
+class _MiniBarPainter extends CustomPainter {
+  const _MiniBarPainter(this.ratio);
+  final double ratio;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final full = RRect.fromRectAndRadius(
+      Offset.zero & size,
+      const Radius.circular(2),
+    );
+    canvas.drawRRect(full, Paint()..color = UiTokens.bgElevated);
+    final fillW = (size.width * ratio.clamp(0.0, 1.0)).clamp(2.0, size.width);
+    final active = RRect.fromRectAndRadius(
+      Rect.fromLTWH(0, 0, fillW, size.height),
+      const Radius.circular(2),
+    );
+    canvas.drawRRect(active, Paint()..color = UiTokens.accent);
+  }
+
+  @override
+  bool shouldRepaint(covariant _MiniBarPainter old) => old.ratio != ratio;
+}
+
 class _ProSectionCard extends StatelessWidget {
   const _ProSectionCard({
     super.key,
     required this.highlighted,
+    required this.icon,
     required this.title,
-    required this.trailing,
-    required this.child,
+    this.headerTrailing,
+    this.child,
   });
 
   final bool highlighted;
+  final IconData icon;
   final String title;
-  final String trailing;
-  final Widget child;
+  final Widget? headerTrailing;
+  final Widget? child;
 
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: const Color(0xFF141820),
+      color: UiTokens.bgElevated,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(6),
-        side: BorderSide(
-          color: highlighted ? const Color(0xFF0284C7) : const Color(0xFF262C38),
-        ),
+        borderRadius: BorderRadius.circular(UiTokens.rMd),
+        side: highlighted
+            ? const BorderSide(color: UiTokens.borderActive)
+            : BorderSide.none,
       ),
       child: Padding(
         padding: const EdgeInsets.all(10),
@@ -1086,23 +1339,29 @@ class _ProSectionCard extends StatelessWidget {
           children: [
             Row(
               children: [
+                Icon(icon, size: 15, color: UiTokens.accent),
+                const SizedBox(width: 6),
                 Expanded(
                   child: Text(
                     title,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
-                      fontSize: 12.5,
+                      fontSize: UiTokens.fsSm,
                       fontWeight: FontWeight.w700,
-                      color: Color(0xFFE2E8F0),
+                      color: UiTokens.textPrimary,
                     ),
                   ),
                 ),
-                const SizedBox(width: 6),
-                Text(trailing, style: const TextStyle(fontSize: 12, color: Color(0xFF7DD3FC))),
+                if (headerTrailing != null) ...[
+                  const SizedBox(width: 6),
+                  headerTrailing!,
+                ],
               ],
             ),
-            const SizedBox(height: 8),
-            child,
+            if (child != null) ...[
+              const SizedBox(height: 8),
+              child!,
+            ],
           ],
         ),
       ),
@@ -1111,90 +1370,25 @@ class _ProSectionCard extends StatelessWidget {
 }
 
 class _GroupHeader extends StatelessWidget {
-  const _GroupHeader(this.title);
+  const _GroupHeader(this.icon, this.title);
+
+  final IconData icon;
   final String title;
 
   @override
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 4),
-      child: Text(
-        title,
-        style: const TextStyle(
-          fontSize: 12,
-          fontWeight: FontWeight.w700,
-          color: Color(0xFF7DD3FC),
-        ),
-      ),
-    );
-  }
-}
-
-class _CameraRawSlider extends StatelessWidget {
-  const _CameraRawSlider({
-    this.sliderKey,
-    required this.label,
-    required this.valueText,
-    required this.value,
-    required this.min,
-    required this.max,
-    this.divisions,
-    required this.onDoubleTapReset,
-    required this.onChanged,
-  });
-
-  final Key? sliderKey;
-  final String label;
-  final String valueText;
-  final double value;
-  final double min;
-  final double max;
-  final int? divisions;
-  final VoidCallback onDoubleTapReset;
-  final ValueChanged<double> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 2),
-      child: Column(
+      child: Row(
         children: [
-          GestureDetector(
-            onDoubleTap: onDoubleTapReset,
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    label,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 12, color: Color(0xFFCBD5E1)),
-                  ),
-                ),
-                Text(
-                  valueText,
-                  style: const TextStyle(
-                    fontSize: 12,
-                    fontFamily: 'Consolas',
-                    fontWeight: FontWeight.w600,
-                    color: Color(0xFFE0F2FE),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          SliderTheme(
-            data: SliderTheme.of(context).copyWith(
-              trackHeight: 2.5,
-              overlayShape: const RoundSliderOverlayShape(overlayRadius: 10),
-              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5.5),
-            ),
-            child: Slider(
-              key: sliderKey,
-              min: min,
-              max: max,
-              divisions: divisions,
-              value: value.clamp(min, max),
-              onChanged: onChanged,
+          Icon(icon, size: 13, color: UiTokens.accentBright),
+          const SizedBox(width: 4),
+          Text(
+            title,
+            style: const TextStyle(
+              fontSize: UiTokens.fsXs,
+              fontWeight: FontWeight.w700,
+              color: UiTokens.accentBright,
             ),
           ),
         ],

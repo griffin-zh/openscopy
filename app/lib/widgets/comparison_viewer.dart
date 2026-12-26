@@ -11,6 +11,7 @@ import '../ffi/openscopy_engine.dart';
 import '../models/triage_models.dart';
 import '../state/live_color_matrix.dart';
 import '../state/workbench_controller.dart';
+import '../theme/ui_tokens.dart';
 
 // Central workstation media stage:
 // - Single video playback before rendering;
@@ -129,7 +130,6 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
 
   bool get _isDualActive => widget.controller.canDualCompareVideos;
 
-  // Keeps slave (_rawPlayer) locked to master (_enhPlayer) along normalized timeline progress.
   void _guardDualSync() {
     if (!_isDualActive || !_playing) return;
     final now = DateTime.now();
@@ -168,7 +168,6 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
 
     _loadedRawPath = rawTarget;
     _loadedEnhPath = enhTarget;
-    // Serialize libmpv open/stop/play calls so rapid clip switching never races on native players.
     _reopenPending = true;
     if (!_reopenInFlight) {
       unawaited(_drainReopenQueue());
@@ -205,11 +204,9 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
   ) async {
     try {
       if (dual) {
-        // Mute reference raw stream so dual playback never produces audio echo.
         await rawPl.setVolume(0.0);
         await enhPl.setVolume(100.0);
         if (_disposed || _reopenPending) return;
-        // Open players sequentially so both VideoOutputs never race on D3D texture resize.
         await rawPl.open(Media(rawTarget), play: false);
         if (_disposed || _reopenPending) return;
         await enhPl.open(Media(enhTarget), play: false);
@@ -312,7 +309,6 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
       }
       final dir = Directory(p.join(widget.controller.workRootDir, 'shaders'));
       dir.createSync(recursive: true);
-      // Alternate two filenames so mpv always detects a changed shader path and reloads cleanly.
       final slot = _shaderSlot++ & 1;
       final file = File(p.join(dir.path, 'live_isp_${tag}_$slot.glsl'));
       file.writeAsStringSync(glslSource, flush: true);
@@ -336,7 +332,6 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
       s.cancel();
     }
     _subs.clear();
-    // Defer disposal until any in-flight native libmpv call returns.
     if (!_reopenInFlight) {
       _disposePlayersNow();
     }
@@ -397,6 +392,9 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
       _rawPlayer?.seek(Duration(milliseconds: masterMs));
     }
     widget.controller.updatePlaybackPositionSec(masterMs * 0.001);
+    if (_rawPlayer == null && mounted) {
+      setState(() {});
+    }
   }
 
   void _seekMasterSeconds(double sec) {
@@ -423,11 +421,11 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
 
   void _seekToSequenceFrame(SequencePreviewBundle seq, int frameIndex) {
     final c = widget.controller;
-    if (c.displayMode != ViewportDisplayMode.videoPlayer && c.originalPlayableVideoPath.isNotEmpty) {
+    if (c.displayMode != ViewportDisplayMode.videoPlayer &&
+        c.originalPlayableVideoPath.isNotEmpty) {
       c.setDisplayMode(ViewportDisplayMode.videoPlayer);
     }
-    final norm = seq.frameCount > 1 ? frameIndex / (seq.frameCount - 1) : 0.0;
-    _seekSharedProgress(norm);
+    _seekMasterSeconds(seq.secForFrame(frameIndex));
   }
 
   int get _masterDurationMs {
@@ -472,217 +470,224 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
     final activeBoxes = c.showAiOverlay
         ? aiRes.boxesAtMs(curPosMs, isStaticImage: !(out?.isVideoOutput ?? canPlayVideo))
         : const <DetectionBox>[];
+    final scale = MediaQuery.textScalerOf(context).scale(1.0);
 
     return Column(
       children: [
-        // 1. Clean Modality-Aware Viewport Sub-Toolbar (NO 3D Depth Map, NO hidden Still Tabs)
         Container(
-          height: 40,
-          padding: const EdgeInsets.symmetric(horizontal: 12),
+          height: 36,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
           decoration: const BoxDecoration(
-            color: Color(0xFF141820),
-            border: Border(bottom: BorderSide(color: Color(0xFF262C38))),
+            color: UiTokens.bgPanel,
+            border: Border(bottom: BorderSide(color: UiTokens.borderSubtle)),
           ),
           child: LayoutBuilder(
-            builder: (context, constraints) => SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: ConstrainedBox(
-                constraints: BoxConstraints(minWidth: constraints.maxWidth),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (canPlayVideo && dualVideoReady) ...[
-                          SegmentedButton<VideoCompareLayout>(
-                            showSelectedIcon: false,
-                            style: const ButtonStyle(visualDensity: VisualDensity.compact),
-                            segments: [
-                              ButtonSegment(
-                                value: VideoCompareLayout.sideBySide,
-                                label: Text(
-                                  zh ? '双视频并排同步' : 'Side-by-Side Sync',
-                                  style: const TextStyle(fontSize: 12),
-                                ),
-                              ),
-                              ButtonSegment(
-                                value: VideoCompareLayout.splitWipe,
-                                label: Text(
-                                  zh ? '滑动分割同步' : 'Split-Wipe Sync',
-                                  style: const TextStyle(fontSize: 12),
-                                ),
-                              ),
-                              ButtonSegment(
-                                value: VideoCompareLayout.singleEnhanced,
-                                label: Text(
-                                  zh ? '仅播成片' : 'Result Only',
-                                  style: const TextStyle(fontSize: 12),
-                                ),
-                              ),
-                              ButtonSegment(
-                                value: VideoCompareLayout.singleOriginal,
-                                label: Text(
-                                  zh ? '仅播原片' : 'Original Only',
-                                  style: const TextStyle(fontSize: 12),
-                                ),
-                              ),
-                            ],
-                            selected: {c.videoCompareLayout},
-                            onSelectionChanged: (s) => c.setVideoCompareLayout(s.first),
-                          ),
-                          const SizedBox(width: 8),
-                        ] else if (canPlayVideo || c.isActiveImageSequence) ...[
-                          Builder(builder: (context) {
-                            final seq = c.activeSequencePreview;
-                            final curSeqFrame = seq?.frameIndexForSec(curPosMs * 0.001) ?? 0;
-                            final badgeText = seq != null
-                                ? (mode == ViewportDisplayMode.videoPlayer
-                                    ? (zh
-                                        ? '图像序列（共 ${seq.frameCount} 帧 · 第 ${curSeqFrame + 1} 帧 · ${seq.fileNameAt(curSeqFrame)}）'
-                                        : 'Image Sequence (${seq.frameCount} frames · #${curSeqFrame + 1} · ${seq.fileNameAt(curSeqFrame)})')
-                                    : (zh
-                                        ? '图像序列单帧 Micro-ISP 对比（第 ${curSeqFrame + 1} / ${seq.frameCount} 帧）'
-                                        : 'Sequence Frame Micro-ISP Compare (#${curSeqFrame + 1} / ${seq.frameCount})'))
-                                : (c.isActiveImageSequence
-                                    ? (c.sequencePreviewLoading
-                                        ? (zh
-                                            ? '图像序列（正在生成逐帧播放流与缩略图条...）'
-                                            : 'Image Sequence (building playback stream & filmstrip...)')
-                                        : (zh ? '图像序列预览' : 'Image Sequence Preview'))
-                                    : (mode == ViewportDisplayMode.videoPlayer
-                                        ? (zh ? '原视频实时预览' : 'Live Original Video Preview')
-                                        : (zh
-                                            ? '单帧 Micro-ISP 调色对比预览'
-                                            : 'Single-Frame Micro-ISP A/B Preview')));
-                            final accent = seq != null;
-                            return Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                              decoration: BoxDecoration(
-                                color: accent
-                                    ? const Color(0xFF102A3D)
-                                    : const Color(0xFF19212E),
-                                borderRadius: BorderRadius.circular(4),
-                                border: Border.all(
-                                  color: accent
-                                      ? const Color(0xFF0284C7)
-                                      : const Color(0xFF2A3648),
-                                ),
-                              ),
-                              child: Text(
-                                badgeText,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: accent
-                                      ? const Color(0xFFBAE6FD)
-                                      : const Color(0xFFCBD5E1),
-                                ),
-                              ),
-                            );
-                          }),
-                          const SizedBox(width: 8),
-                        ],
-                        if (canPlayVideo)
-                          mode == ViewportDisplayMode.splitCompare
-                              ? FilledButton.tonalIcon(
-                                  key: const Key('btn_return_video'),
-                                  onPressed: () {
-                                    c.setDisplayMode(ViewportDisplayMode.videoPlayer);
-                                    _playAll();
-                                  },
-                                  style: FilledButton.styleFrom(
-                                    padding:
-                                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                                    minimumSize: Size.zero,
-                                  ),
-                                  icon: const Icon(Icons.play_circle_outline, size: 15),
+            builder: (context, constraints) {
+              final compactSegments =
+                  constraints.maxWidth < (zh ? 880 : 1080) || scale > 1.05;
+              final compactBar = constraints.maxWidth < 1080 || scale > 1.05;
+              final ultraCompactBar = constraints.maxWidth < 760 || scale > 1.12;
+              return SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minWidth: constraints.maxWidth),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (canPlayVideo && dualVideoReady) ...[
+                            SegmentedButton<VideoCompareLayout>(
+                              showSelectedIcon: false,
+                              segments: [
+                                ButtonSegment(
+                                  value: VideoCompareLayout.sideBySide,
                                   label: Text(
-                                    zh ? '返回视频播放' : 'Back to Video',
-                                    style: const TextStyle(fontSize: 12),
-                                  ),
-                                )
-                              : OutlinedButton.icon(
-                                  key: const Key('btn_frame_ab_preview'),
-                                  onPressed: _enterFrameTuningPreview,
-                                  style: OutlinedButton.styleFrom(
-                                    padding:
-                                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                                    minimumSize: Size.zero,
-                                  ),
-                                  icon: const Icon(Icons.tune, size: 14),
-                                  label: Text(
-                                    zh ? '当前帧调色 A/B 预览' : 'Frame Grading A/B',
-                                    style: const TextStyle(fontSize: 12),
+                                    compactSegments
+                                        ? (zh ? '并排' : '2-Up')
+                                        : (zh ? '双视频并排同步' : 'Side-by-Side Sync'),
+                                    style: const TextStyle(fontSize: UiTokens.fsXs),
                                   ),
                                 ),
-                      ],
-                    ),
-                    const SizedBox(width: 10),
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (c.hasStaticResultOutput) ...[
-                          FilledButton.tonalIcon(
-                            key: const Key('btn_reopen_static_modal'),
-                            onPressed: c.openStaticResultModal,
-                            style: FilledButton.styleFrom(
-                              backgroundColor: const Color(0xFF123047),
-                              foregroundColor: const Color(0xFF7DD3FC),
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                              minimumSize: Size.zero,
+                                ButtonSegment(
+                                  value: VideoCompareLayout.splitWipe,
+                                  label: Text(
+                                    compactBar
+                                        ? (zh ? '分割' : 'Wipe')
+                                        : (zh ? '滑动分割同步' : 'Split-Wipe Sync'),
+                                    style: const TextStyle(fontSize: UiTokens.fsXs),
+                                  ),
+                                ),
+                                ButtonSegment(
+                                  value: VideoCompareLayout.singleEnhanced,
+                                  label: Text(
+                                    compactBar
+                                        ? (zh ? '成片' : 'Result')
+                                        : (zh ? '仅播成片' : 'Result Only'),
+                                    style: const TextStyle(fontSize: UiTokens.fsXs),
+                                  ),
+                                ),
+                                ButtonSegment(
+                                  value: VideoCompareLayout.singleOriginal,
+                                  label: Text(
+                                    compactBar
+                                        ? (zh ? '原片' : 'Orig')
+                                        : (zh ? '仅播原片' : 'Original Only'),
+                                    style: const TextStyle(fontSize: UiTokens.fsXs),
+                                  ),
+                                ),
+                              ],
+                              selected: {c.videoCompareLayout},
+                              onSelectionChanged: (s) => c.setVideoCompareLayout(s.first),
                             ),
-                            icon: const Icon(Icons.layers_outlined, size: 15),
+                            const SizedBox(width: 8),
+                          ] else if (canPlayVideo || c.isActiveImageSequence) ...[
+                            Builder(builder: (context) {
+                              final seq = c.activeSequencePreview;
+                              final curSeqFrame = seq?.frameIndexForSec(curPosMs * 0.001) ?? 0;
+                              final badgeText = seq != null
+                                  ? (mode == ViewportDisplayMode.videoPlayer
+                                      ? (compactBar
+                                          ? (zh
+                                              ? '图像序列（共 ${seq.frameCount} 帧 · #${curSeqFrame + 1}）'
+                                              : 'Sequence (${seq.frameCount}f · #${curSeqFrame + 1})')
+                                          : (zh
+                                              ? '图像序列（共 ${seq.frameCount} 帧 · 第 ${curSeqFrame + 1} 帧 · ${seq.fileNameAt(curSeqFrame)}）'
+                                              : 'Image Sequence (${seq.frameCount} frames · #${curSeqFrame + 1} · ${seq.fileNameAt(curSeqFrame)})'))
+                                      : (zh
+                                          ? '序列单帧对比 (#${curSeqFrame + 1}/${seq.frameCount})'
+                                          : 'Seq A/B (#${curSeqFrame + 1}/${seq.frameCount})'))
+                                  : (c.isActiveImageSequence
+                                      ? (c.sequencePreviewLoading
+                                          ? (zh ? '序列生成中...' : 'Building sequence...')
+                                          : (zh ? '图像序列预览' : 'Sequence Preview'))
+                                      : (mode == ViewportDisplayMode.videoPlayer
+                                          ? (ultraCompactBar && !zh
+                                              ? 'Live Video'
+                                              : (zh ? '原视频实时预览' : 'Live Original Video Preview'))
+                                          : (zh ? '单帧 Micro-ISP 对比' : 'Single-Frame A/B')));
+                              final accent = seq != null;
+                              return Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: accent ? UiTokens.bgAccentSubtle : UiTokens.bgElevated,
+                                  borderRadius: BorderRadius.circular(UiTokens.rSm),
+                                ),
+                                child: Text(
+                                  badgeText,
+                                  style: TextStyle(
+                                    fontSize: UiTokens.fsXs,
+                                    color: accent
+                                        ? UiTokens.accentBright
+                                        : UiTokens.textSecondary,
+                                  ),
+                                ),
+                              );
+                            }),
+                            const SizedBox(width: 8),
+                          ],
+                          if (canPlayVideo)
+                            mode == ViewportDisplayMode.splitCompare
+                                ? FilledButton.tonalIcon(
+                                    key: const Key('btn_return_video'),
+                                    onPressed: () {
+                                      c.setDisplayMode(ViewportDisplayMode.videoPlayer);
+                                      _playAll();
+                                    },
+                                    icon: const Icon(Icons.play_circle_outline, size: 15),
+                                    label: Text(
+                                      compactBar
+                                          ? (zh ? '回视频' : 'Video')
+                                          : (zh ? '返回视频播放' : 'Back to Video'),
+                                      style: const TextStyle(fontSize: UiTokens.fsXs),
+                                    ),
+                                  )
+                                : OutlinedButton.icon(
+                                    key: const Key('btn_frame_ab_preview'),
+                                    onPressed: _enterFrameTuningPreview,
+                                    icon: const Icon(Icons.tune, size: 14),
+                                    label: Text(
+                                      compactBar
+                                          ? (zh ? '调色 A/B' : 'A/B')
+                                          : (zh ? '当前帧调色 A/B 预览' : 'Frame Grading A/B'),
+                                      style: const TextStyle(fontSize: UiTokens.fsXs),
+                                    ),
+                                  ),
+                        ],
+                      ),
+                      const SizedBox(width: 8),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (c.hasStaticResultOutput) ...[
+                            FilledButton.tonalIcon(
+                              key: const Key('btn_reopen_static_modal'),
+                              onPressed: c.openStaticResultModal,
+                              style: FilledButton.styleFrom(
+                                backgroundColor: UiTokens.bgAccentSubtle,
+                                foregroundColor: UiTokens.accentBright,
+                              ),
+                              icon: const Icon(Icons.layers_outlined, size: 15),
+                              label: Text(
+                                compactBar
+                                    ? (zh ? '全焦图 ↗' : 'Still ↗')
+                                    : (zh ? '查看全焦面成片弹窗 ↗' : 'View Stacked Still ↗'),
+                                style: const TextStyle(fontSize: UiTokens.fsXs),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                          ],
+                          FilterChip(
+                            key: const Key('btn_toggle_ruler'),
+                            selected: c.rulerActive,
                             label: Text(
-                              zh ? '查看全焦面成片弹窗 ↗' : 'View Stacked Still ↗',
-                              style: const TextStyle(fontSize: 12),
+                              compactBar
+                                  ? (zh ? '标尺' : 'Ruler')
+                                  : (zh ? '画布标尺' : 'Canvas Ruler'),
+                              style: const TextStyle(fontSize: UiTokens.fsXs),
                             ),
+                            visualDensity: VisualDensity.compact,
+                            onSelected: (_) => c.toggleRulerTool(),
                           ),
-                          const SizedBox(width: 8),
+                          const SizedBox(width: 6),
+                          ValueListenableBuilder<LiveRecognitionSnapshot>(
+                            valueListenable: c.liveRoiNotifier,
+                            builder: (context, snap, _) {
+                              final cnt = activeBoxes.isNotEmpty
+                                  ? activeBoxes.length
+                                  : snap.boxes.length;
+                              final badge = c.showAiOverlay && snap.provider.isNotEmpty
+                                  ? (ultraCompactBar && !zh
+                                      ? 'ROI (${snap.provider}${cnt > 0 ? "·$cnt" : ""})'
+                                      : (zh
+                                          ? '实时ROI (${snap.provider}${cnt > 0 ? " · $cnt" : ""})'
+                                          : 'Live ROI (${snap.provider}${cnt > 0 ? " · $cnt" : ""})'))
+                                  : (zh ? '实时AI框' : 'AI ROI');
+                              return FilterChip(
+                                key: const Key('btn_toggle_ai_overlay'),
+                                selected: c.showAiOverlay,
+                                label: Text(
+                                  badge,
+                                  style: const TextStyle(fontSize: UiTokens.fsXs),
+                                ),
+                                visualDensity: VisualDensity.compact,
+                                onSelected: (_) => c.toggleAiOverlay(),
+                              );
+                            },
+                          ),
                         ],
-                        FilterChip(
-                          key: const Key('btn_toggle_ruler'),
-                          selected: c.rulerActive,
-                          label: Text(
-                            zh ? '画布标尺' : 'Canvas Ruler',
-                            style: const TextStyle(fontSize: 12),
-                          ),
-                          visualDensity: VisualDensity.compact,
-                          onSelected: (_) => c.toggleRulerTool(),
-                        ),
-                        const SizedBox(width: 6),
-                        ValueListenableBuilder<LiveRecognitionSnapshot>(
-                          valueListenable: c.liveRoiNotifier,
-                          builder: (context, snap, _) {
-                            final cnt = activeBoxes.isNotEmpty
-                                ? activeBoxes.length
-                                : snap.boxes.length;
-                            final badge = c.showAiOverlay && snap.provider.isNotEmpty
-                                ? (zh
-                                    ? '实时ROI (${snap.provider}${cnt > 0 ? " · $cnt" : ""})'
-                                    : 'Live ROI (${snap.provider}${cnt > 0 ? " · $cnt" : ""})')
-                                : (zh ? '实时AI画框' : 'Live AI Boxes');
-                            return FilterChip(
-                              key: const Key('btn_toggle_ai_overlay'),
-                              selected: c.showAiOverlay,
-                              label: Text(badge, style: const TextStyle(fontSize: 12)),
-                              visualDensity: VisualDensity.compact,
-                              onSelected: (_) => c.toggleAiOverlay(),
-                            );
-                          },
-                        ),
-                      ],
-                    ),
-                  ],
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-            ),
+              );
+            },
           ),
         ),
-
-        // 2. Main Media Canvas
         Expanded(
           child: Container(
-            color: const Color(0xFF080A0D),
+            color: UiTokens.bgCanvas,
             child: Stack(
               fit: StackFit.expand,
               children: [
@@ -706,19 +711,13 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
             ),
           ),
         ),
-
-        // 2.5 Clickable thumbnail filmstrip for multi-frame image sequences
         if (c.activeSequencePreview != null && c.activeSequencePreview!.thumbs.isNotEmpty)
           _buildSequenceFilmstrip(
             c.activeSequencePreview!,
             c.activeSequencePreview!.frameIndexForSec(curPosMs * 0.001),
             zh,
           ),
-
-        // 3. Shared Video Transport Dock (controls single or synchronized dual video players)
-        if (canPlayVideo) _buildSharedVideoTransportDock(c, tr, aiRes, dualVideoReady),
-
-        // 4. Video Output Summary & Export Action Bar (for video outputs; static outputs use popup modal)
+        if (canPlayVideo) _buildSharedVideoTransportDock(c, tr, dualVideoReady),
         if (out != null && out.ok && out.isVideoOutput) _buildOutputActionBar(c, out, aiRes),
       ],
     );
@@ -748,14 +747,14 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                 right: 12,
                 bottom: 12,
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                   decoration: BoxDecoration(
-                    color: const Color(0xD9451A1A),
-                    borderRadius: BorderRadius.circular(4),
+                    color: UiTokens.bgDangerSubtle,
+                    borderRadius: BorderRadius.circular(UiTokens.rSm),
                   ),
                   child: Text(
                     zh ? '播放器异常：$_playerError' : 'Player error: $_playerError',
-                    style: const TextStyle(fontSize: 12, color: Color(0xFFFECACA)),
+                    style: const TextStyle(fontSize: UiTokens.fsXs, color: UiTokens.danger),
                   ),
                 ),
               ),
@@ -763,7 +762,6 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
         );
       }
 
-      // Headless widget-test fallback when embedded native Direct3D mpv texture is disabled.
       final label = dualVideoReady
           ? (zh
               ? '双视频共享进度条同步对比就绪 (${c.videoCompareLayout.name})'
@@ -781,7 +779,10 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
             key: const Key('live_video_color_filter'),
             colorFilter: ColorFilter.matrix(testMatrix),
             child: Center(
-              child: Text(label, style: const TextStyle(fontSize: 13, color: Color(0xFF9AA3B2))),
+              child: Text(
+                label,
+                style: const TextStyle(fontSize: UiTokens.fsSm, color: UiTokens.textMuted),
+              ),
             ),
           ),
           if (c.showAiOverlay)
@@ -796,7 +797,8 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                     painter: AiBoxesOverlayPainter(
                       boxes: boxes,
                       mediaWidth: snap.videoWidth > 0 ? snap.videoWidth : c.activeImageWidth,
-                      mediaHeight: snap.videoHeight > 0 ? snap.videoHeight : c.activeImageHeight,
+                      mediaHeight:
+                          snap.videoHeight > 0 ? snap.videoHeight : c.activeImageHeight,
                       zh: zh,
                     ),
                   ),
@@ -811,7 +813,7 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
       return Center(
         child: Text(
           zh ? '暂无可显示预览帧' : 'No preview frame available',
-          style: const TextStyle(fontSize: 13, color: Color(0xFF8B95A5)),
+          style: const TextStyle(fontSize: UiTokens.fsSm, color: UiTokens.textMuted),
         ),
       );
     }
@@ -873,9 +875,9 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
       );
     }
 
-    // Avoid double-grading when mpv GPU GLSL shader already executes full 6-stage Micro-ISP.
-    final rawMatrix = (!dualVideoReady && !_rawShaderApplied ? c.liveRawVideoColorMatrix : null) ??
-        kIdentityColorMatrix;
+    final rawMatrix =
+        (!dualVideoReady && !_rawShaderApplied ? c.liveRawVideoColorMatrix : null) ??
+            kIdentityColorMatrix;
     final enhMatrix =
         (!_enhShaderApplied ? c.liveEnhancedVideoDeltaMatrix : null) ?? kIdentityColorMatrix;
 
@@ -964,7 +966,8 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
         return LayoutBuilder(
           builder: (context, constraints) {
             final w = math.max(1.0, constraints.maxWidth);
-            final dividerX = (w * _split).clamp(24.0, math.max(24.0, w - 24.0));
+            final dividerX =
+                (w * _split).roundToDouble().clamp(24.0, math.max(24.0, w - 24.0));
             return GestureDetector(
               behavior: HitTestBehavior.opaque,
               onHorizontalDragUpdate: (d) {
@@ -1002,20 +1005,21 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                     left: dividerX - 1,
                     top: 0,
                     bottom: 0,
-                    child: Container(width: 2, color: const Color(0xFF38BDF8)),
+                    child: Container(width: 2, color: UiTokens.accent),
                   ),
                   Positioned(
-                    left: dividerX - 15,
-                    top: constraints.maxHeight / 2 - 15,
+                    left: dividerX - 14,
+                    top: (constraints.maxHeight * 0.5 - 14).roundToDouble(),
                     child: Container(
-                      width: 30,
-                      height: 30,
+                      width: 28,
+                      height: 28,
                       decoration: BoxDecoration(
-                        color: const Color(0xFF0E141C),
+                        color: UiTokens.bgPanel,
                         shape: BoxShape.circle,
-                        border: Border.all(color: const Color(0xFF38BDF8), width: 1.8),
+                        border: Border.all(color: UiTokens.borderActive, width: 1.5),
                       ),
-                      child: const Icon(Icons.compare_arrows, size: 16, color: Color(0xFF38BDF8)),
+                      child:
+                          const Icon(Icons.compare_arrows, size: 16, color: UiTokens.accent),
                     ),
                   ),
                 ],
@@ -1032,8 +1036,8 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                 children: [
                   rawView(),
                   Positioned(
-                    left: 10,
-                    top: 10,
+                    left: 12,
+                    top: 12,
                     child: StageCornerTag(
                       c.isActiveImageSequence
                           ? (zh ? 'A · 原始图像序列' : 'A · Original Sequence')
@@ -1043,15 +1047,15 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                 ],
               ),
             ),
-            Container(width: 2, color: const Color(0xFF263244)),
+            Container(width: 2, color: UiTokens.borderSubtle),
             Expanded(
               child: Stack(
                 fit: StackFit.expand,
                 children: [
                   enhViewWithBoxes(),
                   Positioned(
-                    left: 10,
-                    top: 10,
+                    left: 12,
+                    top: 12,
                     child: StageCornerTag(
                       zh ? 'B · 增强成片视频' : 'B · Enhanced Video',
                       accent: true,
@@ -1079,7 +1083,7 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final w = math.max(1.0, constraints.maxWidth);
-        final dividerX = (w * _split).clamp(24.0, math.max(24.0, w - 24.0));
+        final dividerX = (w * _split).roundToDouble().clamp(24.0, math.max(24.0, w - 24.0));
         return GestureDetector(
           behavior: HitTestBehavior.opaque,
           onHorizontalDragUpdate: (d) {
@@ -1115,20 +1119,20 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                 left: dividerX - 1,
                 top: 0,
                 bottom: 0,
-                child: Container(width: 2, color: const Color(0xFF38BDF8)),
+                child: Container(width: 2, color: UiTokens.accent),
               ),
               Positioned(
-                left: dividerX - 15,
-                top: constraints.maxHeight / 2 - 15,
+                left: dividerX - 14,
+                top: (constraints.maxHeight * 0.5 - 14).roundToDouble(),
                 child: Container(
-                  width: 30,
-                  height: 30,
+                  width: 28,
+                  height: 28,
                   decoration: BoxDecoration(
-                    color: const Color(0xFF0E141C),
+                    color: UiTokens.bgPanel,
                     shape: BoxShape.circle,
-                    border: Border.all(color: const Color(0xFF38BDF8), width: 1.8),
+                    border: Border.all(color: UiTokens.borderActive, width: 1.5),
                   ),
-                  child: const Icon(Icons.compare_arrows, size: 16, color: Color(0xFF38BDF8)),
+                  child: const Icon(Icons.compare_arrows, size: 16, color: UiTokens.accent),
                 ),
               ),
             ],
@@ -1139,7 +1143,6 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
   }
 
   Widget _buildSequenceFilmstrip(SequencePreviewBundle seq, int curFrame, bool zh) {
-    // Highlight the sampled thumbnail nearest to the active playback frame.
     var activeThumbIdx = 0;
     var bestDist = 1 << 30;
     for (var i = 0; i < seq.thumbs.length; i++) {
@@ -1152,21 +1155,20 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
 
     return Container(
       key: const Key('sequence_filmstrip'),
-      height: 78,
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      height: 64,
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
       decoration: const BoxDecoration(
-        color: Color(0xFF10141B),
-        border: Border(top: BorderSide(color: Color(0xFF262C38))),
+        color: UiTokens.bgPanel,
+        border: Border(top: BorderSide(color: UiTokens.borderSubtle)),
       ),
       child: Row(
         children: [
           Container(
-            width: 96,
-            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+            width: 84,
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
             decoration: BoxDecoration(
-              color: const Color(0xFF161D28),
-              borderRadius: BorderRadius.circular(5),
-              border: Border.all(color: const Color(0xFF283446)),
+              color: UiTokens.bgElevated,
+              borderRadius: BorderRadius.circular(UiTokens.rMd),
             ),
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
@@ -1174,24 +1176,26 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
               children: [
                 Row(
                   children: [
-                    const Icon(Icons.burst_mode_outlined, size: 13, color: Color(0xFF38BDF8)),
+                    const Icon(Icons.burst_mode_outlined, size: 14, color: UiTokens.accent),
                     const SizedBox(width: 4),
                     Expanded(
                       child: Text(
-                        zh ? '序列胶片' : 'Filmstrip',
+                        zh ? '胶片' : 'Frames',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
+                        style: const TextStyle(
+                          fontSize: UiTokens.fsXs,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 3),
                 Text(
-                  zh ? '${seq.frameCount}帧 · 点选跳帧' : '${seq.frameCount}f · tap to seek',
+                  zh ? '${seq.frameCount} 帧' : '${seq.frameCount} f',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 10.5, color: Color(0xFF94A3B8)),
+                  style: const TextStyle(fontSize: UiTokens.fsXs, color: UiTokens.textMuted),
                 ),
               ],
             ),
@@ -1206,56 +1210,63 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                 final th = seq.thumbs[i];
                 final isSelected = i == activeThumbIdx;
                 final hasFile = th.thumbPath.isNotEmpty && File(th.thumbPath).existsSync();
-                return InkWell(
-                  key: Key('seq_thumb_${th.frameIndex}'),
-                  borderRadius: BorderRadius.circular(4),
-                  onTap: () => _seekToSequenceFrame(seq, th.frameIndex),
-                  child: Container(
-                    width: 86,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF181E29),
-                      borderRadius: BorderRadius.circular(4),
-                      border: Border.all(
-                        color: isSelected ? const Color(0xFF38BDF8) : const Color(0xFF2A3242),
-                        width: isSelected ? 1.8 : 1.0,
+                return Tooltip(
+                  message: '#${th.frameIndex + 1} ${th.fileName}',
+                  child: InkWell(
+                    key: Key('seq_thumb_${th.frameIndex}'),
+                    borderRadius: BorderRadius.circular(UiTokens.rSm),
+                    onTap: () => _seekToSequenceFrame(seq, th.frameIndex),
+                    child: Container(
+                      width: 76,
+                      decoration: BoxDecoration(
+                        color: UiTokens.bgElevated,
+                        borderRadius: BorderRadius.circular(UiTokens.rSm),
+                        border: isSelected
+                            ? Border.all(color: UiTokens.borderActive, width: 1.5)
+                            : null,
                       ),
-                    ),
-                    clipBehavior: Clip.antiAlias,
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        if (hasFile)
-                          Image.file(
-                            File(th.thumbPath),
-                            fit: BoxFit.cover,
-                            gaplessPlayback: true,
-                          )
-                        else
-                          const Center(
-                            child: Icon(Icons.image_outlined, size: 18, color: Color(0xFF64748B)),
-                          ),
-                        Positioned(
-                          left: 0,
-                          right: 0,
-                          bottom: 0,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1.5),
-                            color: isSelected
-                                ? const Color(0xD90284C7)
-                                : const Color(0xBF0B0E14),
-                            child: Text(
-                              '#${th.frameIndex + 1} ${th.fileName}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 10,
-                                fontFamily: 'Consolas',
-                                color: Colors.white,
+                      clipBehavior: Clip.antiAlias,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          if (hasFile)
+                            Image.file(
+                              File(th.thumbPath),
+                              fit: BoxFit.cover,
+                              gaplessPlayback: true,
+                            )
+                          else
+                            const Center(
+                              child: Icon(
+                                Icons.image_outlined,
+                                size: 16,
+                                color: UiTokens.textMuted,
+                              ),
+                            ),
+                          Positioned(
+                            left: 4,
+                            bottom: 2,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                              decoration: BoxDecoration(
+                                color: isSelected
+                                    ? UiTokens.bgAccentSubtle
+                                    : UiTokens.bgScrim,
+                                borderRadius: BorderRadius.circular(UiTokens.rSm),
+                              ),
+                              child: Text(
+                                '#${th.frameIndex + 1}',
+                                style: UiTokens.monoStyle(
+                                  fontSize: UiTokens.fsXs,
+                                  color: isSelected
+                                      ? UiTokens.accentBright
+                                      : UiTokens.textPrimary,
+                                ),
                               ),
                             ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                 );
@@ -1270,124 +1281,170 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
   Widget _buildSharedVideoTransportDock(
     WorkbenchController c,
     MediaTriageReport? tr,
-    AiRecognitionResults aiRes,
     bool dualVideoReady,
   ) {
     final zh = c.isZh;
     final totalMs = _masterDurationMs;
     final curMs = _masterPositionMs;
     final progress = totalMs > 0 ? (curMs / totalMs).clamp(0.0, 1.0) : 0.0;
-    final speciesSeek = aiRes.firstAppearanceSecBySpecies(zh: zh);
+    final scale = MediaQuery.textScalerOf(context).scale(1.0);
 
     return Container(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+      padding: const EdgeInsets.fromLTRB(10, 4, 10, 4),
       decoration: const BoxDecoration(
-        color: Color(0xFF141820),
-        border: Border(top: BorderSide(color: Color(0xFF262C38))),
+        color: UiTokens.bgPanel,
+        border: Border(top: BorderSide(color: UiTokens.borderSubtle)),
       ),
       child: Column(
         children: [
           LayoutBuilder(
-            builder: (context, constraints) => SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: ConstrainedBox(
-                constraints: BoxConstraints(minWidth: constraints.maxWidth),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        IconButton(
-                          tooltip: zh ? '上一帧（同步步进）' : 'Previous frame (synced step)',
-                          onPressed: () => _stepFrame(-1),
-                          icon: const Icon(Icons.skip_previous_outlined, size: 19),
-                          visualDensity: VisualDensity.compact,
-                        ),
-                        FilledButton.tonalIcon(
-                          key: const Key('btn_play_pause'),
-                          onPressed: _togglePlayPause,
-                          icon: Icon(_playing ? Icons.pause : Icons.play_arrow, size: 18),
-                          label: Text(
-                            dualVideoReady
-                                ? (_playing
-                                    ? (zh ? '同步暂停' : 'Sync Pause')
-                                    : (zh ? '同步播放' : 'Sync Play'))
-                                : (_playing ? (zh ? '暂停' : 'Pause') : (zh ? '播放' : 'Play')),
-                            style: const TextStyle(fontSize: 12.5),
+            builder: (context, constraints) {
+              final compactTransport = constraints.maxWidth < 800 || scale > 1.05;
+              return SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minWidth: constraints.maxWidth),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            tooltip: zh ? '上一帧（同步步进）' : 'Previous frame (synced step)',
+                            onPressed: () => _stepFrame(-1),
+                            icon: const Icon(Icons.skip_previous_outlined, size: 18),
+                            visualDensity: VisualDensity.compact,
                           ),
-                        ),
-                        IconButton(
-                          tooltip: zh ? '下一帧（同步步进）' : 'Next frame (synced step)',
-                          onPressed: () => _stepFrame(1),
-                          icon: const Icon(Icons.skip_next_outlined, size: 19),
-                          visualDensity: VisualDensity.compact,
-                        ),
-                        const SizedBox(width: 8),
-                        Builder(builder: (_) {
-                          final seq = c.activeSequencePreview;
-                          final label = (!dualVideoReady && seq != null)
-                              ? (zh
-                                  ? '第 ${seq.frameIndexForSec(curMs * 0.001) + 1} / ${seq.frameCount} 帧 · ${seq.fileNameAt(seq.frameIndexForSec(curMs * 0.001))}'
-                                  : 'Frame ${seq.frameIndexForSec(curMs * 0.001) + 1} / ${seq.frameCount} · ${seq.fileNameAt(seq.frameIndexForSec(curMs * 0.001))}')
-                              : '${_fmtMs(curMs)} / ${_fmtMs(totalMs)}';
-                          return Text(
-                            label,
-                            style: const TextStyle(fontSize: 12.5, fontFamily: 'Consolas'),
-                          );
-                        }),
-                        if (dualVideoReady) ...[
-                          const SizedBox(width: 10),
-                          Text(
-                            zh ? '● 共享时间轴双路同步' : '● Shared Timeline Dual-Locked',
-                            style: const TextStyle(fontSize: 12, color: Color(0xFF4ADE80)),
-                          ),
-                        ],
-                      ],
-                    ),
-                    const SizedBox(width: 10),
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        for (final spd in const [0.25, 0.5, 1.0, 2.0])
-                          Padding(
-                            padding: const EdgeInsets.only(left: 4),
-                            child: ChoiceChip(
-                              label: Text('$spd×', style: const TextStyle(fontSize: 12)),
-                              selected: _speed == spd,
-                              visualDensity: VisualDensity.compact,
-                              onSelected: (_) {
-                                setState(() => _speed = spd);
-                                _rawPlayer?.setRate(spd);
-                                _enhPlayer?.setRate(spd);
-                              },
+                          FilledButton.tonalIcon(
+                            key: const Key('btn_play_pause'),
+                            onPressed: _togglePlayPause,
+                            icon: Icon(_playing ? Icons.pause : Icons.play_arrow, size: 17),
+                            label: Text(
+                              dualVideoReady
+                                  ? (_playing
+                                      ? (zh ? '同步暂停' : 'Sync Pause')
+                                      : (zh ? '同步播放' : 'Sync Play'))
+                                  : (_playing ? (zh ? '暂停' : 'Pause') : (zh ? '播放' : 'Play')),
+                              style: const TextStyle(fontSize: UiTokens.fsXs),
                             ),
                           ),
-                        const SizedBox(width: 6),
-                        FilterChip(
-                          selected: _loop,
-                          label: Text(
-                            zh ? '循环' : 'Loop',
-                            style: const TextStyle(fontSize: 12),
+                          IconButton(
+                            tooltip: zh ? '下一帧（同步步进）' : 'Next frame (synced step)',
+                            onPressed: () => _stepFrame(1),
+                            icon: const Icon(Icons.skip_next_outlined, size: 18),
+                            visualDensity: VisualDensity.compact,
                           ),
-                          visualDensity: VisualDensity.compact,
-                          onSelected: (v) {
-                            setState(() => _loop = v);
-                            final mode = v ? PlaylistMode.single : PlaylistMode.none;
-                            _rawPlayer?.setPlaylistMode(mode);
-                            _enhPlayer?.setPlaylistMode(mode);
-                          },
-                        ),
-                      ],
-                    ),
-                  ],
+                          const SizedBox(width: 8),
+                          Builder(builder: (_) {
+                            final seq = c.activeSequencePreview;
+                            if (!dualVideoReady && seq != null) {
+                              final fIdx = seq.frameIndexForSec(curMs * 0.001);
+                              return ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  maxWidth: compactTransport ? 220 : 340,
+                                ),
+                                child: Text(
+                                  '#${fIdx + 1}/${seq.frameCount} · ${seq.fileNameAt(fIdx)}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: UiTokens.monoStyle(fontSize: UiTokens.fsXs),
+                                ),
+                              );
+                            }
+                            return Text(
+                              '${_fmtMs(curMs)} / ${_fmtMs(totalMs)}',
+                              style: UiTokens.monoStyle(fontSize: UiTokens.fsXs),
+                            );
+                          }),
+                          if (dualVideoReady) ...[
+                            const SizedBox(width: 8),
+                            Text(
+                              compactTransport
+                                  ? (zh ? '● 双路同步' : '● Synced')
+                                  : (zh ? '● 共享时间轴双路同步' : '● Shared Timeline Dual-Locked'),
+                              style: const TextStyle(
+                                fontSize: UiTokens.fsXs,
+                                color: UiTokens.success,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      const SizedBox(width: 8),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          PopupMenuButton<double>(
+                            key: const Key('btn_playback_speed'),
+                            tooltip: zh ? '播放倍速' : 'Playback Speed',
+                            initialValue: _speed,
+                            onSelected: (spd) {
+                              setState(() => _speed = spd);
+                              _rawPlayer?.setRate(spd);
+                              _enhPlayer?.setRate(spd);
+                            },
+                            itemBuilder: (_) => [
+                              for (final spd in const [0.25, 0.5, 1.0, 2.0])
+                                PopupMenuItem<double>(
+                                  value: spd,
+                                  height: 32,
+                                  child: Text(
+                                    '$spd×',
+                                    style: UiTokens.monoStyle(fontSize: UiTokens.fsXs),
+                                  ),
+                                ),
+                            ],
+                            child: Container(
+                              constraints: const BoxConstraints(minWidth: 56, minHeight: 28),
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: UiTokens.bgElevated,
+                                borderRadius: BorderRadius.circular(UiTokens.rMd),
+                                border: Border.all(color: UiTokens.borderSubtle),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    '$_speed×',
+                                    style: UiTokens.monoStyle(fontSize: UiTokens.fsXs),
+                                  ),
+                                  const SizedBox(width: 2),
+                                  const Icon(
+                                    Icons.arrow_drop_down,
+                                    size: 16,
+                                    color: UiTokens.textSecondary,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          FilterChip(
+                            selected: _loop,
+                            label: Text(
+                              zh ? '循环' : 'Loop',
+                              style: const TextStyle(fontSize: UiTokens.fsXs),
+                            ),
+                            visualDensity: VisualDensity.compact,
+                            onSelected: (v) {
+                              setState(() => _loop = v);
+                              final mode = v ? PlaylistMode.single : PlaylistMode.none;
+                              _rawPlayer?.setPlaylistMode(mode);
+                              _enhPlayer?.setPlaylistMode(mode);
+                            },
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-            ),
+              );
+            },
           ),
-          const SizedBox(height: 4),
           SizedBox(
-            height: 28,
+            height: 22,
             child: Stack(
               alignment: Alignment.center,
               children: [
@@ -1397,43 +1454,16 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                       painter: _SharpnessSparklinePainter(tr.sharpnessCurve),
                     ),
                   ),
-                SliderTheme(
-                  data: SliderTheme.of(context).copyWith(
-                    trackHeight: 3,
-                    overlayShape: const RoundSliderOverlayShape(overlayRadius: 10),
-                    thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
-                  ),
-                  child: Slider(
-                    key: const Key('shared_video_seek_slider'),
-                    value: progress,
-                    onChanged: (v) {
-                      if (totalMs > 0) _seekSharedProgress(v);
-                    },
-                  ),
+                Slider(
+                  key: const Key('shared_video_seek_slider'),
+                  value: progress,
+                  onChanged: (v) {
+                    if (totalMs > 0) _seekSharedProgress(v);
+                  },
                 ),
               ],
             ),
           ),
-          if (speciesSeek.isNotEmpty)
-            Align(
-              alignment: Alignment.centerLeft,
-              child: Wrap(
-                spacing: 6,
-                runSpacing: 4,
-                children: speciesSeek.entries
-                    .map(
-                      (e) => ActionChip(
-                        visualDensity: VisualDensity.compact,
-                        label: Text(
-                          '${e.key} (${e.value.toStringAsFixed(1)}s)',
-                          style: const TextStyle(fontSize: 12),
-                        ),
-                        onPressed: () => _seekMasterSeconds(e.value),
-                      ),
-                    )
-                    .toList(),
-              ),
-            ),
         ],
       ),
     );
@@ -1468,85 +1498,85 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
   ) {
     final zh = c.isZh;
     final clsCounts = aiRes.classCounts(zh);
+    final speciesSeek = aiRes.firstAppearanceSecBySpecies(zh: zh);
+
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: const BoxDecoration(
-        color: Color(0xFF11151C),
-        border: Border(top: BorderSide(color: Color(0xFF262C38))),
+        color: UiTokens.bgPanel,
+        border: Border(top: BorderSide(color: UiTokens.borderSubtle)),
       ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  out.metricsSummary(zh),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final compact = constraints.maxWidth < 980;
+          final showSpecies = constraints.maxWidth >= 1120;
+          return Row(
+            children: [
+              Expanded(
+                child: Text(
+                  _exportNotice.isNotEmpty
+                      ? _exportNotice
+                      : (clsCounts.isNotEmpty
+                          ? '${out.metricsSummary(zh)} · ${clsCounts.entries.map((e) => "${e.key}×${e.value}").join("/")}'
+                          : out.metricsSummary(zh)),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                  style: TextStyle(
+                    fontSize: UiTokens.fsXs,
+                    fontWeight: FontWeight.w600,
+                    color: _exportNotice.isNotEmpty
+                        ? UiTokens.success
+                        : UiTokens.textSecondary,
+                  ),
                 ),
-                if (_exportNotice.isNotEmpty)
-                  Text(
-                    _exportNotice,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 12, color: Color(0xFF4ADE80)),
-                  )
-                else if (clsCounts.isNotEmpty)
-                  Text(
-                    zh
-                        ? '检出物种统计：${clsCounts.entries.map((e) => "${e.key}×${e.value}").join(" · ")}'
-                        : 'Detected specimens: ${clsCounts.entries.map((e) => "${e.key}x${e.value}").join(" · ")}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 12, color: Color(0xFF7DD3FC)),
+              ),
+              if (showSpecies && speciesSeek.isNotEmpty) ...[
+                for (final e in speciesSeek.entries.take(2))
+                  Padding(
+                    padding: const EdgeInsets.only(left: 6),
+                    child: ActionChip(
+                      visualDensity: VisualDensity.compact,
+                      label: Text(
+                        '${e.key} ${e.value.toStringAsFixed(1)}s',
+                        style: const TextStyle(fontSize: UiTokens.fsXs),
+                      ),
+                      onPressed: () => _seekMasterSeconds(e.value),
+                    ),
                   ),
               ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          OutlinedButton.icon(
-            key: const Key('btn_export_sbs_mp4'),
-            onPressed: c.exportingComparison ? null : () => _exportSideBySideMp4(c),
-            style: OutlinedButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              minimumSize: Size.zero,
-            ),
-            icon: const Icon(Icons.compare, size: 15),
-            label: Text(
-              zh ? '导出左右对比 MP4...' : 'Export Compare MP4...',
-              style: const TextStyle(fontSize: 12),
-            ),
-          ),
-          const SizedBox(width: 6),
-          OutlinedButton.icon(
-            onPressed: () => _openExternally(out.primaryOutputPath),
-            style: OutlinedButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              minimumSize: Size.zero,
-            ),
-            icon: const Icon(Icons.open_in_new, size: 15),
-            label: Text(
-              zh ? '打开成片视频' : 'Open Video',
-              style: const TextStyle(fontSize: 12),
-            ),
-          ),
-          const SizedBox(width: 6),
-          FilledButton.tonalIcon(
-            onPressed: () => _openExternally(File(out.primaryOutputPath).parent.path),
-            style: FilledButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              minimumSize: Size.zero,
-            ),
-            icon: const Icon(Icons.folder_open, size: 15),
-            label: Text(
-              zh ? '输出目录' : 'Open Folder',
-              style: const TextStyle(fontSize: 12),
-            ),
-          ),
-        ],
+              const SizedBox(width: 8),
+              OutlinedButton.icon(
+                key: const Key('btn_export_sbs_mp4'),
+                onPressed: c.exportingComparison ? null : () => _exportSideBySideMp4(c),
+                icon: const Icon(Icons.compare, size: 15),
+                label: Text(
+                  compact
+                      ? (zh ? '导出对比...' : 'Compare MP4')
+                      : (zh ? '导出左右对比 MP4...' : 'Export Compare MP4...'),
+                  style: const TextStyle(fontSize: UiTokens.fsXs),
+                ),
+              ),
+              const SizedBox(width: 6),
+              OutlinedButton.icon(
+                onPressed: () => _openExternally(out.primaryOutputPath),
+                icon: const Icon(Icons.open_in_new, size: 15),
+                label: Text(
+                  compact ? (zh ? '打开' : 'Open') : (zh ? '打开成片' : 'Open Video'),
+                  style: const TextStyle(fontSize: UiTokens.fsXs),
+                ),
+              ),
+              const SizedBox(width: 6),
+              FilledButton.tonalIcon(
+                onPressed: () => _openExternally(File(out.primaryOutputPath).parent.path),
+                icon: const Icon(Icons.folder_open, size: 15),
+                label: Text(
+                  compact ? (zh ? '目录' : 'Folder') : (zh ? '输出目录' : 'Open Folder'),
+                  style: const TextStyle(fontSize: UiTokens.fsXs),
+                ),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -1610,14 +1640,14 @@ class RulerOverlayWidget extends StatelessWidget {
                 child: CustomPaint(painter: _RulerLinePainter(aPx, bPx)),
               ),
               Positioned(
-                left: (mid.dx - 110).clamp(8.0, math.max(8.0, w - 240)),
-                top: (mid.dy + 12).clamp(8.0, math.max(8.0, h - 46)),
+                left: (mid.dx - 110).roundToDouble().clamp(8.0, math.max(8.0, w - 260)),
+                top: (mid.dy + 12).roundToDouble().clamp(8.0, math.max(8.0, h - 48)),
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
                   decoration: BoxDecoration(
-                    color: const Color(0xEB0E151F),
-                    borderRadius: BorderRadius.circular(5),
-                    border: Border.all(color: const Color(0xFF38BDF8)),
+                    color: UiTokens.bgScrim,
+                    borderRadius: BorderRadius.circular(UiTokens.rMd),
+                    border: Border.all(color: UiTokens.borderActive),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -1631,23 +1661,32 @@ class RulerOverlayWidget extends StatelessWidget {
                                 ? '线段：${distPx.toStringAsFixed(1)} px'
                                 : 'Segment: ${distPx.toStringAsFixed(1)} px'),
                         style: const TextStyle(
-                          fontSize: 12,
-                          fontFamily: 'Consolas',
-                          color: Color(0xFFE0F2FE),
+                          fontSize: UiTokens.fsXs,
+                          color: UiTokens.textPrimary,
+                          fontFeatures: UiTokens.tabularFigures,
                         ),
                       ),
                       const SizedBox(width: 8),
                       InkWell(
                         key: const Key('btn_calibrate_from_ruler'),
+                        borderRadius: BorderRadius.circular(UiTokens.rSm),
                         onTap: distPx > 1.0 ? onCalibrate : null,
-                        child: Text(
-                          isCal
-                              ? (zh ? '重标定' : 'Recalibrate')
-                              : (zh ? '输入已知 µm 标定 →' : 'Calibrate known µm →'),
-                          style: const TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                            color: Color(0xFF38BDF8),
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(minHeight: 28, minWidth: 48),
+                          child: Center(
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 4),
+                              child: Text(
+                                isCal
+                                    ? (zh ? '重标定' : 'Recalibrate')
+                                    : (zh ? '输入已知 µm 标定 →' : 'Calibrate µm →'),
+                                style: const TextStyle(
+                                  fontSize: UiTokens.fsXs,
+                                  fontWeight: FontWeight.w700,
+                                  color: UiTokens.accentBright,
+                                ),
+                              ),
+                            ),
                           ),
                         ),
                       ),
@@ -1671,9 +1710,9 @@ class _RulerLinePainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final linePaint = Paint()
-      ..color = const Color(0xFF38BDF8)
+      ..color = UiTokens.accent
       ..strokeWidth = 2.0;
-    final fillPaint = Paint()..color = const Color(0xFF090D14);
+    final fillPaint = Paint()..color = UiTokens.bgCanvas;
     canvas.drawLine(a, b, linePaint);
     for (final pt in [a, b]) {
       canvas.drawCircle(pt, 5.5, fillPaint);
@@ -1702,7 +1741,6 @@ class AiBoxesOverlayPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     if (boxes.isEmpty || size.width <= 1 || size.height <= 1) return;
 
-    // Project [0,1] normalized coordinates onto the exact BoxFit.contain destination rectangle.
     Rect dstRect = Offset.zero & size;
     if (mediaWidth > 0 && mediaHeight > 0) {
       final fitted = applyBoxFit(
@@ -1714,10 +1752,10 @@ class AiBoxesOverlayPainter extends CustomPainter {
     }
 
     final boxPaint = Paint()
-      ..color = const Color(0xFF34D399)
+      ..color = UiTokens.success
       ..style = PaintingStyle.stroke
       ..strokeWidth = 2.0;
-    final tagBg = Paint()..color = const Color(0xDD064E3B);
+    final tagBg = Paint()..color = UiTokens.bgScrim;
 
     for (final b in boxes) {
       final rect = Rect.fromLTRB(
@@ -1730,11 +1768,18 @@ class AiBoxesOverlayPainter extends CustomPainter {
       final label =
           '${b.trackId > 0 ? "#${b.trackId} " : ""}${b.displayLabel(zh)} ${(b.conf * 100).toStringAsFixed(0)}%'
           '${b.sizeUm > 0 ? " · ${b.sizeUm.toStringAsFixed(0)}µm" : ""}';
+      // CustomPainter bypasses widget DefaultTextStyle; explicitly attach desktop font stack & tabular digits.
       final tp = TextPainter(
         text: TextSpan(
           text: label,
-          style:
-              const TextStyle(fontSize: 12, color: Color(0xFFD1FAE5), fontWeight: FontWeight.w600),
+          style: const TextStyle(
+            fontSize: UiTokens.fsXs,
+            fontFamily: 'Segoe UI',
+            fontFamilyFallback: UiTokens.fontFallback,
+            fontFeatures: UiTokens.tabularFigures,
+            color: UiTokens.textPrimary,
+            fontWeight: FontWeight.w600,
+          ),
         ),
         textDirection: TextDirection.ltr,
       )..layout();
@@ -1793,7 +1838,8 @@ class LeftFractionClipper extends CustomClipper<Rect> {
   Rect getClip(Size size) => Rect.fromLTWH(0, 0, size.width * fraction, size.height);
 
   @override
-  bool shouldReclip(covariant LeftFractionClipper oldClipper) => oldClipper.fraction != fraction;
+  bool shouldReclip(covariant LeftFractionClipper oldClipper) =>
+      oldClipper.fraction != fraction;
 }
 
 class StageCornerTag extends StatelessWidget {
@@ -1806,11 +1852,18 @@ class StageCornerTag extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       decoration: BoxDecoration(
-        color: accent ? const Color(0xD90E293B) : const Color(0xD910151C),
-        borderRadius: BorderRadius.circular(4),
-        border: Border.all(color: accent ? const Color(0xFF0284C7) : const Color(0xFF334155)),
+        color: accent ? UiTokens.bgAccentSubtle : UiTokens.bgScrim,
+        borderRadius: BorderRadius.circular(UiTokens.rSm),
+        border: accent ? Border.all(color: UiTokens.borderActive) : null,
       ),
-      child: Text(label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: UiTokens.fsXs,
+          fontWeight: FontWeight.w600,
+          color: accent ? UiTokens.accentBright : UiTokens.textPrimary,
+        ),
+      ),
     );
   }
 }

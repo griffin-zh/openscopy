@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../state/workbench_controller.dart';
+import '../theme/ui_tokens.dart';
 
 Future<void> showConfirmCancelPipelineDialog(
   BuildContext context,
@@ -16,14 +17,14 @@ Future<void> showConfirmCancelPipelineDialog(
     context: context,
     builder: (ctx) => AlertDialog(
       key: const Key('dialog_confirm_cancel_pipeline'),
-      backgroundColor: const Color(0xFF161B24),
+      backgroundColor: UiTokens.bgPanel,
       title: Row(
         children: [
-          const Icon(Icons.warning_amber_rounded, color: Color(0xFFF87171), size: 20),
+          const Icon(Icons.warning_amber_rounded, color: UiTokens.danger, size: 20),
           const SizedBox(width: 8),
           Text(
             zh ? '确认强制取消出片？' : 'Cancel Running Pipeline?',
-            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+            style: const TextStyle(fontSize: UiTokens.fsLg, fontWeight: FontWeight.w700),
           ),
         ],
       ),
@@ -31,7 +32,11 @@ Future<void> showConfirmCancelPipelineDialog(
         zh
             ? '后台正在处理「$clipName」（进度 $pct%$stage）。\n强制取消后将立即中止当前管线并清理未完成的临时文件，是否确认取消？'
             : 'Processing "$clipName" ($pct%$stage).\nAborting will immediately stop the pipeline and discard unfinished temporary files. Cancel now?',
-        style: const TextStyle(fontSize: 13, height: 1.45, color: Color(0xFFCBD5E1)),
+        style: const TextStyle(
+          fontSize: UiTokens.fsSm,
+          height: 1.45,
+          color: UiTokens.textSecondary,
+        ),
       ),
       actions: [
         TextButton(
@@ -43,7 +48,7 @@ Future<void> showConfirmCancelPipelineDialog(
           key: const Key('btn_cancel_dialog_confirm'),
           onPressed: () => Navigator.of(ctx).pop(true),
           style: FilledButton.styleFrom(
-            backgroundColor: const Color(0xFFDC2626),
+            backgroundColor: UiTokens.dangerStrong,
             foregroundColor: Colors.white,
           ),
           child: Text(zh ? '确认强制取消' : 'Abort Now'),
@@ -61,7 +66,7 @@ class RenderProgressCard extends StatelessWidget {
   const RenderProgressCard({
     super.key,
     required this.controller,
-    this.margin = const EdgeInsets.fromLTRB(12, 10, 12, 0),
+    this.margin = const EdgeInsets.fromLTRB(12, 8, 12, 0),
   });
 
   final WorkbenchController controller;
@@ -87,12 +92,12 @@ class RenderProgressCard extends StatelessWidget {
     return Container(
       key: const Key('right_panel_render_spinner'),
       margin: margin,
-      padding: const EdgeInsets.fromLTRB(10, 8, 10, 9),
+      padding: const EdgeInsets.all(8),
       decoration: BoxDecoration(
-        color: cancelling ? const Color(0xFF28171A) : const Color(0xFF102436),
-        borderRadius: BorderRadius.circular(6),
+        color: cancelling ? UiTokens.bgDangerSubtle : UiTokens.bgAccentSubtle,
+        borderRadius: BorderRadius.circular(UiTokens.rMd),
         border: Border.all(
-          color: cancelling ? const Color(0xFFB91C1C) : const Color(0xFF0284C7),
+          color: cancelling ? UiTokens.borderDanger : UiTokens.borderActive,
         ),
       ),
       child: Column(
@@ -105,50 +110,48 @@ class RenderProgressCard extends StatelessWidget {
                 height: 14,
                 child: CircularProgressIndicator(
                   strokeWidth: 2,
-                  color: cancelling ? const Color(0xFFF87171) : const Color(0xFF38BDF8),
+                  color: cancelling ? UiTokens.danger : UiTokens.accent,
                 ),
               ),
-              const SizedBox(width: 7),
+              const SizedBox(width: 8),
               Expanded(
                 child: Text(
                   cancelling
                       ? (zh ? '正在强制取消...' : 'Cancelling...')
                       : (activeRender
-                          ? (zh ? '后台出片中（可继续播放与切换）' : 'Rendering in background (playback stays live)')
+                          ? (zh ? '后台出片中（可继续播放）' : 'Rendering in background')
                           : (zh
                               ? '后台出片：${c.renderingClipName ?? ""}'
                               : 'Rendering: ${c.renderingClipName ?? ""}')),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 12,
+                    fontSize: UiTokens.fsXs,
                     fontWeight: FontWeight.w700,
-                    color: cancelling ? const Color(0xFFFECACA) : const Color(0xFFBAE6FD),
+                    color: cancelling ? UiTokens.danger : UiTokens.textPrimary,
                   ),
                 ),
               ),
-              const SizedBox(width: 6),
+              const SizedBox(width: 8),
               Text(
                 cancelling ? '--' : '$pct%',
                 key: const Key('right_panel_render_pct'),
-                style: const TextStyle(
-                  fontSize: 12,
-                  fontFamily: 'Consolas',
+                style: UiTokens.monoStyle(
+                  fontSize: UiTokens.fsXs,
                   fontWeight: FontWeight.w700,
-                  color: Color(0xFFE0F2FE),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 7),
+          const SizedBox(height: 6),
           ClipRRect(
-            borderRadius: BorderRadius.circular(3),
+            borderRadius: BorderRadius.circular(UiTokens.rSm),
             child: LinearProgressIndicator(
               key: const Key('right_panel_render_progress'),
               value: hasDeterminate ? c.renderProgress : null,
-              minHeight: 5,
-              backgroundColor: const Color(0xFF1E293B),
-              color: cancelling ? const Color(0xFFEF4444) : const Color(0xFF38BDF8),
+              minHeight: 4,
+              backgroundColor: UiTokens.bgPanel,
+              color: cancelling ? UiTokens.dangerStrong : UiTokens.accent,
             ),
           ),
           const SizedBox(height: 6),
@@ -159,7 +162,10 @@ class RenderProgressCard extends StatelessWidget {
                   stageText,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 11.5, color: Color(0xFF94A3B8)),
+                  style: const TextStyle(
+                    fontSize: UiTokens.fsXs,
+                    color: UiTokens.textSecondary,
+                  ),
                 ),
               ),
               if (!activeRender)
@@ -167,25 +173,32 @@ class RenderProgressCard extends StatelessWidget {
                   key: const Key('btn_focus_rendering_clip'),
                   onPressed: c.focusRenderingClip,
                   style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    minimumSize: Size.zero,
+                    minimumSize: const Size(48, 28),
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                   ),
-                  child: Text(zh ? '查看 →' : 'View ->', style: const TextStyle(fontSize: 11.5)),
+                  child: Text(
+                    zh ? '查看 →' : 'View ->',
+                    style: const TextStyle(fontSize: UiTokens.fsXs),
+                  ),
                 ),
               const SizedBox(width: 4),
               OutlinedButton(
                 key: const Key('btn_force_cancel_pipeline'),
-                onPressed: cancelling ? null : () => showConfirmCancelPipelineDialog(context, c),
+                onPressed:
+                    cancelling ? null : () => showConfirmCancelPipelineDialog(context, c),
                 style: OutlinedButton.styleFrom(
-                  foregroundColor: const Color(0xFFFCA5A5),
-                  side: const BorderSide(color: Color(0xFF991B1B)),
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  minimumSize: Size.zero,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  foregroundColor: UiTokens.danger,
+                  disabledForegroundColor: UiTokens.textSecondary,
+                  side: const BorderSide(color: UiTokens.borderDanger),
+                  minimumSize: const Size(56, 28),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                 ),
                 child: Text(
                   cancelling ? (zh ? '取消中' : 'Aborting') : (zh ? '强制取消' : 'Cancel'),
-                  style: const TextStyle(fontSize: 11.5),
+                  style: const TextStyle(
+                    fontSize: UiTokens.fsXs,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
             ],

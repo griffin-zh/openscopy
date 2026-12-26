@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 
 import '../models/triage_models.dart';
 import '../state/workbench_controller.dart';
+import '../theme/ui_tokens.dart';
 import 'comparison_viewer.dart';
 
 enum _StillModalView { splitCompare, singleAfter, singleBefore }
@@ -36,7 +37,10 @@ class _StaticResultModalState extends State<StaticResultModal> {
     final loc = await getSaveLocation(
       suggestedName: defaultName,
       acceptedTypeGroups: [
-        XTypeGroup(label: zh ? 'PNG 无损图像' : 'PNG Lossless Image', extensions: const ['png']),
+        XTypeGroup(
+          label: zh ? 'PNG 无损图像' : 'PNG Lossless Image',
+          extensions: const ['png'],
+        ),
       ],
     );
     if (loc == null || loc.path.isEmpty) return;
@@ -87,19 +91,21 @@ class _StaticResultModalState extends State<StaticResultModal> {
     if (out == null || !out.ok || out.isVideoOutput) return const SizedBox.shrink();
 
     final afterPath = out.primaryOutputPath;
-    final beforePath = out.beforePreviewPath.isNotEmpty && File(out.beforePreviewPath).existsSync()
-        ? out.beforePreviewPath
-        : (c.triage?.previewRawPath ?? '');
+    final beforePath =
+        out.beforePreviewPath.isNotEmpty && File(out.beforePreviewPath).existsSync()
+            ? out.beforePreviewPath
+            : (c.triage?.previewRawPath ?? '');
     final hasBefore = beforePath.isNotEmpty && File(beforePath).existsSync();
     final aiRes = out.aiResults;
     final clsCounts = aiRes.classCounts(zh);
     final boxes =
         c.showAiOverlay ? aiRes.boxesAtMs(0, isStaticImage: true) : const <DetectionBox>[];
     final isFocusStack = c.stage2ReconMode == 2 || out.sharpnessGain > 1.05;
+    final compactModal = MediaQuery.sizeOf(context).width < 1360;
 
     return Material(
       key: const Key('static_result_modal'),
-      color: const Color(0xDB06090E),
+      color: UiTokens.bgScrim,
       child: Padding(
         padding: const EdgeInsets.all(24),
         child: Center(
@@ -107,26 +113,30 @@ class _StaticResultModalState extends State<StaticResultModal> {
             constraints: const BoxConstraints(maxWidth: 1220, maxHeight: 840),
             child: Container(
               decoration: BoxDecoration(
-                color: const Color(0xFF121720),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: const Color(0xFF38BDF8), width: 1.2),
+                color: UiTokens.bgPanel,
+                borderRadius: BorderRadius.circular(UiTokens.rLg),
+                border: Border.all(color: UiTokens.borderActive),
                 boxShadow: const [
-                  BoxShadow(color: Color(0xAA000000), blurRadius: 32, offset: Offset(0, 12)),
+                  BoxShadow(
+                    color: Color(0xAA000000),
+                    blurRadius: 32,
+                    offset: Offset(0, 12),
+                  ),
                 ],
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                     decoration: const BoxDecoration(
-                      color: Color(0xFF161D28),
-                      borderRadius: BorderRadius.vertical(top: Radius.circular(9)),
-                      border: Border(bottom: BorderSide(color: Color(0xFF263142))),
+                      color: UiTokens.bgPanel,
+                      borderRadius: BorderRadius.vertical(top: Radius.circular(UiTokens.rLg)),
+                      border: Border(bottom: BorderSide(color: UiTokens.borderSubtle)),
                     ),
                     child: Row(
                       children: [
-                        const Icon(Icons.auto_awesome, size: 18, color: Color(0xFF38BDF8)),
+                        const Icon(Icons.auto_awesome, size: 18, color: UiTokens.accent),
                         const SizedBox(width: 8),
                         Expanded(
                           child: Column(
@@ -136,10 +146,12 @@ class _StaticResultModalState extends State<StaticResultModal> {
                                 isFocusStack
                                     ? (zh ? '全焦面焦点堆叠成片已生成' : 'All-in-Focus Stacked Still Ready')
                                     : (zh ? '静态显微增强成片已生成' : 'Enhanced Microscopy Still Ready'),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(
-                                  fontSize: 14.5,
+                                  fontSize: UiTokens.fsMd,
                                   fontWeight: FontWeight.w700,
-                                  color: Color(0xFFE0F2FE),
+                                  color: UiTokens.textPrimary,
                                 ),
                               ),
                               const SizedBox(height: 2),
@@ -148,30 +160,34 @@ class _StaticResultModalState extends State<StaticResultModal> {
                                 '${clsCounts.isNotEmpty ? (zh ? " · AI检出: " : " · AI: ") + clsCounts.entries.map((e) => "${e.key}x${e.value}").join(" / ") : ""}',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+                                style: const TextStyle(
+                                  fontSize: UiTokens.fsXs,
+                                  color: UiTokens.textMuted,
+                                ),
                               ),
                             ],
                           ),
                         ),
                         SegmentedButton<_StillModalView>(
                           showSelectedIcon: false,
-                          style: const ButtonStyle(visualDensity: VisualDensity.compact),
                           segments: [
                             if (hasBefore)
                               ButtonSegment(
                                 value: _StillModalView.splitCompare,
                                 label: Text(
-                                  isFocusStack
-                                      ? (zh ? '滑动对比 (最佳单帧 vs 全焦面)' : 'Split Wipe')
-                                      : (zh ? '滑动对比 (原图 vs 成片)' : 'Split Wipe'),
-                                  style: const TextStyle(fontSize: 12),
+                                  compactModal
+                                      ? (zh ? '滑动对比' : 'Split Wipe')
+                                      : (isFocusStack
+                                          ? (zh ? '滑动对比 (单帧 vs 全焦)' : 'Split Wipe')
+                                          : (zh ? '滑动对比 (原图 vs 成片)' : 'Split Wipe')),
+                                  style: const TextStyle(fontSize: UiTokens.fsXs),
                                 ),
                               ),
                             ButtonSegment(
                               value: _StillModalView.singleAfter,
                               label: Text(
-                                zh ? '仅看成片' : 'Result',
-                                style: const TextStyle(fontSize: 12),
+                                zh ? '成片' : 'Result',
+                                style: const TextStyle(fontSize: UiTokens.fsXs),
                               ),
                             ),
                             if (hasBefore)
@@ -181,7 +197,7 @@ class _StaticResultModalState extends State<StaticResultModal> {
                                   isFocusStack
                                       ? (zh ? '最佳单帧' : 'Best Frame')
                                       : (zh ? '原图' : 'Original'),
-                                  style: const TextStyle(fontSize: 12),
+                                  style: const TextStyle(fontSize: UiTokens.fsXs),
                                 ),
                               ),
                           ],
@@ -192,25 +208,25 @@ class _StaticResultModalState extends State<StaticResultModal> {
                         FilterChip(
                           selected: c.rulerActive,
                           label: Text(
-                            zh ? '画布标尺' : 'Ruler',
-                            style: const TextStyle(fontSize: 12),
+                            zh ? '标尺' : 'Ruler',
+                            style: const TextStyle(fontSize: UiTokens.fsXs),
                           ),
                           visualDensity: VisualDensity.compact,
                           onSelected: (_) => c.toggleRulerTool(),
                         ),
                         if (clsCounts.isNotEmpty) ...[
-                          const SizedBox(width: 6),
+                          const SizedBox(width: 8),
                           FilterChip(
                             selected: c.showAiOverlay,
                             label: Text(
-                              zh ? 'AI标框' : 'AI Boxes',
-                              style: const TextStyle(fontSize: 12),
+                              zh ? 'AI框' : 'AI',
+                              style: const TextStyle(fontSize: UiTokens.fsXs),
                             ),
                             visualDensity: VisualDensity.compact,
                             onSelected: (_) => c.toggleAiOverlay(),
                           ),
                         ],
-                        const SizedBox(width: 10),
+                        const SizedBox(width: 8),
                         IconButton(
                           key: const Key('btn_close_static_modal'),
                           tooltip: zh ? '关闭返回工作台' : 'Close back to workbench',
@@ -220,10 +236,9 @@ class _StaticResultModalState extends State<StaticResultModal> {
                       ],
                     ),
                   ),
-
                   Expanded(
                     child: Container(
-                      color: const Color(0xFF07090D),
+                      color: UiTokens.bgCanvas,
                       child: Stack(
                         fit: StackFit.expand,
                         children: [
@@ -249,19 +264,19 @@ class _StaticResultModalState extends State<StaticResultModal> {
                           if (c.rulerActive)
                             RulerOverlayWidget(
                               controller: c,
-                              onCalibrate: () => widget.onCalibrateFromRuler(c.rulerDistancePx),
+                              onCalibrate: () =>
+                                  widget.onCalibrateFromRuler(c.rulerDistancePx),
                             ),
                         ],
                       ),
                     ),
                   ),
-
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                     decoration: const BoxDecoration(
-                      color: Color(0xFF141922),
-                      borderRadius: BorderRadius.vertical(bottom: Radius.circular(9)),
-                      border: Border(top: BorderSide(color: Color(0xFF263142))),
+                      color: UiTokens.bgPanel,
+                      borderRadius: BorderRadius.vertical(bottom: Radius.circular(UiTokens.rLg)),
+                      border: Border(top: BorderSide(color: UiTokens.borderSubtle)),
                     ),
                     child: Row(
                       children: [
@@ -270,25 +285,25 @@ class _StaticResultModalState extends State<StaticResultModal> {
                             _savedNotice.isNotEmpty
                                 ? _savedNotice
                                 : (zh
-                                    ? '滚轮可 1×–8× 放大查看微观细节；拖动画面分隔线可对比单帧失焦区域与全焦面合成效果'
-                                    : 'Scroll 1x-8x to zoom into fine micro-details; drag the split divider to compare out-of-focus planes.'),
+                                    ? '滚轮 1×–8× 放大细节；拖动分隔线对比单帧失焦与全焦面成片'
+                                    : 'Scroll 1x-8x to zoom; drag divider to compare shallow DOF vs stacked result.'),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: 12,
+                              fontSize: UiTokens.fsXs,
                               color: _savedNotice.isNotEmpty
-                                  ? const Color(0xFF4ADE80)
-                                  : const Color(0xFF94A3B8),
+                                  ? UiTokens.success
+                                  : UiTokens.textMuted,
                             ),
                           ),
                         ),
-                        const SizedBox(width: 10),
+                        const SizedBox(width: 8),
                         OutlinedButton.icon(
                           onPressed: () => _openExternally(File(afterPath).parent.path),
                           icon: const Icon(Icons.folder_open, size: 15),
                           label: Text(
                             zh ? '打开输出目录' : 'Open Folder',
-                            style: const TextStyle(fontSize: 12),
+                            style: const TextStyle(fontSize: UiTokens.fsXs),
                           ),
                         ),
                         const SizedBox(width: 8),
@@ -298,8 +313,8 @@ class _StaticResultModalState extends State<StaticResultModal> {
                             onPressed: c.exportingComparison ? null : _exportSideBySidePng,
                             icon: const Icon(Icons.compare, size: 15),
                             label: Text(
-                              zh ? '导出左右对比图...' : 'Export Side-by-Side PNG...',
-                              style: const TextStyle(fontSize: 12),
+                              zh ? '导出左右对比图...' : 'Export Side-by-Side...',
+                              style: const TextStyle(fontSize: UiTokens.fsXs),
                             ),
                           ),
                           const SizedBox(width: 8),
@@ -307,14 +322,10 @@ class _StaticResultModalState extends State<StaticResultModal> {
                         FilledButton.icon(
                           key: const Key('btn_save_static_png'),
                           onPressed: () => _saveImageAs(afterPath),
-                          style: FilledButton.styleFrom(
-                            backgroundColor: const Color(0xFF0284C7),
-                            foregroundColor: Colors.white,
-                          ),
                           icon: const Icon(Icons.save_alt, size: 16),
                           label: Text(
                             zh ? '另存为无损 PNG...' : 'Save Lossless PNG...',
-                            style: const TextStyle(fontSize: 12.5),
+                            style: const TextStyle(fontSize: UiTokens.fsSm),
                           ),
                         ),
                       ],
@@ -354,7 +365,7 @@ class _StaticResultModalState extends State<StaticResultModal> {
       content = LayoutBuilder(
         builder: (context, constraints) {
           final w = math.max(1.0, constraints.maxWidth);
-          final dividerX = (w * _split).clamp(24.0, math.max(24.0, w - 24.0));
+          final dividerX = (w * _split).roundToDouble().clamp(24.0, math.max(24.0, w - 24.0));
           return GestureDetector(
             behavior: HitTestBehavior.opaque,
             onHorizontalDragUpdate: (d) {
@@ -372,8 +383,8 @@ class _StaticResultModalState extends State<StaticResultModal> {
                   child: Center(child: img(beforePath)),
                 ),
                 Positioned(
-                  left: 14,
-                  top: 14,
+                  left: 12,
+                  top: 12,
                   child: StageCornerTag(
                     isFocusStack
                         ? (zh ? 'A · 最佳单帧（仅局部清晰）' : 'A · Best Single Frame (Shallow DOF)')
@@ -381,8 +392,8 @@ class _StaticResultModalState extends State<StaticResultModal> {
                   ),
                 ),
                 Positioned(
-                  right: 14,
-                  top: 14,
+                  right: 12,
+                  top: 12,
                   child: StageCornerTag(
                     isFocusStack
                         ? (zh ? 'B · 全焦面堆叠成片' : 'B · All-in-Focus Stacked Result')
@@ -394,20 +405,20 @@ class _StaticResultModalState extends State<StaticResultModal> {
                   left: dividerX - 1,
                   top: 0,
                   bottom: 0,
-                  child: Container(width: 2, color: const Color(0xFF38BDF8)),
+                  child: Container(width: 2, color: UiTokens.accent),
                 ),
                 Positioned(
-                  left: dividerX - 15,
-                  top: constraints.maxHeight / 2 - 15,
+                  left: dividerX - 14,
+                  top: (constraints.maxHeight * 0.5 - 14).roundToDouble(),
                   child: Container(
-                    width: 30,
-                    height: 30,
+                    width: 28,
+                    height: 28,
                     decoration: BoxDecoration(
-                      color: const Color(0xFF0E141C),
+                      color: UiTokens.bgPanel,
                       shape: BoxShape.circle,
-                      border: Border.all(color: const Color(0xFF38BDF8), width: 1.8),
+                      border: Border.all(color: UiTokens.borderActive, width: 1.5),
                     ),
-                    child: const Icon(Icons.compare_arrows, size: 16, color: Color(0xFF38BDF8)),
+                    child: const Icon(Icons.compare_arrows, size: 16, color: UiTokens.accent),
                   ),
                 ),
               ],
