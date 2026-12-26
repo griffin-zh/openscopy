@@ -164,7 +164,17 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: openscopy-native-win64
-          path: build-ort-dml
+          path: .
+
+      - name: Verify C++ Native Runtime DLLs
+        shell: pwsh
+        run: |
+          foreach ($req in @("openscopy_c_api.dll", "onnxruntime.dll", "DirectML.dll")) {
+            if (-not (Test-Path "build-ort-dml/$req")) {
+              throw "Missing downloaded native runtime binary: build-ort-dml/$req"
+            }
+          }
+          Write-Host "Verified native runtime bundle in build-ort-dml/ ($((Get-ChildItem build-ort-dml/*.dll).Count) DLLs)"
 
       - name: Pull V5 model & mini sample bundle from GitHub Release (if published)
         shell: pwsh
