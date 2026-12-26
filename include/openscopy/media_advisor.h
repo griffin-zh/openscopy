@@ -25,6 +25,9 @@ struct ActionRecipe {
   std::string title_zh;
   std::string reason_zh;
   std::string unlock_tip_zh;
+  std::string title_en;
+  std::string reason_en;
+  std::string unlock_tip_en;
 
   // Ready-to-execute preset parameters derived from triage.
   std::string isp_preset = "brightfield";
@@ -39,6 +42,8 @@ struct HealthWarning {
   std::string code;  // low_sharpness | overexposed | mostly_artifacts | uncalibrated
   std::string title_zh;
   std::string tip_zh;
+  std::string title_en;
+  std::string tip_en;
 };
 
 // Causal ordered pipeline plan computed in C++ so UI shells never guess stage ordering.
@@ -55,6 +60,8 @@ struct OrderedPipelinePlan {
   bool enable_ai_recognize = false;
   std::string plan_summary_zh;
   std::vector<std::string> step_labels_zh;
+  std::string plan_summary_en;
+  std::vector<std::string> step_labels_en;
 };
 
 struct MediaAdviseOptions {
@@ -114,6 +121,7 @@ struct MediaTriageReport {
 
   std::string recommended_isp_preset = "brightfield";
   std::string summary_zh;
+  std::string summary_en;
   std::string preview_raw_path;
   std::string preview_enhanced_path;
   std::string preview_annotated_path;

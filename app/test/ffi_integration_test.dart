@@ -65,6 +65,12 @@ void main() {
     expect(repPollen.pipelinePlan.reconMode, 'focus_stack');
     expect(repPollen.sharpnessCurve.length, greaterThanOrEqualTo(6));
     expect(repPollen.summaryZh.contains('3D 高度图'), isFalse);
+    expect(repPollen.summaryEn, isNotEmpty);
+    expect(RegExp(r'[\u4e00-\u9fff]').hasMatch(repPollen.summaryEn), isFalse);
+    expect(repPollen.pipelinePlan.stepsEn, isNotEmpty);
+    for (final s in repPollen.pipelinePlan.stepsEn) {
+      expect(RegExp(r'[\u4e00-\u9fff]').hasMatch(s), isFalse);
+    }
 
     // 3. Camera-Raw fine-grained Micro-ISP live preview via os_preview_frame_isp_ex.
     final coolPrev = await engine.previewFrameIsp(
@@ -119,5 +125,19 @@ void main() {
     expect(stackPipe.ok, isTrue, reason: stackPipe.error);
     expect(stackPipe.isVideoOutput, isFalse);
     expect(File(stackPipe.primaryOutputPath).existsSync(), isTrue);
+    expect(stackPipe.metricsSummaryEn, isNotEmpty);
+    expect(RegExp(r'[\u4e00-\u9fff]').hasMatch(stackPipe.metricsSummaryEn), isFalse);
+
+    final sbsPng = p.join(tmp.path, 'pollen_sbs_compare.png');
+    final sbsOk = await engine.exportSideBySide(
+      beforePath: stackPipe.beforePreviewPath,
+      afterPath: stackPipe.primaryOutputPath,
+      outputPath: sbsPng,
+      leftLabel: 'Best Single Frame',
+      rightLabel: 'OpenScopy Focus Stack',
+    );
+    expect(sbsOk, isTrue);
+    expect(File(sbsPng).existsSync(), isTrue);
+    expect(File(sbsPng).lengthSync(), greaterThan(500));
   }, timeout: const Timeout(Duration(minutes: 4)));
 }

@@ -228,7 +228,7 @@ jobs:
           pwsh -NoProfile -File tool/run_local_ui_stress.ps1 -Rounds 1 -HeadlessOnly
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Build Windows Release Desktop Bundle
+      - name: Build Windows Release Desktop Bundle & Verified Portable Zip
         working-directory: app
         shell: pwsh
         run: |
@@ -240,11 +240,13 @@ jobs:
               throw "Missing expected Release bundle binary: $f"
             }
           }
+          pwsh -NoProfile -File ../scripts/package_release_win64.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Upload Release Portable App & Stress Test Reports
+      - name: Upload Release Portable Zip & Stress Test Reports
         uses: actions/upload-artifact@v4
         with:
           name: openscopy-studio-windows-x64-release
           path: |
-            app/build/windows/x64/runner/Release/**
+            dist/OpenScopy-Studio-*-win64-portable.zip*
             app/test_results/**

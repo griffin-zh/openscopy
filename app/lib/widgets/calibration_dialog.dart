@@ -18,7 +18,7 @@ class CalibrationDialog extends StatefulWidget {
 }
 
 class _CalibrationDialogState extends State<CalibrationDialog> {
-  final _nameCtrl = TextEditingController(text: '40x 物镜');
+  late final TextEditingController _nameCtrl;
   final _objCtrl = TextEditingController(text: '40x');
   final _illumCtrl = TextEditingController(text: 'Brightfield');
   final _knownUmCtrl = TextEditingController(text: '100');
@@ -27,6 +27,9 @@ class _CalibrationDialogState extends State<CalibrationDialog> {
   @override
   void initState() {
     super.initState();
+    _nameCtrl = TextEditingController(
+      text: widget.controller.isZh ? '40x 物镜' : '40x Objective',
+    );
     final initPx = widget.initialMeasuredPx ?? widget.controller.rulerDistancePx;
     _measuredPxCtrl = TextEditingController(
       text: initPx > 1.0 ? initPx.toStringAsFixed(1) : '250',
@@ -52,6 +55,7 @@ class _CalibrationDialogState extends State<CalibrationDialog> {
   @override
   Widget build(BuildContext context) {
     final c = widget.controller;
+    final zh = c.isZh;
     final width = c.activeImageWidth > 0 ? c.activeImageWidth : 1280;
     final previewCalc = c.engine.computeScaleBar(
       umPerPixel: _computedUmPerPx,
@@ -62,7 +66,10 @@ class _CalibrationDialogState extends State<CalibrationDialog> {
 
     return AlertDialog(
       backgroundColor: const Color(0xFF161A22),
-      title: const Text('物镜物理标定与诚实比例尺', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+      title: Text(
+        zh ? '物镜物理标定与诚实比例尺' : 'Physical Objective Calibration & Honest Scale Bar',
+        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+      ),
       content: SizedBox(
         width: 560,
         child: SingleChildScrollView(
@@ -79,13 +86,20 @@ class _CalibrationDialogState extends State<CalibrationDialog> {
                 ),
                 child: Text(
                   fromRuler
-                      ? '已自动带入画布标尺两点实测像素距离。只需输入测微台尺对应微米长度即可完成标定。'
-                      : '提示：可在主视口开启顶栏「画布标尺」直接在测微台尺画面上拉线，自动获取像素距离，无需人工估算。未标定时系统绝不虚构微米数。',
+                      ? (zh
+                          ? '已自动带入画布标尺两点实测像素距离。只需输入测微台尺对应微米长度即可完成标定。'
+                          : 'Measured pixel span imported from the canvas ruler. Enter the known stage-micrometer distance in um to save calibration.')
+                      : (zh
+                          ? '提示：可在主视口开启顶栏「画布标尺」直接在测微台尺画面上拉线，自动获取像素距离，无需人工估算。未标定时系统绝不虚构微米数。'
+                          : 'Tip: enable Canvas Ruler in the viewport toolbar to drag across a stage micrometer image directly. OpenScopy never fabricates micrometer bars when uncalibrated.'),
                   style: const TextStyle(fontSize: 12.5, color: Color(0xFFCBD5E1), height: 1.45),
                 ),
               ),
               const SizedBox(height: 14),
-              const Text('已保存标定档案', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+              Text(
+                zh ? '已保存标定档案' : 'Saved Calibration Profiles',
+                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+              ),
               const SizedBox(height: 6),
               ...c.profiles.map((p) {
                 final selected = p.id == c.activeProfile.id;
@@ -97,11 +111,13 @@ class _CalibrationDialogState extends State<CalibrationDialog> {
                     selected ? Icons.radio_button_checked : Icons.radio_button_unchecked,
                     size: 18,
                   ),
-                  title: Text(p.name, style: const TextStyle(fontSize: 13)),
+                  title: Text(p.displayName(zh), style: const TextStyle(fontSize: 13)),
                   subtitle: Text(
                     p.isCalibrated
-                        ? '${p.umPerPixel.toStringAsFixed(4)} µm/px (基准宽 ${p.refWidth} px) · ${p.objectiveLabel}'
-                        : '安全隐藏微米比例尺',
+                        ? (zh
+                            ? '${p.umPerPixel.toStringAsFixed(4)} µm/px (基准宽 ${p.refWidth} px) · ${p.objectiveLabel}'
+                            : '${p.umPerPixel.toStringAsFixed(4)} µm/px (ref width ${p.refWidth} px) · ${p.objectiveLabel}')
+                        : (zh ? '安全隐藏微米比例尺' : 'Suppresses uncalibrated micrometer scale bar'),
                     style: const TextStyle(fontSize: 12),
                   ),
                   trailing: p.id == CalibrationProfile.uncalibrated.id
@@ -120,7 +136,10 @@ class _CalibrationDialogState extends State<CalibrationDialog> {
                 );
               }),
               const Divider(height: 24, color: Color(0xFF262C38)),
-              const Text('新建两点标定档案', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+              Text(
+                zh ? '新建两点标定档案' : 'Create 2-Point Calibration Profile',
+                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+              ),
               const SizedBox(height: 10),
               Row(
                 children: [
@@ -129,9 +148,9 @@ class _CalibrationDialogState extends State<CalibrationDialog> {
                       key: const Key('cal_name_input'),
                       controller: _nameCtrl,
                       style: const TextStyle(fontSize: 13),
-                      decoration: const InputDecoration(
-                        labelText: '档案名称',
-                        border: OutlineInputBorder(),
+                      decoration: InputDecoration(
+                        labelText: zh ? '档案名称' : 'Profile Name',
+                        border: const OutlineInputBorder(),
                         isDense: true,
                       ),
                     ),
@@ -141,9 +160,9 @@ class _CalibrationDialogState extends State<CalibrationDialog> {
                     child: TextField(
                       controller: _objCtrl,
                       style: const TextStyle(fontSize: 13),
-                      decoration: const InputDecoration(
-                        labelText: '物镜倍率',
-                        border: OutlineInputBorder(),
+                      decoration: InputDecoration(
+                        labelText: zh ? '物镜倍率' : 'Objective',
+                        border: const OutlineInputBorder(),
                         isDense: true,
                       ),
                     ),
@@ -153,9 +172,9 @@ class _CalibrationDialogState extends State<CalibrationDialog> {
                     child: TextField(
                       controller: _illumCtrl,
                       style: const TextStyle(fontSize: 13),
-                      decoration: const InputDecoration(
-                        labelText: '照明光路',
-                        border: OutlineInputBorder(),
+                      decoration: InputDecoration(
+                        labelText: zh ? '照明光路' : 'Illumination',
+                        border: const OutlineInputBorder(),
                         isDense: true,
                       ),
                     ),
@@ -171,9 +190,9 @@ class _CalibrationDialogState extends State<CalibrationDialog> {
                       controller: _knownUmCtrl,
                       onChanged: (_) => setState(() {}),
                       style: const TextStyle(fontSize: 13),
-                      decoration: const InputDecoration(
-                        labelText: '已知物理长度 (µm)',
-                        border: OutlineInputBorder(),
+                      decoration: InputDecoration(
+                        labelText: zh ? '已知物理长度 (µm)' : 'Known Physical Length (µm)',
+                        border: const OutlineInputBorder(),
                         isDense: true,
                       ),
                     ),
@@ -185,9 +204,9 @@ class _CalibrationDialogState extends State<CalibrationDialog> {
                       controller: _measuredPxCtrl,
                       onChanged: (_) => setState(() {}),
                       style: const TextStyle(fontSize: 13),
-                      decoration: const InputDecoration(
-                        labelText: '画布实测像素距离 (px)',
-                        border: OutlineInputBorder(),
+                      decoration: InputDecoration(
+                        labelText: zh ? '画布实测像素距离 (px)' : 'Measured Pixel Distance (px)',
+                        border: const OutlineInputBorder(),
                         isDense: true,
                       ),
                     ),
@@ -197,9 +216,12 @@ class _CalibrationDialogState extends State<CalibrationDialog> {
               const SizedBox(height: 10),
               Text(
                 _computedUmPerPx > 0
-                    ? '换算系数：${_computedUmPerPx.toStringAsFixed(4)} µm/px'
-                        '${previewCalc.valid ? " · 比例尺预览：${previewCalc.barUm.toStringAsFixed(0)} µm = ${previewCalc.barPixels} px" : ""}'
-                    : '请输入正数以计算物理换算系数',
+                    ? (zh
+                        ? '换算系数：${_computedUmPerPx.toStringAsFixed(4)} µm/px'
+                            '${previewCalc.valid ? " · 比例尺预览：${previewCalc.barUm.toStringAsFixed(0)} µm = ${previewCalc.barPixels} px" : ""}'
+                        : 'Scale factor: ${_computedUmPerPx.toStringAsFixed(4)} µm/px'
+                            '${previewCalc.valid ? " · Bar preview: ${previewCalc.barUm.toStringAsFixed(0)} µm = ${previewCalc.barPixels} px" : ""}')
+                    : (zh ? '请输入正数以计算物理换算系数' : 'Enter positive numbers to compute µm/px'),
                 style: const TextStyle(fontSize: 12.5, color: Color(0xFF38BDF8)),
               ),
             ],
@@ -207,7 +229,10 @@ class _CalibrationDialogState extends State<CalibrationDialog> {
         ),
       ),
       actions: [
-        TextButton(onPressed: () => Navigator.pop(context), child: const Text('关闭')),
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(zh ? '关闭' : 'Close'),
+        ),
         FilledButton(
           key: const Key('cal_save_btn'),
           onPressed: _computedUmPerPx <= 0
@@ -215,7 +240,9 @@ class _CalibrationDialogState extends State<CalibrationDialog> {
               : () {
                   final profile = CalibrationProfile(
                     id: 'cal_${DateTime.now().millisecondsSinceEpoch}',
-                    name: _nameCtrl.text.trim().isEmpty ? '自定义物镜' : _nameCtrl.text.trim(),
+                    name: _nameCtrl.text.trim().isEmpty
+                        ? (zh ? '自定义物镜' : 'Custom Objective')
+                        : _nameCtrl.text.trim(),
                     objectiveLabel: _objCtrl.text.trim(),
                     illuminationLabel: _illumCtrl.text.trim(),
                     umPerPixel: _computedUmPerPx,
@@ -224,7 +251,7 @@ class _CalibrationDialogState extends State<CalibrationDialog> {
                   c.saveCalibrationProfile(profile);
                   Navigator.pop(context);
                 },
-          child: const Text('保存并启用标定'),
+          child: Text(zh ? '保存并启用标定' : 'Save & Activate'),
         ),
       ],
     );

@@ -3,20 +3,55 @@ param(
   [string]$DataDir = '',
   [string]$ModelDir = '',
   [switch]$HeadlessOnly,
-  [string]$FlutterRoot = $(if ($env:FLUTTER_ROOT) { $env:FLUTTER_ROOT } else { 'D:\tools\flutter' })
+  [switch]$UseCnMirror,
+  [switch]$NoCnMirror,
+  [string]$FlutterRoot = ''
 )
 
 $ErrorActionPreference = 'Stop'
 
+function Resolve-FlutterRoot([string]$ExplicitRoot) {
+  if ($ExplicitRoot -and (Test-Path (Join-Path $ExplicitRoot 'bin\flutter.bat'))) {
+    return $ExplicitRoot
+  }
+  if ($env:FLUTTER_ROOT -and (Test-Path (Join-Path $env:FLUTTER_ROOT 'bin\flutter.bat'))) {
+    return $env:FLUTTER_ROOT
+  }
+  $cmd = Get-Command flutter.bat -ErrorAction SilentlyContinue
+  if (-not $cmd) { $cmd = Get-Command flutter -ErrorAction SilentlyContinue }
+  if ($cmd -and $cmd.Source) {
+    $binDir = Split-Path -Parent $cmd.Source
+    $root = Split-Path -Parent $binDir
+    if (Test-Path (Join-Path $root 'bin\flutter.bat')) { return $root }
+  }
+  foreach ($cand in @('C:\src\flutter', "$env:USERPROFILE\flutter", 'D:\tools\flutter')) {
+    if ($cand -and (Test-Path (Join-Path $cand 'bin\flutter.bat'))) { return $cand }
+  }
+  return ''
+}
+
 $appDir = Split-Path -Parent $PSScriptRoot
 $openscopyDir = Split-Path -Parent $appDir
-if (-not $DataDir) { $DataDir = Join-Path $openscopyDir 'data' }
+if (-not $DataDir) {
+  $candData = Join-Path $openscopyDir 'data'
+  $candSamples = Join-Path $openscopyDir 'samples'
+  $hasRealData = (Test-Path $candData) -and ((Get-ChildItem $candData -Recurse -File -Include *.mp4,*.png,*.tif,*.tiff -ErrorAction SilentlyContinue | Select-Object -First 1) -ne $null)
+  if ($hasRealData) {
+    $DataDir = $candData
+  } elseif (Test-Path $candSamples) {
+    $DataDir = $candSamples
+  } else {
+    $DataDir = $candData
+  }
+}
 if (-not $ModelDir) { $ModelDir = Join-Path $openscopyDir 'models\v5_acc_1024' }
 
-if (Test-Path (Join-Path $FlutterRoot 'bin\flutter.bat')) {
-  $env:PATH = "$FlutterRoot\bin;$env:PATH"
+$resolvedFlutter = Resolve-FlutterRoot $FlutterRoot
+if ($resolvedFlutter) {
+  $env:PATH = "$resolvedFlutter\bin;$env:PATH"
 }
-if (-not $env:GITHUB_ACTIONS) {
+$useMirror = (-not $NoCnMirror) -and (-not $env:GITHUB_ACTIONS) -and ($UseCnMirror -or ((Get-Culture).Name -like 'zh*'))
+if ($useMirror) {
   if (-not $env:PUB_HOSTED_URL) { $env:PUB_HOSTED_URL = 'https://pub.flutter-io.cn' }
   if (-not $env:FLUTTER_STORAGE_BASE_URL) { $env:FLUTTER_STORAGE_BASE_URL = 'https://storage.flutter-io.cn' }
 }

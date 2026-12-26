@@ -13,9 +13,10 @@
 # Prebuilt third-party SDKs (vcpkg, ONNX Runtime, DirectML, CUDA)
 /third_party/
 
-# C++ CMake build & test output directories
+# C++ CMake build, release archives & test output directories
 /build/
 /build-*/
+/dist/
 /out/
 /test_results/
 CMakeUserPresets.json

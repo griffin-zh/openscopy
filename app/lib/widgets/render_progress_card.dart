@@ -7,8 +7,9 @@ Future<void> showConfirmCancelPipelineDialog(
   WorkbenchController controller,
 ) async {
   if (!controller.busy || controller.renderCancelling) return;
+  final zh = controller.isZh;
   final pct = (controller.renderProgress * 100).round();
-  final clipName = controller.renderingClipName ?? '当前素材';
+  final clipName = controller.renderingClipName ?? (zh ? '当前素材' : 'current clip');
   final stage = controller.renderStageLabel.isNotEmpty ? ' · ${controller.renderStageLabel}' : '';
 
   final confirmed = await showDialog<bool>(
@@ -16,22 +17,27 @@ Future<void> showConfirmCancelPipelineDialog(
     builder: (ctx) => AlertDialog(
       key: const Key('dialog_confirm_cancel_pipeline'),
       backgroundColor: const Color(0xFF161B24),
-      title: const Row(
+      title: Row(
         children: [
-          Icon(Icons.warning_amber_rounded, color: Color(0xFFF87171), size: 20),
-          SizedBox(width: 8),
-          Text('确认强制取消出片？', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+          const Icon(Icons.warning_amber_rounded, color: Color(0xFFF87171), size: 20),
+          const SizedBox(width: 8),
+          Text(
+            zh ? '确认强制取消出片？' : 'Cancel Running Pipeline?',
+            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+          ),
         ],
       ),
       content: Text(
-        '后台正在处理「$clipName」（进度 $pct%$stage）。\n强制取消后将立即中止当前管线并清理未完成的临时文件，是否确认取消？',
+        zh
+            ? '后台正在处理「$clipName」（进度 $pct%$stage）。\n强制取消后将立即中止当前管线并清理未完成的临时文件，是否确认取消？'
+            : 'Processing "$clipName" ($pct%$stage).\nAborting will immediately stop the pipeline and discard unfinished temporary files. Cancel now?',
         style: const TextStyle(fontSize: 13, height: 1.45, color: Color(0xFFCBD5E1)),
       ),
       actions: [
         TextButton(
           key: const Key('btn_cancel_dialog_keep'),
           onPressed: () => Navigator.of(ctx).pop(false),
-          child: const Text('继续出片'),
+          child: Text(zh ? '继续出片' : 'Keep Rendering'),
         ),
         FilledButton(
           key: const Key('btn_cancel_dialog_confirm'),
@@ -40,7 +46,7 @@ Future<void> showConfirmCancelPipelineDialog(
             backgroundColor: const Color(0xFFDC2626),
             foregroundColor: Colors.white,
           ),
-          child: const Text('确认强制取消'),
+          child: Text(zh ? '确认强制取消' : 'Abort Now'),
         ),
       ],
     ),
@@ -51,7 +57,6 @@ Future<void> showConfirmCancelPipelineDialog(
   }
 }
 
-// Compact right-sidebar background pipeline progress bar + confirmed force-cancel card.
 class RenderProgressCard extends StatelessWidget {
   const RenderProgressCard({
     super.key,
@@ -65,16 +70,19 @@ class RenderProgressCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = controller;
+    final zh = c.isZh;
     final activeRender = c.isActiveClipRendering;
     final cancelling = c.renderCancelling;
     final pct = (c.renderProgress * 100).round();
     final hasDeterminate = !cancelling && c.renderProgress > 0.0;
     final stepPrefix = (c.renderStepIndex > 0 && c.renderTotalSteps > 0)
-        ? '步骤 ${c.renderStepIndex}/${c.renderTotalSteps} · '
+        ? (zh
+            ? '步骤 ${c.renderStepIndex}/${c.renderTotalSteps} · '
+            : 'Step ${c.renderStepIndex}/${c.renderTotalSteps} · ')
         : '';
     final stageText = c.renderStageLabel.isNotEmpty
         ? '$stepPrefix${c.renderStageLabel}'
-        : (c.busyMessage.isNotEmpty ? c.busyMessage : '正在处理...');
+        : (c.busyMessage.isNotEmpty ? c.busyMessage : (zh ? '正在处理...' : 'Processing...'));
 
     return Container(
       key: const Key('right_panel_render_spinner'),
@@ -104,10 +112,12 @@ class RenderProgressCard extends StatelessWidget {
               Expanded(
                 child: Text(
                   cancelling
-                      ? '正在强制取消...'
+                      ? (zh ? '正在强制取消...' : 'Cancelling...')
                       : (activeRender
-                          ? '后台出片中（可继续播放与切换）'
-                          : '后台出片：${c.renderingClipName ?? ""}'),
+                          ? (zh ? '后台出片中（可继续播放与切换）' : 'Rendering in background (playback stays live)')
+                          : (zh
+                              ? '后台出片：${c.renderingClipName ?? ""}'
+                              : 'Rendering: ${c.renderingClipName ?? ""}')),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -160,7 +170,7 @@ class RenderProgressCard extends StatelessWidget {
                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                     minimumSize: Size.zero,
                   ),
-                  child: const Text('查看 →', style: TextStyle(fontSize: 11.5)),
+                  child: Text(zh ? '查看 →' : 'View ->', style: const TextStyle(fontSize: 11.5)),
                 ),
               const SizedBox(width: 4),
               OutlinedButton(
@@ -173,7 +183,10 @@ class RenderProgressCard extends StatelessWidget {
                   minimumSize: Size.zero,
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 ),
-                child: Text(cancelling ? '取消中' : '强制取消', style: const TextStyle(fontSize: 11.5)),
+                child: Text(
+                  cancelling ? (zh ? '取消中' : 'Aborting') : (zh ? '强制取消' : 'Cancel'),
+                  style: const TextStyle(fontSize: 11.5),
+                ),
               ),
             ],
           ),

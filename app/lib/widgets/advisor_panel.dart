@@ -3,7 +3,6 @@ import 'package:material_ui/material_ui.dart';
 import '../state/workbench_controller.dart';
 import 'render_progress_card.dart';
 
-// Beginner-focused Guided Workspace right panel: plain-language diagnosis + 1-click ordered output.
 class AdvisorPanel extends StatelessWidget {
   const AdvisorPanel({
     super.key,
@@ -17,6 +16,7 @@ class AdvisorPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = controller;
+    final zh = c.isZh;
     final rep = c.triage;
     if (rep == null) {
       return Column(
@@ -29,11 +29,11 @@ class AdvisorPanel extends StatelessWidget {
               color: Color(0xFF161A22),
               border: Border(bottom: BorderSide(color: Color(0xFF262C38))),
             ),
-            child: const Align(
+            child: Align(
               alignment: Alignment.centerLeft,
               child: Text(
-                '智能诊断与推荐方案',
-                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                zh ? '智能诊断与推荐方案' : 'Auto Diagnosis & Guided Plan',
+                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
               ),
             ),
           ),
@@ -50,8 +50,12 @@ class AdvisorPanel extends StatelessWidget {
               ),
               child: Text(
                 c.triageRunning
-                    ? '正在后台静默分析光学模式与扫焦特征（视频已即时开播并启用实时物种识别，可随时在左侧目录树继续切换视频）...'
-                    : '选择左侧素材即可自动生成推荐处理步骤。',
+                    ? (zh
+                        ? '正在后台静默分析光学模式与扫焦特征（视频已即时开播并启用实时物种识别，可随时在左侧目录树继续切换视频）...'
+                        : 'Analyzing optical modality and Z-sweep profile in background (playback stays live; feel free to switch clips anytime)...')
+                    : (zh
+                        ? '选择左侧素材即可自动生成推荐处理步骤。'
+                        : 'Select a clip on the left to automatically generate a processing plan.'),
                 style: const TextStyle(fontSize: 12.5, height: 1.45, color: Color(0xFFCBD5E1)),
               ),
             ),
@@ -67,6 +71,7 @@ class AdvisorPanel extends StatelessWidget {
     final isSeq = rep.mediaType == 'image_sequence';
     final recMode = c.recommendedReconMode;
     final isManualOverride = c.stage2ReconMode != recMode;
+    final topCls = rep.diagnostics.topClassesDisplay(zh);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -80,11 +85,11 @@ class AdvisorPanel extends StatelessWidget {
           ),
           child: Row(
             children: [
-              const Expanded(
+              Expanded(
                 child: Text(
-                  '智能诊断与推荐方案',
+                  zh ? '智能诊断与推荐方案' : 'Auto Diagnosis & Guided Plan',
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
                 ),
               ),
               TextButton(
@@ -94,7 +99,10 @@ class AdvisorPanel extends StatelessWidget {
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                   minimumSize: Size.zero,
                 ),
-                child: const Text('专业调色台 →', style: TextStyle(fontSize: 12)),
+                child: Text(
+                  zh ? '专业调色台 →' : 'Pro Grading ->',
+                  style: const TextStyle(fontSize: 12),
+                ),
               ),
             ],
           ),
@@ -106,7 +114,6 @@ class AdvisorPanel extends StatelessWidget {
           child: ListView(
             padding: const EdgeInsets.all(12),
             children: [
-              // 1. Plain-language diagnosis box
               Container(
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
@@ -121,9 +128,9 @@ class AdvisorPanel extends StatelessWidget {
                       children: [
                         const Icon(Icons.bolt, size: 16, color: Color(0xFF38BDF8)),
                         const SizedBox(width: 4),
-                        const Text(
-                          '素材自动诊断',
-                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                        Text(
+                          zh ? '素材自动诊断' : 'Media Triage',
+                          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
                         ),
                         const Spacer(),
                         Text(
@@ -134,7 +141,7 @@ class AdvisorPanel extends StatelessWidget {
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      rep.summaryZh,
+                      rep.summary(zh),
                       style: const TextStyle(fontSize: 13, height: 1.45, color: Color(0xFFE2E8F0)),
                     ),
                     const SizedBox(height: 8),
@@ -142,18 +149,28 @@ class AdvisorPanel extends StatelessWidget {
                       spacing: 6,
                       runSpacing: 6,
                       children: [
-                        _Tag('${rep.width}×${rep.height}'),
+                        _Tag('${rep.width}x${rep.height}'),
                         if (rep.mediaType == 'video')
                           _Tag('${rep.durationSec.toStringAsFixed(1)}s · ${rep.fps.toStringAsFixed(0)}fps'),
                         if (rep.diagnostics.eyepieceDetected)
-                          const _Tag('检测到目镜黑圈', highlight: true),
-                        if (rep.diagnostics.isDarkfield) const _Tag('暗场/偏振', highlight: true),
-                        if (rep.diagnostics.isLowContrast) const _Tag('透明低对比', highlight: true),
+                          _Tag(zh ? '检测到目镜黑圈' : 'Eyepiece Circle', highlight: true),
+                        if (rep.diagnostics.isDarkfield)
+                          _Tag(zh ? '暗场/偏振' : 'Darkfield/Polarized', highlight: true),
+                        if (rep.diagnostics.isLowContrast)
+                          _Tag(zh ? '透明低对比' : 'Low Contrast', highlight: true),
                         if (rep.pipelinePlan.reconMode == 'focus_stack' ||
                             rep.diagnostics.zSweepGain >= 1.25)
-                          _Tag('扫焦 ${rep.diagnostics.zSweepGain.toStringAsFixed(2)}×', highlight: true),
-                        if (rep.diagnostics.topClassesZh.isNotEmpty)
-                          _Tag('AI初筛: ${rep.diagnostics.topClassesZh.join("/")}', highlight: true),
+                          _Tag(
+                            zh
+                                ? '扫焦 ${rep.diagnostics.zSweepGain.toStringAsFixed(2)}×'
+                                : 'Z-Sweep ${rep.diagnostics.zSweepGain.toStringAsFixed(2)}x',
+                            highlight: true,
+                          ),
+                        if (topCls.isNotEmpty)
+                          _Tag(
+                            zh ? 'AI初筛: ${topCls.join("/")}' : 'AI: ${topCls.join("/")}',
+                            highlight: true,
+                          ),
                       ],
                     ),
                   ],
@@ -175,7 +192,7 @@ class AdvisorPanel extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          w.titleZh,
+                          w.title(zh),
                           style: const TextStyle(
                             fontSize: 12.5,
                             fontWeight: FontWeight.w700,
@@ -183,7 +200,7 @@ class AdvisorPanel extends StatelessWidget {
                           ),
                         ),
                         const SizedBox(height: 3),
-                        Text(w.tipZh, style: const TextStyle(fontSize: 12, height: 1.4)),
+                        Text(w.tip(zh), style: const TextStyle(fontSize: 12, height: 1.4)),
                       ],
                     ),
                   ),
@@ -192,7 +209,6 @@ class AdvisorPanel extends StatelessWidget {
 
               const SizedBox(height: 12),
 
-              // 2. Direct mode switcher so Focus Stack / Timelapse remain accessible even if triage misses.
               Container(
                 key: const Key('guided_mode_selector_card'),
                 padding: const EdgeInsets.all(12),
@@ -206,11 +222,11 @@ class AdvisorPanel extends StatelessWidget {
                   children: [
                     Row(
                       children: [
-                        const Expanded(
+                        Expanded(
                           child: Text(
-                            '处理模式（可随时手动切换）',
+                            zh ? '处理模式（可随时手动切换）' : 'Processing Mode (Manual Override)',
                             overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
                           ),
                         ),
                         if (isManualOverride)
@@ -221,7 +237,10 @@ class AdvisorPanel extends StatelessWidget {
                               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                               minimumSize: Size.zero,
                             ),
-                            child: const Text('恢复推荐', style: TextStyle(fontSize: 12)),
+                            child: Text(
+                              zh ? '恢复推荐' : 'Reset Auto',
+                              style: const TextStyle(fontSize: 12),
+                            ),
                           ),
                       ],
                     ),
@@ -232,7 +251,8 @@ class AdvisorPanel extends StatelessWidget {
                           child: _ModeTile(
                             key: const Key('guided_mode_enhance'),
                             icon: Icons.auto_fix_high,
-                            label: '画质增强',
+                            label: zh ? '画质增强' : 'Enhance',
+                            recLabel: zh ? '推荐' : 'Auto',
                             selected: c.stage2ReconMode == 0,
                             recommended: recMode == 0,
                             enabled: !c.isActiveClipRendering,
@@ -244,7 +264,8 @@ class AdvisorPanel extends StatelessWidget {
                           child: _ModeTile(
                             key: const Key('guided_mode_stabilize'),
                             icon: Icons.vibration,
-                            label: '防抖稳像',
+                            label: zh ? '防抖稳像' : 'Stabilize',
+                            recLabel: zh ? '推荐' : 'Auto',
                             selected: c.stage2ReconMode == 1,
                             recommended: recMode == 1,
                             enabled: !c.isActiveClipRendering && isVideo,
@@ -260,7 +281,8 @@ class AdvisorPanel extends StatelessWidget {
                           child: _ModeTile(
                             key: const Key('guided_mode_stack'),
                             icon: Icons.layers,
-                            label: '焦点堆叠',
+                            label: zh ? '焦点堆叠' : 'Focus Stack',
+                            recLabel: zh ? '推荐' : 'Auto',
                             selected: c.stage2ReconMode == 2,
                             recommended: recMode == 2,
                             enabled: !c.isActiveClipRendering && isVideo,
@@ -272,7 +294,8 @@ class AdvisorPanel extends StatelessWidget {
                           child: _ModeTile(
                             key: const Key('guided_mode_timelapse'),
                             icon: Icons.timelapse,
-                            label: '延时浓缩',
+                            label: zh ? '延时浓缩' : 'Time-Lapse',
+                            recLabel: zh ? '推荐' : 'Auto',
                             selected: c.stage2ReconMode == 3,
                             recommended: recMode == 3,
                             enabled: !c.isActiveClipRendering && (isVideo || isSeq),
@@ -287,21 +310,27 @@ class AdvisorPanel extends StatelessWidget {
                         key: const Key('guided_stack_fusion_dropdown'),
                         isExpanded: true,
                         initialValue: c.stackFusionMode,
-                        decoration: const InputDecoration(
-                          labelText: '焦点堆叠融合方式',
-                          border: OutlineInputBorder(),
+                        decoration: InputDecoration(
+                          labelText: zh ? '焦点堆叠融合方式' : 'Focus Stacking Fusion Method',
+                          border: const OutlineInputBorder(),
                           isDense: true,
                         ),
-                        items: const [
+                        items: [
                           DropdownMenuItem(
                             value: 0,
-                            child: Text('多尺度极大值 (花粉刺 / 纤毛边缘更锐)',
-                                style: TextStyle(fontSize: 12), overflow: TextOverflow.ellipsis),
+                            child: Text(
+                              zh ? '多尺度极大值 (花粉刺 / 纤毛边缘更锐)' : 'Multi-Scale PMax (Pollen Spines & Fine Hairs)',
+                              style: const TextStyle(fontSize: 12),
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
                           DropdownMenuItem(
                             value: 1,
-                            child: Text('连续焦面引导 (叶片组织 / 平整晶体)',
-                                style: TextStyle(fontSize: 12), overflow: TextOverflow.ellipsis),
+                            child: Text(
+                              zh ? '连续焦面引导 (叶片组织 / 平整晶体)' : 'Depth-Map Guided DMap (Smooth Surfaces & Crystals)',
+                              style: const TextStyle(fontSize: 12),
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
                         ],
                         onChanged:
@@ -310,14 +339,14 @@ class AdvisorPanel extends StatelessWidget {
                       const SizedBox(height: 6),
                       Row(
                         children: [
-                          const Expanded(
+                          Expanded(
                             child: Text(
-                              '最大融合帧数',
-                              style: TextStyle(fontSize: 12, color: Color(0xFFCBD5E1)),
+                              zh ? '最大融合帧数' : 'Max Keyframes',
+                              style: const TextStyle(fontSize: 12, color: Color(0xFFCBD5E1)),
                             ),
                           ),
                           Text(
-                            '${c.stackMaxFrames} 帧',
+                            zh ? '${c.stackMaxFrames} 帧' : '${c.stackMaxFrames} frames',
                             style: const TextStyle(
                               fontSize: 12,
                               fontFamily: 'Consolas',
@@ -340,14 +369,16 @@ class AdvisorPanel extends StatelessWidget {
                       const SizedBox(height: 10),
                       Row(
                         children: [
-                          const Expanded(
+                          Expanded(
                             child: Text(
-                              '延时目标时长',
-                              style: TextStyle(fontSize: 12, color: Color(0xFFCBD5E1)),
+                              zh ? '延时目标时长' : 'Target Duration',
+                              style: const TextStyle(fontSize: 12, color: Color(0xFFCBD5E1)),
                             ),
                           ),
                           Text(
-                            '${c.timelapseTargetSec.toStringAsFixed(0)} 秒',
+                            zh
+                                ? '${c.timelapseTargetSec.toStringAsFixed(0)} 秒'
+                                : '${c.timelapseTargetSec.toStringAsFixed(0)} s',
                             style: const TextStyle(
                               fontSize: 12,
                               fontFamily: 'Consolas',
@@ -371,7 +402,6 @@ class AdvisorPanel extends StatelessWidget {
 
               const SizedBox(height: 10),
 
-              // 3. Ordered Pipeline Steps Card
               Container(
                 key: const Key('guided_pipeline_card'),
                 padding: const EdgeInsets.all(12),
@@ -387,7 +417,9 @@ class AdvisorPanel extends StatelessWidget {
                       children: [
                         Expanded(
                           child: Text(
-                            isManualOverride ? '当前执行顺序（已手动切换）' : '推荐执行顺序（自动串联）',
+                            isManualOverride
+                                ? (zh ? '当前执行顺序（已手动切换）' : 'Active Pipeline Order (Manual)')
+                                : (zh ? '推荐执行顺序（自动串联）' : 'Recommended Pipeline Order'),
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
                           ),
@@ -398,7 +430,10 @@ class AdvisorPanel extends StatelessWidget {
                             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                             minimumSize: Size.zero,
                           ),
-                          child: const Text('恢复推荐', style: TextStyle(fontSize: 12)),
+                          child: Text(
+                            zh ? '恢复推荐' : 'Reset Auto',
+                            style: const TextStyle(fontSize: 12),
+                          ),
                         ),
                       ],
                     ),
@@ -456,8 +491,12 @@ class AdvisorPanel extends StatelessWidget {
                           Expanded(
                             child: Text(
                               isStaticOut
-                                  ? '产出类型：全焦面静态大图（合成后直接弹出成片检视窗）'
-                                  : '产出类型：增强成片视频（完成后进入原片/成片共享进度条同步对比）',
+                                  ? (zh
+                                      ? '产出类型：全焦面静态大图（合成后直接弹出成片检视窗）'
+                                      : 'Output: All-in-focus high-res PNG (opens directly in lightbox)')
+                                  : (zh
+                                      ? '产出类型：增强成片视频（完成后进入原片/成片共享进度条同步对比）'
+                                      : 'Output: Enhanced H.264 MP4 (opens in synchronized dual-video comparison)'),
                               style: const TextStyle(fontSize: 12, color: Color(0xFFBAE6FD)),
                             ),
                           ),
@@ -470,10 +509,12 @@ class AdvisorPanel extends StatelessWidget {
                         children: [
                           const Icon(Icons.lock_outline, size: 15, color: Color(0xFFFBBF24)),
                           const SizedBox(width: 6),
-                          const Expanded(
+                          Expanded(
                             child: Text(
-                              '未标定物镜，暂不输出虚构微米比例尺',
-                              style: TextStyle(fontSize: 12, color: Color(0xFF9AA3B2)),
+                              zh
+                                  ? '未标定物镜，暂不输出虚构微米比例尺'
+                                  : 'Uncalibrated objective: fake µm scale bar is suppressed',
+                              style: const TextStyle(fontSize: 12, color: Color(0xFF9AA3B2)),
                             ),
                           ),
                           OutlinedButton(
@@ -483,7 +524,10 @@ class AdvisorPanel extends StatelessWidget {
                               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                               minimumSize: Size.zero,
                             ),
-                            child: const Text('去标定解锁', style: TextStyle(fontSize: 12)),
+                            child: Text(
+                              zh ? '去标定解锁' : 'Calibrate',
+                              style: const TextStyle(fontSize: 12),
+                            ),
                           ),
                         ],
                       ),
@@ -496,14 +540,17 @@ class AdvisorPanel extends StatelessWidget {
               OutlinedButton.icon(
                 onPressed: () => c.setWorkspaceTab(WorkspaceTab.proPipeline),
                 icon: const Icon(Icons.tune, size: 15),
-                label: const Text('切换到「专业管线」微调平场、曝光、色温与纹理 →',
-                    style: TextStyle(fontSize: 12)),
+                label: Text(
+                  zh
+                      ? '切换到「专业管线」微调平场、曝光、色温与纹理 →'
+                      : 'Switch to Pro Pipeline for fine flat-field, WB & texture controls ->',
+                  style: const TextStyle(fontSize: 12),
+                ),
               ),
             ],
           ),
         ),
 
-        // Sticky Bottom Execution Footer
         Container(
           padding: const EdgeInsets.all(12),
           decoration: const BoxDecoration(
@@ -538,11 +585,15 @@ class AdvisorPanel extends StatelessWidget {
                   label: Text(
                     c.busy
                         ? (c.isActiveClipRendering
-                            ? '后台出片中（可继续播放与浏览）...'
-                            : '等待 ${c.renderingClipName ?? "后台任务"} 出片完成...')
+                            ? (zh ? '后台出片中（可继续播放与浏览）...' : 'Rendering in background...')
+                            : (zh
+                                ? '等待 ${c.renderingClipName ?? "后台任务"} 出片完成...'
+                                : 'Waiting for ${c.renderingClipName ?? "background job"}...'))
                         : (isStaticOut
-                            ? '一键合成全焦面大图（直弹结果窗）'
-                            : '按序一键出片（${orderedSteps.length} 步）'),
+                            ? (zh ? '一键合成全焦面大图（直弹结果窗）' : '1-Click Fuse All-in-Focus Image')
+                            : (zh
+                                ? '按序一键出片（${orderedSteps.length} 步）'
+                                : '1-Click Render (${orderedSteps.length} Steps)')),
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
                   ),
@@ -554,7 +605,9 @@ class AdvisorPanel extends StatelessWidget {
                   children: [
                     Expanded(
                       child: Text(
-                        '已完成：${c.lastOutput!.metricsSummaryZh}',
+                        zh
+                            ? '已完成：${c.lastOutput!.metricsSummary(true)}'
+                            : 'Done: ${c.lastOutput!.metricsSummary(false)}',
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(fontSize: 12, color: Color(0xFF4ADE80)),
@@ -567,7 +620,10 @@ class AdvisorPanel extends StatelessWidget {
                           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                           minimumSize: Size.zero,
                         ),
-                        child: const Text('弹出成片 ↗', style: TextStyle(fontSize: 12)),
+                        child: Text(
+                          zh ? '弹出成片 ↗' : 'View Still ↗',
+                          style: const TextStyle(fontSize: 12),
+                        ),
                       ),
                   ],
                 ),
@@ -610,6 +666,7 @@ class _ModeTile extends StatelessWidget {
     super.key,
     required this.icon,
     required this.label,
+    required this.recLabel,
     required this.selected,
     required this.recommended,
     required this.enabled,
@@ -618,6 +675,7 @@ class _ModeTile extends StatelessWidget {
 
   final IconData icon;
   final String label;
+  final String recLabel;
   final bool selected;
   final bool recommended;
   final bool enabled;
@@ -672,9 +730,9 @@ class _ModeTile extends StatelessWidget {
                   color: const Color(0xFF0C4A6E),
                   borderRadius: BorderRadius.circular(3),
                 ),
-                child: const Text(
-                  '推荐',
-                  style: TextStyle(fontSize: 10, color: Color(0xFF7DD3FC)),
+                child: Text(
+                  recLabel,
+                  style: const TextStyle(fontSize: 10, color: Color(0xFF7DD3FC)),
                 ),
               ),
           ],

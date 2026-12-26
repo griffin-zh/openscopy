@@ -1695,6 +1695,120 @@ void TestGpuAcceleratorParityAndAsyncPipeline() {
   }
 }
 
+bool ContainsUtf8Cjk(const std::string& s) {
+  for (size_t i = 0; i + 2 < s.size(); ++i) {
+    const unsigned char b0 = static_cast<unsigned char>(s[i]);
+    const unsigned char b1 = static_cast<unsigned char>(s[i + 1]);
+    const unsigned char b2 = static_cast<unsigned char>(s[i + 2]);
+    if (b0 >= 0xE4 && b0 <= 0xE9 && (b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void TestBilingualTriageAndSideBySideExport() {
+  namespace fs = std::filesystem;
+  const fs::path tmp = fs::current_path() / "qa_tmp_bilingual_sbs";
+  std::error_code ec;
+  fs::remove_all(tmp, ec);
+  fs::create_directories(tmp);
+
+  const fs::path vid_in = tmp / "eyepiece_in.avi";
+  {
+    cv::VideoWriter vw(vid_in.string(), cv::VideoWriter::fourcc('M', 'J', 'P', 'G'), 24.0,
+                       cv::Size(320, 240));
+    for (int i = 0; i < 16; ++i) {
+      cv::Mat f = cv::Mat::zeros(240, 320, CV_8UC3);
+      cv::circle(f, cv::Point(160, 120), 96, cv::Scalar(180, 195, 170), cv::FILLED);
+      cv::circle(f, cv::Point(150 + i, 120), 22, cv::Scalar(40, 80, 130), 2, cv::LINE_AA);
+      vw.write(f);
+    }
+  }
+
+  openscopy::MediaAdviseOptions aopts;
+  const auto rep = openscopy::MediaAdvisor::Analyze(vid_in.string(), aopts);
+  Check(rep.ok && !rep.summary_en.empty() && !ContainsUtf8Cjk(rep.summary_en),
+        "MediaAdvisor summary_en is non-empty and CJK-free", rep.summary_en);
+  Check(!rep.pipeline_plan.plan_summary_en.empty() &&
+            !ContainsUtf8Cjk(rep.pipeline_plan.plan_summary_en) &&
+            rep.pipeline_plan.step_labels_en.size() == rep.pipeline_plan.step_labels_zh.size(),
+        "MediaAdvisor pipeline_plan English steps match Chinese count and are CJK-free",
+        rep.pipeline_plan.plan_summary_en);
+  bool recipes_ok = !rep.recipes.empty();
+  for (const auto& r : rep.recipes) {
+    if (r.title_en.empty() || r.reason_en.empty() || ContainsUtf8Cjk(r.title_en) ||
+        ContainsUtf8Cjk(r.reason_en) || ContainsUtf8Cjk(r.unlock_tip_en)) {
+      recipes_ok = false;
+    }
+  }
+  Check(recipes_ok, "All MediaAdvisor recipes populate CJK-free English strings");
+
+  bool warnings_ok = !rep.warnings.empty();
+  for (const auto& w : rep.warnings) {
+    if (w.title_en.empty() || w.tip_en.empty() || ContainsUtf8Cjk(w.title_en) ||
+        ContainsUtf8Cjk(w.tip_en)) {
+      warnings_ok = false;
+    }
+  }
+  Check(warnings_ok, "All MediaAdvisor warnings populate CJK-free English strings");
+  const std::string raw_json = rep.ToJson();
+  Check(raw_json.find("\"summary_en\":") != std::string::npos &&
+            raw_json.find("\"steps_en\":") != std::string::npos,
+        "MediaTriageReport::ToJson serializes English fields");
+
+  const fs::path pipe_dir = tmp / "pipe_out";
+  os_pipeline_options_t popts{};
+  popts.auto_crop_eyepiece = 1;
+  popts.recon_mode = 1;
+  popts.enable_visual_isp = 1;
+  popts.isp_preset = 1;
+  std::vector<char> pjson(32768, 0);
+  int32_t pwritten = 0;
+  const os_status_t pst = os_run_pipeline(
+      vid_in.string().c_str(), pipe_dir.string().c_str(), &popts, nullptr, nullptr, pjson.data(),
+      static_cast<int32_t>(pjson.size()), &pwritten);
+  const std::string pjs(pjson.data());
+  const auto men_pos = pjs.find("\"metrics_summary_en\": \"");
+  std::string men_val;
+  if (men_pos != std::string::npos) {
+    const size_t v0 = men_pos + 23;
+    const size_t v1 = pjs.find('"', v0);
+    if (v1 != std::string::npos) men_val = pjs.substr(v0, v1 - v0);
+  }
+  Check(pst == OS_OK && !men_val.empty() && !ContainsUtf8Cjk(men_val),
+        "os_run_pipeline populates CJK-free metrics_summary_en", men_val);
+
+  // Static side-by-side PNG export (uncalibrated & calibrated).
+  const fs::path sbs_png = tmp / "compare_still.png";
+  const os_status_t sst = os_export_side_by_side(
+      (pipe_dir / "aligned_before.png").string().c_str(),
+      (pipe_dir / "after_preview.png").string().c_str(), sbs_png.string().c_str(), "Original",
+      "OpenScopy", 0, 0.0, nullptr, nullptr);
+  const cv::Mat sbs_img = cv::imread(sbs_png.string(), cv::IMREAD_COLOR);
+  Check(sst == OS_OK && !sbs_img.empty() && sbs_img.cols > sbs_img.rows,
+        "os_export_side_by_side exports valid static comparison PNG");
+
+  // Video side-by-side MP4 export (even dimensions <= 1920, exact frame count).
+  const fs::path sbs_mp4 = tmp / "compare_video.mp4";
+  const os_status_t vst = os_export_side_by_side(
+      vid_in.string().c_str(), (pipe_dir / "clean_output.mp4").string().c_str(),
+      sbs_mp4.string().c_str(), "Original", "OpenScopy", 0, 0.5, "40x", "Brightfield");
+  cv::VideoCapture vcap(sbs_mp4.string());
+  int vframes = 0;
+  cv::Mat vf;
+  while (vcap.read(vf) && !vf.empty()) ++vframes;
+  const int vw = static_cast<int>(vcap.get(cv::CAP_PROP_FRAME_WIDTH));
+  const int vh = static_cast<int>(vcap.get(cv::CAP_PROP_FRAME_HEIGHT));
+  vcap.release();
+  Check(vst == OS_OK && vframes == 16 && (vw % 2 == 0) && (vh % 2 == 0) && vw <= 1920,
+        "os_export_side_by_side exports valid even-sized H.264 side-by-side MP4",
+        "frames=" + std::to_string(vframes) + " size=" + std::to_string(vw) + "x" +
+            std::to_string(vh));
+
+  fs::remove_all(tmp, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -1712,6 +1826,7 @@ int main() {
   TestOrtRecognizerEndToEndAndFallback();
   TestMediaAdvisorAndSharedCApi();
   TestGpuAcceleratorParityAndAsyncPipeline();
+  TestBilingualTriageAndSideBySideExport();
 
   if (g_failures == 0) {
     std::cout << "\nALL OPENSCOPY CORE TESTS PASSED.\n";

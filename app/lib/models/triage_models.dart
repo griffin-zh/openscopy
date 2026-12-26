@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import '../l10n/app_strings.dart';
+
 enum ActionTier { recommended, available, locked }
 
 ActionTier _parseTier(String? s) {
@@ -21,6 +23,9 @@ class ActionRecipe {
     required this.titleZh,
     required this.reasonZh,
     required this.unlockTipZh,
+    this.titleEn = '',
+    this.reasonEn = '',
+    this.unlockTipEn = '',
     required this.ispPreset,
     required this.autoCrop,
     required this.stabilize,
@@ -35,12 +40,20 @@ class ActionRecipe {
   final String titleZh;
   final String reasonZh;
   final String unlockTipZh;
+  final String titleEn;
+  final String reasonEn;
+  final String unlockTipEn;
   final String ispPreset;
   final bool autoCrop;
   final bool stabilize;
   final int fusionMode;
   final String timelapseMode;
   final String timelapseStab;
+
+  String title(bool zh) => zh ? titleZh : (titleEn.isNotEmpty ? titleEn : titleZh);
+  String reason(bool zh) => zh ? reasonZh : (reasonEn.isNotEmpty ? reasonEn : reasonZh);
+  String unlockTip(bool zh) =>
+      zh ? unlockTipZh : (unlockTipEn.isNotEmpty ? unlockTipEn : unlockTipZh);
 
   factory ActionRecipe.fromJson(Map<String, dynamic> j) {
     final p = (j['params'] as Map<String, dynamic>?) ?? const {};
@@ -51,6 +64,9 @@ class ActionRecipe {
       titleZh: j['title_zh'] as String? ?? '',
       reasonZh: j['reason_zh'] as String? ?? '',
       unlockTipZh: j['unlock_tip_zh'] as String? ?? '',
+      titleEn: j['title_en'] as String? ?? '',
+      reasonEn: j['reason_en'] as String? ?? '',
+      unlockTipEn: j['unlock_tip_en'] as String? ?? '',
       ispPreset: p['isp_preset'] as String? ?? 'brightfield',
       autoCrop: p['auto_crop'] as bool? ?? false,
       stabilize: p['stabilize'] as bool? ?? false,
@@ -62,16 +78,60 @@ class ActionRecipe {
 }
 
 class HealthWarning {
-  const HealthWarning({required this.code, required this.titleZh, required this.tipZh});
+  const HealthWarning({
+    required this.code,
+    required this.titleZh,
+    required this.tipZh,
+    this.titleEn = '',
+    this.tipEn = '',
+  });
 
   final String code;
   final String titleZh;
   final String tipZh;
+  final String titleEn;
+  final String tipEn;
+
+  String title(bool zh) {
+    if (zh) return titleZh;
+    if (titleEn.isNotEmpty) return titleEn;
+    switch (code) {
+      case 'low_sharpness':
+        return 'Soft focus across footage (possible defocus)';
+      case 'overexposed':
+        return 'Clipped highlights (overexposed background)';
+      case 'mostly_artifacts':
+        return 'Mostly air bubbles or fibers detected';
+      case 'uncalibrated':
+        return 'Objective physical calibration not set';
+      default:
+        return titleZh;
+    }
+  }
+
+  String tip(bool zh) {
+    if (zh) return tipZh;
+    if (tipEn.isNotEmpty) return tipEn;
+    switch (code) {
+      case 'low_sharpness':
+        return 'Use coarse focus to locate the specimen, then turn fine focus slowly until edges crisp up.';
+      case 'overexposed':
+        return 'Lower LED brightness or camera exposure so brightfield background stays off-white.';
+      case 'mostly_artifacts':
+        return 'Lower the coverslip at a 45-degree angle onto the water drop to reduce air bubbles.';
+      case 'uncalibrated':
+        return 'OpenScopy never fabricates micrometer scale bars without calibration.';
+      default:
+        return tipZh;
+    }
+  }
 
   factory HealthWarning.fromJson(Map<String, dynamic> j) => HealthWarning(
         code: j['code'] as String? ?? '',
         titleZh: j['title_zh'] as String? ?? '',
         tipZh: j['tip_zh'] as String? ?? '',
+        titleEn: j['title_en'] as String? ?? '',
+        tipEn: j['tip_en'] as String? ?? '',
       );
 }
 
@@ -89,10 +149,12 @@ class OrderedPipelinePlan {
     this.enableAiRecognize = false,
     this.planSummaryZh = '',
     this.stepsZh = const [],
+    this.planSummaryEn = '',
+    this.stepsEn = const [],
   });
 
   final bool autoCropEyepiece;
-  final String reconMode; // none | stabilize | focus_stack | timelapse
+  final String reconMode;
   final int stackFusionMode;
   final int stackMaxFrames;
   final String timelapseMode;
@@ -103,6 +165,8 @@ class OrderedPipelinePlan {
   final bool enableAiRecognize;
   final String planSummaryZh;
   final List<String> stepsZh;
+  final String planSummaryEn;
+  final List<String> stepsEn;
 
   factory OrderedPipelinePlan.fromJson(Map<String, dynamic> j) => OrderedPipelinePlan(
         autoCropEyepiece: j['auto_crop_eyepiece'] as bool? ?? false,
@@ -118,6 +182,9 @@ class OrderedPipelinePlan {
         planSummaryZh: j['plan_summary_zh'] as String? ?? '',
         stepsZh:
             ((j['steps_zh'] as List<dynamic>?) ?? const []).map((e) => e.toString()).toList(),
+        planSummaryEn: j['plan_summary_en'] as String? ?? '',
+        stepsEn:
+            ((j['steps_en'] as List<dynamic>?) ?? const []).map((e) => e.toString()).toList(),
       );
 }
 
@@ -145,6 +212,9 @@ class DetectionBox {
   final int trackId;
   final double sizeUm;
   final double speedUmS;
+
+  String displayLabel(bool zh) =>
+      zh ? (predZh.isNotEmpty ? predZh : predClass) : formatClassNameEn(predClass);
 
   factory DetectionBox.fromJson(Map<String, dynamic> j) {
     final bn = (j['bbox_norm'] as List<dynamic>?) ?? const [0, 0, 0, 0];
@@ -191,14 +261,32 @@ class AiRecognitionResults {
   const AiRecognitionResults({
     this.uniqueTracks = 0,
     this.classCountsZh = const {},
+    this.classCountsEn = const {},
     this.frames = const [],
     this.staticBoxes = const [],
   });
 
   final int uniqueTracks;
   final Map<String, int> classCountsZh;
+  final Map<String, int> classCountsEn;
   final List<FrameDetectionEntry> frames;
   final List<DetectionBox> staticBoxes;
+
+  Map<String, int> classCounts(bool zh) {
+    if (zh) return classCountsZh;
+    if (classCountsEn.isNotEmpty) {
+      return classCountsEn.map((k, v) => MapEntry(formatClassNameEn(k), v));
+    }
+    if (staticBoxes.isNotEmpty) {
+      final out = <String, int>{};
+      for (final b in staticBoxes) {
+        final k = formatClassNameEn(b.predClass);
+        out[k] = (out[k] ?? 0) + 1;
+      }
+      return out;
+    }
+    return const {};
+  }
 
   List<DetectionBox> boxesAtMs(double positionMs, {bool isStaticImage = false}) {
     if (isStaticImage || frames.isEmpty) return staticBoxes;
@@ -215,12 +303,11 @@ class AiRecognitionResults {
     return best.boxes;
   }
 
-  // First timestamp (in seconds) where a given Chinese species name appears.
-  Map<String, double> firstAppearanceSecBySpecies() {
+  Map<String, double> firstAppearanceSecBySpecies({bool zh = true}) {
     final out = <String, double>{};
     for (final f in frames) {
       for (final b in f.boxes) {
-        out.putIfAbsent(b.predZh, () => f.tsMs * 0.001);
+        out.putIfAbsent(b.displayLabel(zh), () => f.tsMs * 0.001);
       }
     }
     return out;
@@ -229,10 +316,10 @@ class AiRecognitionResults {
   factory AiRecognitionResults.fromJsonString(String raw, {double fallbackFps = 30.0}) {
     final doc = jsonDecode(raw) as Map<String, dynamic>;
     final sum = (doc['summary'] as Map<String, dynamic>?) ?? doc;
-    final rawZh = (sum['class_counts_zh'] as Map<String, dynamic>?) ??
-        (sum['class_counts'] as Map<String, dynamic>?) ??
-        const {};
-    final counts = rawZh.map((k, v) => MapEntry(k, (v as num).toInt()));
+    final rawEn = (sum['class_counts'] as Map<String, dynamic>?) ?? const {};
+    final rawZh = (sum['class_counts_zh'] as Map<String, dynamic>?) ?? rawEn;
+    final countsZh = rawZh.map((k, v) => MapEntry(k, (v as num).toInt()));
+    final countsEn = rawEn.map((k, v) => MapEntry(k, (v as num).toInt()));
     final frameList = ((doc['frames'] as List<dynamic>?) ?? const [])
         .map((e) => FrameDetectionEntry.fromJson(e as Map<String, dynamic>, fallbackFps))
         .toList();
@@ -244,7 +331,8 @@ class AiRecognitionResults {
         : const <DetectionBox>[];
     return AiRecognitionResults(
       uniqueTracks: (sum['unique_tracks'] as num?)?.toInt() ?? 0,
-      classCountsZh: counts,
+      classCountsZh: countsZh,
+      classCountsEn: countsEn,
       frames: frameList,
       staticBoxes: imgBoxes,
     );
@@ -275,6 +363,7 @@ class MediaDiagnostics {
     required this.detectedArtifactCount,
     required this.fastMovingBio,
     required this.topClassesZh,
+    this.topClassesEn = const [],
   });
 
   final bool eyepieceDetected;
@@ -299,35 +388,45 @@ class MediaDiagnostics {
   final int detectedArtifactCount;
   final bool fastMovingBio;
   final List<String> topClassesZh;
+  final List<String> topClassesEn;
+
+  List<String> topClassesDisplay(bool zh) {
+    if (zh) return topClassesZh;
+    if (topClassesEn.isNotEmpty) {
+      return topClassesEn.map(formatClassNameEn).toList();
+    }
+    return const [];
+  }
 
   factory MediaDiagnostics.fromJson(Map<String, dynamic> j) {
     final awb = (j['g3a_awb_gains'] as List<dynamic>?) ?? const [];
     return MediaDiagnostics(
-        eyepieceDetected: j['eyepiece_detected'] as bool? ?? false,
-        isDarkfield: j['is_darkfield'] as bool? ?? false,
-        isLowContrast: j['is_low_contrast'] as bool? ?? false,
-        g3aAeGain: (j['g3a_ae_gain'] as num?)?.toDouble() ?? 1.0,
-        g3aAwbB: awb.isNotEmpty ? (awb[0] as num).toDouble() : 1.0,
-        g3aAwbG: awb.length > 1 ? (awb[1] as num).toDouble() : 1.0,
-        g3aAwbR: awb.length > 2 ? (awb[2] as num).toDouble() : 1.0,
-        colorCastStrength: (j['color_cast_strength'] as num?)?.toDouble() ?? 0.0,
-        vignetteDrop: (j['vignette_drop'] as num?)?.toDouble() ?? 0.0,
-        flickerDl: (j['flicker_dl'] as num?)?.toDouble() ?? 0.0,
-        clippedRatio: (j['clipped_ratio'] as num?)?.toDouble() ?? 0.0,
-        maxSharpness: (j['max_sharpness'] as num?)?.toDouble() ?? 0.0,
-        lpDrift: (j['lp_drift'] as num?)?.toDouble() ?? 0.0,
-        zSweepGain: (j['z_sweep_gain'] as num?)?.toDouble() ?? 1.0,
-        jitterPx: (j['jitter_px'] as num?)?.toDouble() ?? 0.0,
-        calibrated: j['calibrated'] as bool? ?? false,
-        mlExecuted: j['ml_executed'] as bool? ?? false,
-        mlProvider: j['ml_provider'] as String? ?? '',
-        detectedBioCount: (j['detected_bio_count'] as num?)?.toInt() ?? 0,
-        detectedArtifactCount: (j['detected_artifact_count'] as num?)?.toInt() ?? 0,
-        fastMovingBio: j['fast_moving_bio'] as bool? ?? false,
-        topClassesZh: ((j['top_classes_zh'] as List<dynamic>?) ?? const [])
-            .map((e) => e.toString())
-            .toList(),
-      );
+      eyepieceDetected: j['eyepiece_detected'] as bool? ?? false,
+      isDarkfield: j['is_darkfield'] as bool? ?? false,
+      isLowContrast: j['is_low_contrast'] as bool? ?? false,
+      g3aAeGain: (j['g3a_ae_gain'] as num?)?.toDouble() ?? 1.0,
+      g3aAwbB: awb.isNotEmpty ? (awb[0] as num).toDouble() : 1.0,
+      g3aAwbG: awb.length > 1 ? (awb[1] as num).toDouble() : 1.0,
+      g3aAwbR: awb.length > 2 ? (awb[2] as num).toDouble() : 1.0,
+      colorCastStrength: (j['color_cast_strength'] as num?)?.toDouble() ?? 0.0,
+      vignetteDrop: (j['vignette_drop'] as num?)?.toDouble() ?? 0.0,
+      flickerDl: (j['flicker_dl'] as num?)?.toDouble() ?? 0.0,
+      clippedRatio: (j['clipped_ratio'] as num?)?.toDouble() ?? 0.0,
+      maxSharpness: (j['max_sharpness'] as num?)?.toDouble() ?? 0.0,
+      lpDrift: (j['lp_drift'] as num?)?.toDouble() ?? 0.0,
+      zSweepGain: (j['z_sweep_gain'] as num?)?.toDouble() ?? 1.0,
+      jitterPx: (j['jitter_px'] as num?)?.toDouble() ?? 0.0,
+      calibrated: j['calibrated'] as bool? ?? false,
+      mlExecuted: j['ml_executed'] as bool? ?? false,
+      mlProvider: j['ml_provider'] as String? ?? '',
+      detectedBioCount: (j['detected_bio_count'] as num?)?.toInt() ?? 0,
+      detectedArtifactCount: (j['detected_artifact_count'] as num?)?.toInt() ?? 0,
+      fastMovingBio: j['fast_moving_bio'] as bool? ?? false,
+      topClassesZh:
+          ((j['top_classes_zh'] as List<dynamic>?) ?? const []).map((e) => e.toString()).toList(),
+      topClassesEn:
+          ((j['top_classes'] as List<dynamic>?) ?? const []).map((e) => e.toString()).toList(),
+    );
   }
 }
 
@@ -345,6 +444,7 @@ class MediaTriageReport {
     required this.diagnostics,
     required this.recommendedIspPreset,
     required this.summaryZh,
+    this.summaryEn = '',
     required this.previewRawPath,
     required this.previewEnhancedPath,
     required this.previewAnnotatedPath,
@@ -367,6 +467,7 @@ class MediaTriageReport {
   final MediaDiagnostics diagnostics;
   final String recommendedIspPreset;
   final String summaryZh;
+  final String summaryEn;
   final String previewRawPath;
   final String previewEnhancedPath;
   final String previewAnnotatedPath;
@@ -375,6 +476,18 @@ class MediaTriageReport {
   final double elapsedMs;
   final List<double> sharpnessCurve;
   final OrderedPipelinePlan pipelinePlan;
+
+  String summary(bool zh) {
+    if (zh) return summaryZh;
+    if (summaryEn.isNotEmpty) return summaryEn;
+    if (mediaType == 'image_sequence') {
+      return 'Imported $frameCount-frame microscopy image sequence.';
+    }
+    if (mediaType == 'video') {
+      return 'Imported ${width}x$height microscopy video (${durationSec.toStringAsFixed(1)} s).';
+    }
+    return 'Imported ${width}x$height microscopy image.';
+  }
 
   factory MediaTriageReport.fromJsonString(String rawJson) {
     final j = jsonDecode(rawJson) as Map<String, dynamic>;
@@ -390,9 +503,11 @@ class MediaTriageReport {
       fps: (m['fps'] as num?)?.toDouble() ?? 0.0,
       frameCount: (m['frame_count'] as num?)?.toInt() ?? 0,
       durationSec: (m['duration_sec'] as num?)?.toDouble() ?? 0.0,
-      diagnostics: MediaDiagnostics.fromJson((j['diagnostics'] as Map<String, dynamic>?) ?? const {}),
+      diagnostics:
+          MediaDiagnostics.fromJson((j['diagnostics'] as Map<String, dynamic>?) ?? const {}),
       recommendedIspPreset: j['recommended_isp_preset'] as String? ?? 'brightfield',
       summaryZh: j['summary_zh'] as String? ?? '',
+      summaryEn: j['summary_en'] as String? ?? '',
       previewRawPath: pr['raw'] as String? ?? '',
       previewEnhancedPath: pr['enhanced'] as String? ?? '',
       previewAnnotatedPath: pr['annotated'] as String? ?? '',
@@ -406,8 +521,8 @@ class MediaTriageReport {
       sharpnessCurve: ((j['sharpness_curve'] as List<dynamic>?) ?? const [])
           .map((e) => (e as num).toDouble())
           .toList(),
-      pipelinePlan: OrderedPipelinePlan.fromJson(
-          (j['pipeline_plan'] as Map<String, dynamic>?) ?? const {}),
+      pipelinePlan:
+          OrderedPipelinePlan.fromJson((j['pipeline_plan'] as Map<String, dynamic>?) ?? const {}),
     );
   }
 }

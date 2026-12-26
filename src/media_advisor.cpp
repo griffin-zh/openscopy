@@ -145,6 +145,7 @@ std::string MediaTriageReport::ToJson() const {
   os << "]\n  },\n"
      << "  \"recommended_isp_preset\": \"" << EscJson(recommended_isp_preset) << "\",\n"
      << "  \"summary_zh\": \"" << EscJson(summary_zh) << "\",\n"
+     << "  \"summary_en\": \"" << EscJson(summary_en) << "\",\n"
      << "  \"previews\": {\n"
      << "    \"raw\": \"" << EscJson(preview_raw_path) << "\",\n"
      << "    \"enhanced\": \"" << EscJson(preview_enhanced_path) << "\",\n"
@@ -155,7 +156,8 @@ std::string MediaTriageReport::ToJson() const {
     if (i) os << ",";
     os << "\n    {\"code\": \"" << EscJson(warnings[i].code) << "\", \"title_zh\": \""
        << EscJson(warnings[i].title_zh) << "\", \"tip_zh\": \"" << EscJson(warnings[i].tip_zh)
-       << "\"}";
+       << "\", \"title_en\": \"" << EscJson(warnings[i].title_en) << "\", \"tip_en\": \""
+       << EscJson(warnings[i].tip_en) << "\"}";
   }
   os << "\n  ],\n  \"recipes\": [";
   for (size_t i = 0; i < recipes.size(); ++i) {
@@ -164,7 +166,9 @@ std::string MediaTriageReport::ToJson() const {
     os << "\n    {\"action_id\": \"" << EscJson(r.action_id) << "\", \"tier\": \""
        << TierToStr(r.tier) << "\", \"score\": " << r.score << ", \"title_zh\": \""
        << EscJson(r.title_zh) << "\", \"reason_zh\": \"" << EscJson(r.reason_zh)
-       << "\", \"unlock_tip_zh\": \"" << EscJson(r.unlock_tip_zh) << "\", \"params\": {"
+       << "\", \"unlock_tip_zh\": \"" << EscJson(r.unlock_tip_zh) << "\", \"title_en\": \""
+       << EscJson(r.title_en) << "\", \"reason_en\": \"" << EscJson(r.reason_en)
+       << "\", \"unlock_tip_en\": \"" << EscJson(r.unlock_tip_en) << "\", \"params\": {"
        << "\"isp_preset\": \"" << EscJson(r.isp_preset) << "\", \"auto_crop\": "
        << (r.auto_crop ? "true" : "false") << ", \"stabilize\": "
        << (r.stabilize ? "true" : "false") << ", \"fusion_mode\": " << r.fusion_mode
@@ -188,10 +192,16 @@ std::string MediaTriageReport::ToJson() const {
      << "    \"isp_preset\": \"" << EscJson(pipeline_plan.isp_preset) << "\",\n"
      << "    \"enable_ai_recognize\": " << (pipeline_plan.enable_ai_recognize ? "true" : "false") << ",\n"
      << "    \"plan_summary_zh\": \"" << EscJson(pipeline_plan.plan_summary_zh) << "\",\n"
+     << "    \"plan_summary_en\": \"" << EscJson(pipeline_plan.plan_summary_en) << "\",\n"
      << "    \"steps_zh\": [";
   for (size_t i = 0; i < pipeline_plan.step_labels_zh.size(); ++i) {
     if (i) os << ", ";
     os << "\"" << EscJson(pipeline_plan.step_labels_zh[i]) << "\"";
+  }
+  os << "],\n    \"steps_en\": [";
+  for (size_t i = 0; i < pipeline_plan.step_labels_en.size(); ++i) {
+    if (i) os << ", ";
+    os << "\"" << EscJson(pipeline_plan.step_labels_en[i]) << "\"";
   }
   os << "]\n  },\n  \"elapsed_ms\": " << std::setprecision(1) << elapsed_ms << "\n}\n";
   return os.str();
@@ -586,23 +596,31 @@ MediaTriageReport MediaAdvisor::Analyze(const std::string& input_path_utf8,
   if (rep.max_sharpness < 80.0) {
     rep.warnings.push_back(
         {"low_sharpness", "整段画面偏糊（疑似失焦）",
-         "后处理可略微增强边缘，但无法找回失焦细节；下次拍摄先用粗准焦找到大致轮廓，再用细准焦慢拧至边缘最锐利。"});
+         "后处理可略微增强边缘，但无法找回失焦细节；下次拍摄先用粗准焦找到大致轮廓，再用细准焦慢拧至边缘最锐利。",
+         "Soft focus across footage (possible defocus)",
+         "Post-processing can sharpen edges slightly but cannot recover out-of-focus detail. Use coarse focus to locate the specimen, then turn fine focus slowly until edges crisp up."});
   }
   if (rep.clipped_ratio > 0.30) {
     rep.warnings.push_back(
         {"overexposed", "高光区域过曝死白",
-         "部分透明结构已溢出丢失；下次请调低显微镜光源亮度或降低相机曝光，让亮背景控制在灰白偏亮而非纯白。"});
+         "部分透明结构已溢出丢失；下次请调低显微镜光源亮度或降低相机曝光，让亮背景控制在灰白偏亮而非纯白。",
+         "Clipped highlights (overexposed background)",
+         "Fine translucent structures may be blown out. Lower the microscope LED brightness or lock camera exposure slightly darker so brightfield background stays off-white."});
   }
   if (rep.ml_executed && (rep.detected_bio_count + rep.detected_artifact_count) > 0 &&
       rep.artifact_ratio >= 0.70) {
     rep.warnings.push_back(
         {"mostly_artifacts", "画面中多数为气泡或纤维杂质（非生物）",
-         "气泡边缘常呈粗黑圆环、棉纤维呈扁平丝带状；下次制片可将盖玻片 45° 斜靠水滴缓慢放下以减少气泡。"});
+         "气泡边缘常呈粗黑圆环、棉纤维呈扁平丝带状；下次制片可将盖玻片 45° 斜靠水滴缓慢放下以减少气泡。",
+         "Mostly air bubbles or fibers detected (non-biological)",
+         "Air bubbles show thick dark rings while cotton fibers look like stiff flat ribbons. Lower the coverslip at a 45-degree angle onto the water drop to minimize bubbles."});
   }
   if (!rep.calibrated) {
     rep.warnings.push_back(
         {"uncalibrated", "尚未绑定物镜物理标定",
-         "未标定时系统不会编造微米比例尺；拍一张测微台尺完成两点标定后，即可解锁真实微米测量与游速统计。"});
+         "未标定时系统不会编造微米比例尺；拍一张测微台尺完成两点标定后，即可解锁真实微米测量与游速统计。",
+         "Objective physical calibration not set",
+         "OpenScopy never fabricates micrometer scale bars without calibration. Measure a stage micrometer once to unlock honest um scale bars and specimen sizing."});
   }
 
   // Build ranked ActionRecipes (3 tiers: recommended / available / locked).
@@ -634,17 +652,30 @@ MediaTriageReport MediaAdvisor::Analyze(const std::string& input_path_utf8,
     ActionRecipe r;
     r.action_id = "quick_enhance";
     r.title_zh = "一键画质拯救（显微增强）";
+    r.title_en = "1-Click Micro-ISP Enhancement";
     r.isp_preset = rep.recommended_isp_preset;
     r.auto_crop = rep.eyepiece_detected;
     r.stabilize = is_video && (rep.jitter_px >= 2.0);
     std::vector<std::string> reasons;
-    if (rep.eyepiece_detected) reasons.push_back("检测到手机目镜黑圈，可自动裁去黑边");
-    if (rep.is_darkfield) reasons.push_back("识别为暗场/偏振画面，自动匹配暗场降噪保护黑底");
-    else if (rep.is_low_contrast) reasons.push_back("低对比透明样本，自动启用伪相衬浮雕增强");
-    else if (rep.color_cast_strength >= 0.14 || rep.vignette_drop >= 0.12) {
-      reasons.push_back("存在照明偏色或暗角不均，自动启用平场与 3A 白平衡");
+    std::vector<std::string> reasons_en;
+    if (rep.eyepiece_detected) {
+      reasons.push_back("检测到手机目镜黑圈，可自动裁去黑边");
+      reasons_en.push_back("circular eyepiece border detected (auto-crop ready)");
     }
-    if (r.stabilize) reasons.push_back("检测到手持抖动，自动开启相位稳像");
+    if (rep.is_darkfield) {
+      reasons.push_back("识别为暗场/偏振画面，自动匹配暗场降噪保护黑底");
+      reasons_en.push_back("darkfield/polarized optics detected (black-floor chroma denoise)");
+    } else if (rep.is_low_contrast) {
+      reasons.push_back("低对比透明样本，自动启用伪相衬浮雕增强");
+      reasons_en.push_back("translucent low-contrast specimen (pseudo-phase contrast boost)");
+    } else if (rep.color_cast_strength >= 0.14 || rep.vignette_drop >= 0.12) {
+      reasons.push_back("存在照明偏色或暗角不均，自动启用平场与 3A 白平衡");
+      reasons_en.push_back("illumination vignette or color cast detected (flat-field + Global 3A)");
+    }
+    if (r.stabilize) {
+      reasons.push_back("检测到手持抖动，自动开启相位稳像");
+      reasons_en.push_back("handheld jitter detected (phase-correlation stabilization)");
+    }
     const bool strong_enhance_signal =
         rep.eyepiece_detected || rep.is_darkfield || rep.is_low_contrast ||
         rep.color_cast_strength >= 0.14 || rep.vignette_drop >= 0.12 || r.stabilize;
@@ -652,12 +683,21 @@ MediaTriageReport MediaAdvisor::Analyze(const std::string& input_path_utf8,
     r.score = strong_enhance_signal ? ((rep.eyepiece_detected || rep.is_darkfield) ? 95 : 82) : 60;
     if (reasons.empty()) {
       r.reason_zh = "画面基础素质良好，可用明场增强进一步提升通透度与细节对比。";
+      r.reason_en = "Clean baseline footage; brightfield Micro-ISP will further boost clarity and local contrast.";
     } else {
       for (size_t i = 0; i < reasons.size(); ++i) {
         if (i) r.reason_zh += "；";
         r.reason_zh += reasons[i];
       }
       r.reason_zh += "。";
+      for (size_t i = 0; i < reasons_en.size(); ++i) {
+        if (i) r.reason_en += "; ";
+        r.reason_en += reasons_en[i];
+      }
+      if (!r.reason_en.empty()) {
+        r.reason_en[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(r.reason_en[0])));
+      }
+      r.reason_en += ".";
     }
     rep.recipes.push_back(std::move(r));
   }
@@ -667,22 +707,28 @@ MediaTriageReport MediaAdvisor::Analyze(const std::string& input_path_utf8,
     ActionRecipe r;
     r.action_id = "focus_stack";
     r.title_zh = "一键全焦面大图（焦点堆叠）";
+    r.title_en = "1-Click All-in-Focus Stack (EDF)";
     r.fusion_mode = 0;  // PMax default
     if (likely_focus_sweep) {
       r.tier = ActionTier::kRecommended;
       r.score = 98;
-      std::ostringstream rs;
+      std::ostringstream rs, rs_en;
       if (rep.z_sweep_gain >= 1.30) {
         rs << std::fixed << std::setprecision(2) << "检测到清晰的 Z 轴扫焦过程（分区清晰度增益 "
            << rep.z_sweep_gain << "×，画面平稳），可一键合成全焦面超清静态大图。";
+        rs_en << std::fixed << std::setprecision(2) << "Clear Z-focus sweep detected ("
+              << rep.z_sweep_gain << "x tile sharpness gain, steady stage); ready to fuse an all-in-focus image.";
       } else {
         rs << "检测到平稳的 Z 轴对焦扫描过程（焦面清晰度跨度明显且载物台稳定），可一键合成全焦面静态大图。";
+        rs_en << "Steady Z-axis focus sweep detected across focal planes; ready to fuse an all-in-focus still.";
       }
       r.reason_zh = rs.str();
+      r.reason_en = rs_en.str();
     } else if (possible_focus_sweep) {
       r.tier = ActionTier::kAvailable;
       r.score = 50;
       r.reason_zh = "存在轻度焦面变化，可手动尝试焦点堆叠（若主体在移动，系统会自动安全降级）。";
+      r.reason_en = "Mild focal-plane shift detected; focus stacking can be tried manually (auto-fallbacks on heavy motion).";
     } else {
       r.tier = ActionTier::kLocked;
       r.score = 10;
@@ -690,8 +736,14 @@ MediaTriageReport MediaAdvisor::Analyze(const std::string& input_path_utf8,
                         ? (rep.fast_moving_bio ? "画面主体在快速游动，直接堆叠易出现重影。"
                                                : "未检测到明显的转动微调焦扫焦过程。")
                         : "单张静态图片或延时序列不支持扫焦堆叠。";
+      r.reason_en = is_video
+                        ? (rep.fast_moving_bio ? "Fast-swimming organism detected; stacking would cause motion ghosts."
+                                               : "No distinct Z-axis fine-focus sweep detected.")
+                        : "Focus stacking requires a Z-sweep video clip rather than a single still or time-lapse folder.";
       r.unlock_tip_zh =
           "解锁方法：对花粉、叶片、硅藻等静止标本，保持载物台不动，缓慢拧动细准焦螺旋从模糊→清晰→模糊录 3–5 秒视频再导入。";
+      r.unlock_tip_en =
+          "How to unlock: keep the stage still on a static specimen (pollen, diatom, leaf) and slowly turn fine focus from blur -> sharp -> blur over a 3-5 s video.";
     }
     rep.recipes.push_back(std::move(r));
   }
@@ -701,30 +753,39 @@ MediaTriageReport MediaAdvisor::Analyze(const std::string& input_path_utf8,
     ActionRecipe r;
     r.action_id = "timelapse";
     r.title_zh = "一键延时大片（去闪烁 + 防漂移）";
+    r.title_en = "1-Click Deflickered Time-Lapse";
     r.auto_crop = rep.eyepiece_detected;
     r.timelapse_mode = is_seq ? "stride" : "window_avg";
     r.timelapse_stab = is_seq ? "lock" : "smooth";
     if (is_seq || (is_video && rep.duration_sec >= 90.0)) {
       r.tier = ActionTier::kRecommended;
       r.score = 96;
-      std::ostringstream rs;
+      std::ostringstream rs, rs_en;
       if (is_seq) {
         rs << "导入为 " << rep.frame_count << " 帧长时图像序列，适合一键封装为去闪烁稳像延时大片。";
+        rs_en << "Imported " << rep.frame_count << "-frame image sequence; ideal for deflickered & drift-stabilized time-lapse.";
       } else {
         rs << "视频长达 " << std::fixed << std::setprecision(1) << (rep.duration_sec / 60.0)
            << " 分钟，适合浓缩为 10 秒高清延时并消除亮度/色温闪烁。";
+        rs_en << "Long " << std::fixed << std::setprecision(1) << (rep.duration_sec / 60.0)
+              << "-min recording; ideal for condensing into a 10 s deflickered & stabilized time-lapse.";
       }
       r.reason_zh = rs.str();
+      r.reason_en = rs_en.str();
     } else if (is_video && rep.duration_sec >= 25.0) {
       r.tier = ActionTier::kAvailable;
       r.score = 55;
       r.reason_zh = "视频时长超过 25 秒，可按需做倍速浓缩与防闪烁处理。";
+      r.reason_en = "Clip is over 25 s and can optionally be condensed into a smooth time-lapse.";
     } else {
       r.tier = ActionTier::kLocked;
       r.score = 12;
       r.reason_zh = "当前素材时长较短，直接加速信息量不足。";
+      r.reason_en = "Clip is too short for meaningful time-lapse acceleration.";
       r.unlock_tip_zh =
           "解锁方法：对食盐/糖水结晶、细胞分裂或缓慢池塘生态，固定机位录制 2 分钟以上长视频或定时连拍照片序列。";
+      r.unlock_tip_en =
+          "How to unlock: record a 2+ min fixed-stage video or interval photo sequence of crystallization, cell division, or pond microcosm.";
     }
     rep.recipes.push_back(std::move(r));
   }
@@ -734,6 +795,7 @@ MediaTriageReport MediaAdvisor::Analyze(const std::string& input_path_utf8,
     ActionRecipe r;
     r.action_id = "bio_recognize";
     r.title_zh = "一键认生物 & 观察小结";
+    r.title_en = "AI Microorganism Detection & Tracking";
     const bool focus_sweep_dominant =
         (rep.recipes.size() >= 2 && rep.recipes[1].tier == ActionTier::kRecommended);
     if (rep.ml_executed && rep.detected_bio_count > 0) {
@@ -744,19 +806,32 @@ MediaTriageReport MediaAdvisor::Analyze(const std::string& input_path_utf8,
         if (i) names += "、";
         names += rep.top_classes_zh[i];
       }
+      std::string names_en;
+      for (size_t i = 0; i < rep.top_classes.size(); ++i) {
+        if (i) names_en += ", ";
+        names_en += rep.top_classes[i];
+      }
       r.reason_zh = "抽帧检测到疑似生物目标（" + (names.empty() ? "微生物个体" : names) +
                     "），可逐帧跟踪计数并输出中文科普标注视频与观察报告。";
+      r.reason_en = "Sampled frames detected candidate specimens (" +
+                    (names_en.empty() ? "microorganisms" : names_en) +
+                    "); ready for multi-frame tracking and annotated export.";
     } else if (rep.ml_executed) {
       r.tier = ActionTier::kAvailable;
       r.score = 45;
       r.reason_zh = rep.detected_artifact_count > 0
                         ? "抽帧主要检测到气泡或纤维杂质，可运行全片识别排雷。"
                         : "抽帧未发现高置信度独立生物，仍可尝试全片扫描。";
+      r.reason_en = rep.detected_artifact_count > 0
+                        ? "Sampled frames mainly show air bubbles or fibers; full scan available."
+                        : "No high-confidence organism found in sampled frames; full scan still available.";
     } else {
       r.tier = ActionTier::kLocked;
       r.score = 8;
       r.reason_zh = "当前未加载本地 ONNX 识别模型包。";
+      r.reason_en = "No local ONNX recognition model package is currently configured.";
       r.unlock_tip_zh = "解锁方法：在设置中指定或下载 OpenScopy 本地 V5 识别模型包（models/v5_acc_1024）。";
+      r.unlock_tip_en = "How to unlock: select a local OpenScopy ONNX model package directory (e.g. models/v5_acc_1024) from the top bar.";
     }
     rep.recipes.push_back(std::move(r));
   }
@@ -766,16 +841,21 @@ MediaTriageReport MediaAdvisor::Analyze(const std::string& input_path_utf8,
     ActionRecipe r;
     r.action_id = "measure_scale";
     r.title_zh = "一键物理测量 & 微米比例尺";
+    r.title_en = "Calibrated Physical Scale Bar (um)";
     if (rep.calibrated) {
       r.tier = ActionTier::kRecommended;
       r.score = 78;
       r.reason_zh = "已绑定物镜物理标定，可在成品画面精确叠加微米比例尺并统计个体体长与游速。";
+      r.reason_en = "Objective calibration active; honest micrometer scale bar will be embedded automatically.";
     } else {
       r.tier = ActionTier::kLocked;
       r.score = 20;
       r.reason_zh = "尚未绑定当前物镜标定参数，为防止虚标，暂不输出微米尺寸。";
+      r.reason_en = "Uncalibrated objective; scale bar is suppressed to prevent fabricated micrometer claims.";
       r.unlock_tip_zh =
           "解锁方法：点击右上角「物镜标定」，用测微台尺两点拉线（或选择已有物镜档案）即可解锁真实微米测量。";
+      r.unlock_tip_en =
+          "How to unlock: click Calibration in the top bar and measure two points across a stage micrometer.";
     }
     rep.recipes.push_back(std::move(r));
   }
@@ -817,61 +897,95 @@ MediaTriageReport MediaAdvisor::Analyze(const std::string& input_path_utf8,
 
     plan.enable_ai_recognize = (rep.ml_executed && rep.detected_bio_count > 0);
 
-    if (plan.auto_crop_eyepiece) plan.step_labels_zh.push_back("裁去手机目镜黑圈");
+    if (plan.auto_crop_eyepiece) {
+      plan.step_labels_zh.push_back("裁去手机目镜黑圈");
+      plan.step_labels_en.push_back("Auto-crop eyepiece black border");
+    }
     if (plan.recon_mode == "focus_stack") {
       plan.step_labels_zh.push_back("扫焦合成全焦面大图");
+      plan.step_labels_en.push_back("Fuse Z-sweep all-in-focus image");
     } else if (plan.recon_mode == "timelapse") {
       plan.step_labels_zh.push_back("去闪烁防漂移延时浓缩");
+      plan.step_labels_en.push_back("Condense deflickered stabilized time-lapse");
     } else if (plan.recon_mode == "stabilize") {
       plan.step_labels_zh.push_back("活体画面相位防抖稳像");
+      plan.step_labels_en.push_back("Phase-correlation video stabilization");
     }
     if (plan.isp_preset == "darkfield") {
       plan.step_labels_zh.push_back("暗场护黑降噪显影");
+      plan.step_labels_en.push_back("Darkfield black-floor denoise & grading");
     } else if (plan.isp_preset == "pseudo_phase") {
       plan.step_labels_zh.push_back("伪相衬浮雕对比显影");
+      plan.step_labels_en.push_back("Pseudo-phase local contrast enhancement");
     } else {
       plan.step_labels_zh.push_back("明场平场与白平衡显影");
+      plan.step_labels_en.push_back("Brightfield flat-field & Global 3A grading");
     }
     if (plan.enable_ai_recognize) {
       plan.step_labels_zh.push_back("原始色度 AI 物种识别");
+      plan.step_labels_en.push_back("Natural-color AI specimen tracking");
     }
     if (rep.calibrated) {
       plan.step_labels_zh.push_back("叠加真实微米比例尺");
+      plan.step_labels_en.push_back("Overlay calibrated um scale bar");
     }
 
-    std::ostringstream ps;
+    std::ostringstream ps, ps_en;
     ps << "推荐按序执行 " << plan.step_labels_zh.size() << " 步：";
+    ps_en << "Recommended " << plan.step_labels_en.size() << "-step pipeline: ";
     for (size_t i = 0; i < plan.step_labels_zh.size(); ++i) {
       if (i) ps << " → ";
       ps << (i + 1) << ". " << plan.step_labels_zh[i];
     }
+    for (size_t i = 0; i < plan.step_labels_en.size(); ++i) {
+      if (i) ps_en << " -> ";
+      ps_en << (i + 1) << ". " << plan.step_labels_en[i];
+    }
     plan.plan_summary_zh = ps.str();
+    plan.plan_summary_en = ps_en.str();
     rep.pipeline_plan = std::move(plan);
   }
 
   // Plain-language one-sentence summary for beginners.
   {
-    std::ostringstream s;
+    std::ostringstream s, s_en;
     if (is_seq) {
       s << "已导入 " << rep.frame_count << " 帧显微图像序列";
+      s_en << "Imported " << rep.frame_count << "-frame microscopy image sequence";
     } else if (is_video) {
       s << "已导入 " << rep.width << "×" << rep.height << " 显微视频（" << std::fixed
         << std::setprecision(1) << rep.duration_sec << " 秒）";
+      s_en << "Imported " << rep.width << "x" << rep.height << " microscopy video ("
+           << std::fixed << std::setprecision(1) << rep.duration_sec << " s)";
     } else {
       s << "已导入 " << rep.width << "×" << rep.height << " 显微照片";
+      s_en << "Imported " << rep.width << "x" << rep.height << " microscopy image";
     }
     if (!rep.top_classes_zh.empty()) {
       s << "，疑似拍到 " << rep.top_classes_zh[0];
       if (rep.top_classes_zh.size() > 1) s << "、" << rep.top_classes_zh[1];
     }
-    if (rep.eyepiece_detected) s << "，含手机目镜黑圈";
-    if (rep.is_darkfield) s << "（暗场/偏振光路）";
+    if (!rep.top_classes.empty()) {
+      s_en << ", candidate: " << rep.top_classes[0];
+      if (rep.top_classes.size() > 1) s_en << " / " << rep.top_classes[1];
+    }
+    if (rep.eyepiece_detected) {
+      s << "，含手机目镜黑圈";
+      s_en << ", circular eyepiece border";
+    }
+    if (rep.is_darkfield) {
+      s << "（暗场/偏振光路）";
+      s_en << " (darkfield/polarized)";
+    }
     if (!rep.recipes.empty() && rep.recipes[0].tier == ActionTier::kRecommended) {
       s << "；最推荐先做「" << rep.recipes[0].title_zh << "」。";
+      s_en << "; recommended: " << rep.recipes[0].title_en << ".";
     } else {
       s << "。";
+      s_en << ".";
     }
     rep.summary_zh = s.str();
+    rep.summary_en = s_en.str();
   }
 
   // Generate instant keyframe preview thumbnails (< 100 ms) for UI side-by-side comparison.

@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import 'package:openscopy_studio/ffi/openscopy_engine.dart';
+import 'package:openscopy_studio/l10n/app_strings.dart';
 import 'package:openscopy_studio/main.dart';
 import 'package:openscopy_studio/models/calibration_profile.dart';
 import 'package:openscopy_studio/models/media_tree_node.dart';
@@ -67,6 +68,7 @@ class _FakeOpenScopyEngine implements OpenScopyEngine {
   int pipelineCalls = 0;
   int previewIspCalls = 0;
   int cancelCalls = 0;
+  int exportSbsCalls = 0;
   bool _cancelPending = false;
   Duration triageDelay = Duration.zero;
   Completer<void>? pipelineHold;
@@ -132,11 +134,15 @@ class _FakeOpenScopyEngine implements OpenScopyEngine {
         detectedArtifactCount: 0,
         fastMovingBio: !isPollen,
         topClassesZh: [isPollen ? '花粉' : '水熊虫'],
+        topClassesEn: [isPollen ? 'pollen' : 'tardigrade'],
       ),
       recommendedIspPreset: 'brightfield',
       summaryZh: isPollen
           ? '已导入 1280×720 显微扫焦视频，含目镜黑圈与花粉目标。'
           : '已导入 1280×720 活体显微视频，含目镜黑圈与水熊虫。',
+      summaryEn: isPollen
+          ? 'Imported 1280x720 focus-sweep clip with eyepiece border and pollen.'
+          : 'Imported 1280x720 live microscopy video with eyepiece border and tardigrade.',
       previewRawPath: '',
       previewEnhancedPath: '',
       previewAnnotatedPath: '',
@@ -147,6 +153,8 @@ class _FakeOpenScopyEngine implements OpenScopyEngine {
                 code: 'uncalibrated',
                 titleZh: '尚未绑定物镜物理标定',
                 tipZh: '未标定时系统绝不虚构微米数。',
+                titleEn: 'Objective physical calibration not set',
+                tipEn: 'OpenScopy never fabricates micrometer scale bars without calibration.',
               ),
             ],
       recipes: const [],
@@ -161,6 +169,13 @@ class _FakeOpenScopyEngine implements OpenScopyEngine {
         enableAiRecognize: true,
         planSummaryZh: '推荐按序执行管线',
         stepsZh: const ['裁去手机目镜黑圈', '扫焦合成全焦面静态大图', '明场平场与白平衡显影', '原始色度 AI 物种识别'],
+        planSummaryEn: 'Recommended 4-step pipeline',
+        stepsEn: const [
+          'Auto-crop eyepiece black border',
+          'Fuse Z-sweep all-in-focus image',
+          'Brightfield flat-field & Global 3A grading',
+          'Natural-color AI specimen tracking',
+        ],
       ),
       elapsedMs: 110.0,
     );
@@ -229,9 +244,13 @@ class _FakeOpenScopyEngine implements OpenScopyEngine {
       metricsSummaryZh: isVideoOut
           ? '已渲染 180 帧 (960×720) · 相位稳像 · 跟踪个体 2 个'
           : '融合 20 帧 · 清晰度增益 3.45× · 已去目镜黑圈',
+      metricsSummaryEn: isVideoOut
+          ? 'Rendered 180 frames (960x720) · stabilized · 2 tracked specimens'
+          : 'Fused 20 keyframes · sharpness gain 3.45x · eyepiece cropped',
       aiResults: AiRecognitionResults(
         uniqueTracks: 2,
         classCountsZh: isVideoOut ? const {'水熊虫': 2} : const {'花粉': 3},
+        classCountsEn: isVideoOut ? const {'tardigrade': 2} : const {'pollen': 3},
         staticBoxes: const [
           DetectionBox(
             x1Norm: 0.2,
@@ -394,6 +413,25 @@ class _FakeOpenScopyEngine implements OpenScopyEngine {
   }) {
     if (umPerPixel <= 0) return const ScaleBarCalc(barPixels: 0, barUm: 0);
     return const ScaleBarCalc(barPixels: 125, barUm: 50.0);
+  }
+
+  @override
+  Future<bool> exportSideBySide({
+    required String beforePath,
+    required String afterPath,
+    required String outputPath,
+    String leftLabel = 'Original',
+    String rightLabel = 'OpenScopy',
+    bool autoCropLeftEyepiece = false,
+    double extraUmPerPixel = 0.0,
+    String objectiveLabel = '',
+    String illuminationLabel = '',
+  }) async {
+    exportSbsCalls++;
+    File(outputPath)
+      ..parent.createSync(recursive: true)
+      ..writeAsStringSync('sbs:$leftLabel|$rightLabel');
+    return true;
   }
 }
 
@@ -988,5 +1026,133 @@ void main() {
     expect(controller.busy, isFalse);
     expect(controller.errorMessage, isEmpty);
     expect(controller.lastOutput, isNull);
+  });
+
+  testWidgets(
+      'English mode renders zero CJK characters across Home, Guided, Pro, Dialogs, and exports Side-by-Side',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1520, 940);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final tmpDir = Directory.systemTemp.createTempSync('openscopy_ui_en_i18n_');
+    addTearDown(() => tmpDir.deleteSync(recursive: true));
+
+    // Locale resolution & persistence contract.
+    final settingsRoot = Directory(p.join(tmpDir.path, 'settings_root'))..createSync();
+    expect(
+      resolveInitialAppLocale(settingsRoot.path, systemLocaleOverride: 'en-US'),
+      AppLocale.en,
+    );
+    expect(
+      resolveInitialAppLocale(settingsRoot.path, systemLocaleOverride: 'de-DE'),
+      AppLocale.en,
+    );
+    expect(
+      resolveInitialAppLocale(settingsRoot.path, systemLocaleOverride: 'zh-CN'),
+      AppLocale.zh,
+    );
+
+    final mediaRoot = Directory(p.join(tmpDir.path, 'samples'))..createSync();
+    final pollenPath = p.join(mediaRoot.path, 'pollen_sweep.mp4');
+    final livePath = p.join(mediaRoot.path, 'tardigrade_clip.mp4');
+    File(pollenPath).writeAsStringSync('vid_p');
+    File(livePath).writeAsStringSync('vid_l');
+
+    final engine = _FakeOpenScopyEngine();
+    final controller = WorkbenchController(
+      engine: engine,
+      workRootDir: settingsRoot.path,
+      defaultModelDir: settingsRoot.path,
+      sampleDataDir: mediaRoot.path,
+      calibrationStore: CalibrationStore(p.join(settingsRoot.path, 'cal.json')),
+      locale: AppLocale.zh,
+    );
+    addTearDown(controller.dispose);
+
+    final cjkRx = RegExp(r'[\u4e00-\u9fff]');
+    List<String> findUnexpectedCjkStrings() {
+      final hits = <String>[];
+      for (final w in tester.allWidgets) {
+        String? s;
+        if (w is Text) {
+          s = w.data ?? w.textSpan?.toPlainText();
+        } else if (w is RichText) {
+          s = w.text.toPlainText();
+        }
+        if (s != null && s.trim() != '中文' && cjkRx.hasMatch(s)) {
+          hits.add(s);
+        }
+      }
+      return hits;
+    }
+
+    await tester.pumpWidget(
+      OpenScopyStudioApp(controller: controller, enableEmbeddedVideoPlayer: false),
+    );
+    await tester.pumpAndSettle();
+
+    // Switch live from Chinese -> English via top-bar button and verify persistence.
+    await tester.tap(find.byKey(const Key('btn_toggle_locale')));
+    await tester.pumpAndSettle();
+    expect(controller.locale, AppLocale.en);
+    expect(
+      resolveInitialAppLocale(settingsRoot.path, systemLocaleOverride: 'zh-CN'),
+      AppLocale.en,
+    );
+    expect(findUnexpectedCjkStrings(), isEmpty);
+
+    // 1. Artifact Reference Guide dialog in English.
+    await tester.tap(find.byKey(const Key('btn_artifact_guide')));
+    await tester.pumpAndSettle();
+    expect(findUnexpectedCjkStrings(), isEmpty);
+    await tester.tap(find.text('Got It'));
+    await tester.pumpAndSettle();
+
+    // 2. Import folder tree, Guided panel, Ruler & Calibration Dialog in English.
+    await controller.importFolderTree(mediaRoot.path, autoSelectFirst: true);
+    await tester.pumpAndSettle();
+    controller.toggleRulerTool();
+    await tester.pumpAndSettle();
+    expect(findUnexpectedCjkStrings(), isEmpty);
+
+    await tester.tap(find.byKey(const Key('btn_calibration')));
+    await tester.pumpAndSettle();
+    expect(findUnexpectedCjkStrings(), isEmpty);
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+    controller.clearRuler();
+    await tester.pumpAndSettle();
+
+    // 3. Focus Stack StaticResultModal + Side-by-Side export in English.
+    await tester.tap(find.byKey(const Key('btn_run_pipeline')));
+    await tester.pumpAndSettle();
+    expect(controller.showStaticResultModal, isTrue);
+    expect(find.byKey(const Key('btn_export_sbs_png')), findsOneWidget);
+    expect(findUnexpectedCjkStrings(), isEmpty);
+    final sbsPngOut = p.join(tmpDir.path, 'sbs_out.png');
+    expect(await controller.exportSideBySideComparison(sbsPngOut), isTrue);
+    expect(File(sbsPngOut).existsSync(), isTrue);
+    expect(engine.exportSbsCalls, 1);
+    await tester.tap(find.byKey(const Key('btn_close_static_modal')));
+    await tester.pumpAndSettle();
+
+    // 4. Pro Pipeline, Micro-ISP grading, and Dual-Video output action bar in English.
+    await tester.tap(find.byKey(const Key('tree_media_tardigrade_clip.mp4')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('btn_switch_to_pro')));
+    await tester.pumpAndSettle();
+    expect(findUnexpectedCjkStrings(), isEmpty);
+
+    await tester.tap(find.byKey(const Key('btn_pro_render_pipeline')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('btn_export_sbs_mp4')), findsOneWidget);
+    expect(findUnexpectedCjkStrings(), isEmpty);
+
+    // Toggle back to Chinese cleanly.
+    await tester.tap(find.byKey(const Key('btn_toggle_locale')));
+    await tester.pumpAndSettle();
+    expect(controller.locale, AppLocale.zh);
+    expect(find.text('双视频并排同步'), findsOneWidget);
   });
 }

@@ -3,14 +3,14 @@ import 'package:material_ui/material_ui.dart';
 import '../models/playbooks.dart';
 import '../state/workbench_controller.dart';
 
-void showArtifactGuideDialog(BuildContext context) {
+void showArtifactGuideDialog(BuildContext context, {bool zh = true}) {
   showDialog<void>(
     context: context,
     builder: (ctx) => AlertDialog(
       backgroundColor: const Color(0xFF161A22),
-      title: const Text(
-        '常见伪影排雷图鉴（非生物干扰物）',
-        style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+      title: Text(
+        zh ? '常见伪影排雷图鉴（非生物干扰物）' : 'Common Non-Biological Microscopy Artifacts',
+        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
       ),
       content: SizedBox(
         width: 540,
@@ -29,12 +29,18 @@ void showArtifactGuideDialog(BuildContext context) {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(item.name, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700)),
+                    Text(
+                      item.name(zh),
+                      style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+                    ),
                     const SizedBox(height: 4),
-                    Text('外观特征：${item.looksLike}', style: const TextStyle(fontSize: 12.5)),
+                    Text(
+                      zh ? '外观特征：${item.looksLike(true)}' : 'Appearance: ${item.looksLike(false)}',
+                      style: const TextStyle(fontSize: 12.5),
+                    ),
                     const SizedBox(height: 3),
                     Text(
-                      '规避建议：${item.howToAvoid}',
+                      zh ? '规避建议：${item.howToAvoid(true)}' : 'Tip: ${item.howToAvoid(false)}',
                       style: const TextStyle(fontSize: 12.5, color: Color(0xFF7DD3FC)),
                     ),
                   ],
@@ -42,15 +48,20 @@ void showArtifactGuideDialog(BuildContext context) {
               ),
             ),
             const SizedBox(height: 4),
-            const Text(
-              '合规声明：OpenScopy 仅用于科普显微观察与图像处理，严禁用于人体体液、寄生虫等临床医疗诊断。',
-              style: TextStyle(fontSize: 12, color: Color(0xFFFBBF24)),
+            Text(
+              zh
+                  ? '合规声明：OpenScopy 仅用于科普显微观察与图像处理，严禁用于人体体液、寄生虫等临床医疗诊断。'
+                  : 'Disclaimer: OpenScopy is intended solely for educational and hobbyist microscopy processing. Do NOT use for clinical or medical diagnosis.',
+              style: const TextStyle(fontSize: 12, color: Color(0xFFFBBF24)),
             ),
           ],
         ),
       ),
       actions: [
-        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('知道了')),
+        TextButton(
+          onPressed: () => Navigator.pop(ctx),
+          child: Text(zh ? '知道了' : 'Got It'),
+        ),
       ],
     ),
   );
@@ -70,6 +81,7 @@ class HomePlaybookView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final zh = controller.isZh;
     return Container(
       color: const Color(0xFF090B0E),
       child: SingleChildScrollView(
@@ -90,17 +102,26 @@ class HomePlaybookView extends StatelessWidget {
                   ),
                   child: Column(
                     children: [
-                      const Icon(Icons.video_collection_outlined, size: 36, color: Color(0xFF38BDF8)),
+                      const Icon(
+                        Icons.video_collection_outlined,
+                        size: 36,
+                        color: Color(0xFF38BDF8),
+                      ),
                       const SizedBox(height: 10),
-                      const Text(
-                        '把显微镜视频、照片或连拍文件夹拖到这里',
-                        style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+                      Text(
+                        zh
+                            ? '把显微镜视频、照片或连拍文件夹拖到这里'
+                            : 'Drop Microscopy Videos, Stills, or Image Sequence Folders Here',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
                       ),
                       const SizedBox(height: 6),
-                      const Text(
-                        '导入即刻内嵌播放原片，并自动按序编排「去黑圈 → 焦点堆叠/稳像/延时 → 画质显影与物种识别」管线',
+                      Text(
+                        zh
+                            ? '导入即刻内嵌播放原片，并自动按序编排「去黑圈 → 焦点堆叠/稳像/延时 → 画质显影与物种识别」管线'
+                            : 'Instant GPU-graded playback with automatic triage: Eyepiece Auto-Crop -> Focus Stack / Stabilize / Time-Lapse -> Micro-ISP & Honest Scale Bar',
                         textAlign: TextAlign.center,
-                        style: TextStyle(fontSize: 13, color: Color(0xFF9AA3B2)),
+                        style: const TextStyle(fontSize: 13, color: Color(0xFF9AA3B2)),
                       ),
                       const SizedBox(height: 18),
                       Wrap(
@@ -112,19 +133,21 @@ class HomePlaybookView extends StatelessWidget {
                             key: const Key('btn_pick_file'),
                             onPressed: onPickMediaFile,
                             icon: const Icon(Icons.file_open_outlined, size: 17),
-                            label: const Text('导入视频或图像'),
+                            label: Text(zh ? '导入视频或图像' : 'Open Video or Image'),
                           ),
                           OutlinedButton.icon(
                             key: const Key('btn_pick_seq_dir'),
                             onPressed: onPickSequenceDir,
                             icon: const Icon(Icons.account_tree_outlined, size: 17),
-                            label: const Text('导入文件夹目录树（或连拍序列）'),
+                            label: Text(
+                              zh ? '导入文件夹目录树（或连拍序列）' : 'Open Folder Tree / TIFF Sequence',
+                            ),
                           ),
                           TextButton.icon(
                             key: const Key('btn_artifact_guide'),
-                            onPressed: () => showArtifactGuideDialog(context),
+                            onPressed: () => showArtifactGuideDialog(context, zh: zh),
                             icon: const Icon(Icons.help_outline, size: 17),
-                            label: const Text('常见伪影排雷图鉴'),
+                            label: Text(zh ? '常见伪影排雷图鉴' : 'Artifact Reference Guide'),
                           ),
                         ],
                       ),
@@ -132,16 +155,21 @@ class HomePlaybookView extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 22),
-                const Row(
+                Row(
                   children: [
                     Text(
-                      '实拍示例与拍摄工作流模板',
-                      style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
+                      zh ? '实拍示例与拍摄工作流模板' : 'Built-in Demos & Microscopy Workflow Playbooks',
+                      style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
                     ),
-                    SizedBox(width: 10),
-                    Text(
-                      '点击样片可直接载入播放器与自动诊断管线',
-                      style: TextStyle(fontSize: 12.5, color: Color(0xFF8B95A5)),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        zh
+                            ? '点击样片可直接载入播放器与自动诊断管线'
+                            : 'Click Try Demo on any card to test the live pipeline immediately',
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 12.5, color: Color(0xFF8B95A5)),
+                      ),
                     ),
                   ],
                 ),
@@ -154,11 +182,12 @@ class HomePlaybookView extends StatelessWidget {
                       spacing: 12,
                       runSpacing: 12,
                       children: kHomePlaybooks.map((pb) {
-                        final samplePath = controller.resolveSamplePath(pb.sampleRelPath);
+                        final samplePath = controller.resolvePlaybookSamplePath(pb);
                         return SizedBox(
                           width: itemWidth,
                           child: _TemplateCard(
                             playbook: pb,
+                            zh: zh,
                             sampleAvailable: samplePath.isNotEmpty,
                             onTrySample: samplePath.isEmpty
                                 ? null
@@ -181,11 +210,13 @@ class HomePlaybookView extends StatelessWidget {
 class _TemplateCard extends StatelessWidget {
   const _TemplateCard({
     required this.playbook,
+    required this.zh,
     required this.sampleAvailable,
     required this.onTrySample,
   });
 
   final MicroPlaybook playbook;
+  final bool zh;
   final bool sampleAvailable;
   final VoidCallback? onTrySample;
 
@@ -210,7 +241,7 @@ class _TemplateCard extends StatelessWidget {
                   borderRadius: BorderRadius.circular(4),
                 ),
                 child: Text(
-                  playbook.tag,
+                  playbook.tag(zh),
                   style: const TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
@@ -228,25 +259,33 @@ class _TemplateCard extends StatelessWidget {
                     minimumSize: Size.zero,
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
-                  child: const Text('载入样片 →', style: TextStyle(fontSize: 12)),
+                  child: Text(
+                    zh ? '载入样片 →' : 'Try Demo ->',
+                    style: const TextStyle(fontSize: 12),
+                  ),
                 ),
             ],
           ),
           const SizedBox(height: 8),
-          Text(playbook.title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+          Text(
+            playbook.title(zh),
+            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+          ),
           const SizedBox(height: 5),
           Text(
-            '观察对象：${playbook.specimen}',
+            zh ? '观察对象：${playbook.specimen(true)}' : 'Specimens: ${playbook.specimen(false)}',
             style: const TextStyle(fontSize: 12, color: Color(0xFFB0B8C5)),
           ),
           const SizedBox(height: 3),
           Text(
-            '采集要点：${playbook.captureTip}',
+            zh ? '采集要点：${playbook.captureTip(true)}' : 'Capture: ${playbook.captureTip(false)}',
             style: const TextStyle(fontSize: 12, color: Color(0xFF8B95A5), height: 1.4),
           ),
           const SizedBox(height: 8),
           Text(
-            '自动管线：${playbook.recommendedAction}',
+            zh
+                ? '自动管线：${playbook.recommendedAction(true)}'
+                : 'Pipeline: ${playbook.recommendedAction(false)}',
             style: const TextStyle(
               fontSize: 12,
               fontWeight: FontWeight.w600,

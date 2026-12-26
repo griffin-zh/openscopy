@@ -1,0 +1,46 @@
+OpenScopy (openscopy_core, openscopy_c_api, openscopy_cli, and OpenScopy Studio)
+Copyright 2026 griffin-zh
+
+This product includes software developed by griffin-zh and contributors,
+licensed under the Apache License, Version 2.0.
+
+================================================================================
+Third-Party Software Notices
+================================================================================
+
+1. OpenCV (Open Source Computer Vision Library)
+   License: Apache License 2.0
+   URL: https://opencv.org/
+
+2. Microsoft ONNX Runtime & DirectML
+   License: MIT License
+   URL: https://github.com/microsoft/onnxruntime
+
+3. Flutter SDK & Dart Packages (ffi, file_selector, desktop_drop, path)
+   License: BSD 3-Clause / MIT License
+   URL: https://flutter.dev/
+
+4. media_kit & libmpv (dynamically linked shared library in binary releases)
+   media_kit License: MIT License (https://github.com/media-kit/media-kit)
+   libmpv License: LGPLv2.1+ / GPLv2+ depending on build configuration (https://mpv.io/)
+   Note: In Windows portable binary distributions, libmpv-2.dll is dynamically
+   linked as an unmodified shared library and may be replaced by end users.
+
+5. Built-in Procedural Demonstration Media (assets/samples/ or samples/)
+   Generated procedurally by OpenScopy scripts; dedicated to Apache-2.0 / CC0-1.0.
+
+================================================================================
+Important Notice on Optional External ML Model Packages & Non-Medical Use
+================================================================================
+
+- OpenScopy source repository and default portable binary releases DO NOT bundle
+  any pre-trained machine learning weights (`*.onnx`).
+- Optional external model packages loaded via the ONNX Runtime plugin slot carry
+  their own `model_manifest.json` license metadata (for example, Non-Commercial
+  academic datasets or Ultralytics AGPL-3.0 trained weights). Commercial builds
+  compiled with `-DOPENSCOPY_COMMERCIAL_BUILD=ON` automatically reject model
+  packages marked `commercial_ok: false` or `AGPL`.
+- Non-Medical Disclaimer: OpenScopy is intended solely for educational,
+  hobbyist, and general optical microscopy image/video processing. It is NOT a
+  medical device and must NOT be used for clinical or diagnostic decisions on
+  human body fluids, tissue, or suspected parasites.

@@ -1046,6 +1046,7 @@ os_status_t os_run_pipeline(const char* input_path,
   double sharpness_gain = 1.0;
   double flicker_before = 0.0, flicker_after = 0.0;
   std::ostringstream metrics_zh;
+  std::ostringstream metrics_en;
 
   openscopy::RecognizeOptions rec_opts;
   rec_opts.device_pref = MapDevicePref(opt.device_pref);
@@ -1115,6 +1116,9 @@ os_status_t os_run_pipeline(const char* input_path,
     metrics_zh << "融合 " << sres.keyframes_selected << " 帧 · 清晰度增益 " << std::fixed
                << std::setprecision(2) << sres.sharpness_gain << "×";
     if (crop.valid) metrics_zh << " · 已去目镜黑圈";
+    metrics_en << "Fused " << sres.keyframes_selected << " keyframes · sharpness gain "
+               << std::fixed << std::setprecision(2) << sres.sharpness_gain << "x";
+    if (crop.valid) metrics_en << " · eyepiece cropped";
   } else if (opt.recon_mode == 3 && !is_img) {
     // Stage 2C: Streaming Time-Lapse on geometry-cropped natural-color frames (internal duplicate ISP off).
     notify(0.20, "延时去闪烁与防漂移合成");
@@ -1199,6 +1203,9 @@ os_status_t os_run_pipeline(const char* input_path,
     metrics_zh << trep.input_frames << "→" << trep.output_frames << " 帧 (" << std::fixed
                << std::setprecision(1) << trep.effective_speedup << "×) · 闪烁 ΔL* "
                << std::setprecision(2) << trep.flicker_before << "→" << trep.flicker_after;
+    metrics_en << trep.input_frames << "->" << trep.output_frames << " frames (" << std::fixed
+               << std::setprecision(1) << trep.effective_speedup << "x) · flicker dL* "
+               << std::setprecision(2) << trep.flicker_before << "->" << trep.flicker_after;
   } else if (is_img) {
     // Single image: Stage 1 Crop -> Parallel Branch 3A Visual ISP || Branch 3B Natural-Color V5 AI.
     cv::Mat img = cv::imread(input_path, cv::IMREAD_COLOR);
@@ -1243,6 +1250,8 @@ os_status_t os_run_pipeline(const char* input_path,
     }
     metrics_zh << out_w << "×" << out_h << " 静态显微成片";
     if (crop.valid) metrics_zh << " · 已去目镜黑圈";
+    metrics_en << out_w << "x" << out_h << " enhanced microscopy still";
+    if (crop.valid) metrics_en << " · eyepiece cropped";
   } else {
     // Video (recon_mode == 0 None or 1 Stabilize): 4-stage async pipeline
     // (HW Decode || Fused Stabilize+GPU-ISP || Async DirectML V5 AI || HW H.264 Encode).
@@ -1617,6 +1626,10 @@ os_status_t os_run_pipeline(const char* input_path,
     if (crop.valid) metrics_zh << " · 已去目镜黑圈";
     if (opt.recon_mode == 1) metrics_zh << " · 相位稳像";
     if (ai_pipe) metrics_zh << " · 跟踪个体 " << unique_tracks << " 个";
+    metrics_en << "Rendered " << frames_proc << " frames (" << out_w << "x" << out_h << ")";
+    if (crop.valid) metrics_en << " · eyepiece cropped";
+    if (opt.recon_mode == 1) metrics_en << " · stabilized";
+    if (ai_pipe) metrics_en << " · " << unique_tracks << " tracked specimens";
   }
 
   notify(1.0, "处理完成");
@@ -1643,7 +1656,8 @@ os_status_t os_run_pipeline(const char* input_path,
      << "  \"eyepiece_cropped\": " << (crop.valid ? "true" : "false") << ",\n"
      << "  \"isp_backend\": \"" << EscJsonStr(openscopy::SimpleMicroIsp::ActiveBackendName()) << "\",\n"
      << "  \"elapsed_ms\": " << std::setprecision(1) << elapsed_ms << ",\n"
-     << "  \"metrics_summary_zh\": \"" << EscJsonStr(metrics_zh.str()) << "\"\n"
+     << "  \"metrics_summary_zh\": \"" << EscJsonStr(metrics_zh.str()) << "\",\n"
+     << "  \"metrics_summary_en\": \"" << EscJsonStr(metrics_en.str()) << "\"\n"
      << "}\n";
 
   const std::string out_s = js.str();
@@ -2106,5 +2120,247 @@ const char* os_live_video_session_class_name(const os_live_video_session_t* sess
 }
 
 void os_live_video_session_destroy(os_live_video_session_t* session) { delete session; }
+
+}  // extern "C"
+
+namespace {
+
+cv::Mat ReadSingleRepresentativeFrame(const fs::path& p, const std::string& u8_path) {
+  if (fs::is_directory(p)) {
+    openscopy::ImageSequenceSource seq(u8_path, 1.0);
+    if (!seq.Open()) return {};
+    const int64_t total = std::max<int64_t>(1, seq.Metadata().frame_count);
+    for (int64_t i = 0; i < total / 2; ++i) {
+      if (!seq.SkipFrame()) break;
+    }
+    openscopy::FramePacket pkt;
+    if (!seq.NextFrame(pkt)) return {};
+    seq.Close();
+    return pkt.bgr;
+  }
+  if (IsImageFileExt(p)) {
+    return cv::imread(u8_path, cv::IMREAD_COLOR);
+  }
+  cv::VideoCapture cap(u8_path);
+  if (!cap.isOpened()) return {};
+  const int64_t total = static_cast<int64_t>(cap.get(cv::CAP_PROP_FRAME_COUNT));
+  if (total > 2) cap.set(cv::CAP_PROP_POS_FRAMES, static_cast<double>(total / 2));
+  cv::Mat f;
+  if (!cap.read(f) || f.empty()) {
+    cap.set(cv::CAP_PROP_POS_FRAMES, 0.0);
+    cap.read(f);
+  }
+  return f;
+}
+
+cv::Mat ComposeSideBySideFrame(const cv::Mat& left_in,
+                               const cv::Mat& right_in,
+                               const std::string& left_lbl,
+                               const std::string& right_lbl,
+                               int max_total_w,
+                               int max_total_h,
+                               bool even_dims) {
+  const int panel_h = std::max({16, left_in.rows, right_in.rows});
+  auto fit_height = [&](const cv::Mat& src) {
+    const double sc = static_cast<double>(panel_h) / std::max(1, src.rows);
+    const int w = std::max(16, static_cast<int>(std::lround(src.cols * sc)));
+    if (w == src.cols && panel_h == src.rows) return src;
+    cv::Mat out;
+    cv::resize(src, out, cv::Size(w, panel_h), 0.0, 0.0,
+               sc < 1.0 ? cv::INTER_AREA : cv::INTER_CUBIC);
+    return out;
+  };
+
+  const cv::Mat left_fit = fit_height(left_in);
+  const cv::Mat right_fit = fit_height(right_in);
+
+  const int bar_h = std::clamp(panel_h / 14, 30, 44);
+  const double font_sc = std::clamp(bar_h / 48.0, 0.48, 0.82);
+
+  auto build_panel = [&](const cv::Mat& img, const std::string& lbl, const cv::Scalar& accent) {
+    cv::Mat p(panel_h + bar_h, img.cols, CV_8UC3, cv::Scalar(16, 20, 26));
+    img.copyTo(p(cv::Rect(0, 0, img.cols, panel_h)));
+    int base = 0;
+    double eff_sc = font_sc;
+    int thick = (bar_h >= 40 && eff_sc >= 0.65) ? 2 : 1;
+    cv::Size tsz = cv::getTextSize(lbl, cv::FONT_HERSHEY_SIMPLEX, eff_sc, thick, &base);
+    const int max_tw = std::max(24, img.cols - 34);
+    if (tsz.width > max_tw) {
+      eff_sc = std::max(0.32, eff_sc * (static_cast<double>(max_tw) / tsz.width));
+      thick = 1;
+      tsz = cv::getTextSize(lbl, cv::FONT_HERSHEY_SIMPLEX, eff_sc, thick, &base);
+    }
+    const int ty = panel_h + (bar_h + tsz.height) / 2 - 1;
+    cv::circle(p, cv::Point(14, panel_h + bar_h / 2), 4, accent, cv::FILLED, cv::LINE_AA);
+    cv::putText(p, lbl, cv::Point(26, ty), cv::FONT_HERSHEY_SIMPLEX, eff_sc,
+                cv::Scalar(235, 240, 246), thick, cv::LINE_AA);
+    return p;
+  };
+
+  cv::Mat pl = build_panel(left_fit, left_lbl, cv::Scalar(130, 142, 160));
+  cv::Mat pr = build_panel(right_fit, right_lbl, cv::Scalar(248, 189, 56));
+  cv::Mat sep(pl.rows, 4, CV_8UC3, cv::Scalar(48, 58, 74));
+  cv::Mat combined;
+  const std::vector<cv::Mat> parts = {pl, sep, pr};
+  cv::hconcat(parts, combined);
+
+  double scale = 1.0;
+  if (max_total_w > 0 && combined.cols > max_total_w) {
+    scale = std::min(scale, static_cast<double>(max_total_w) / combined.cols);
+  }
+  if (max_total_h > 0 && combined.rows > max_total_h) {
+    scale = std::min(scale, static_cast<double>(max_total_h) / combined.rows);
+  }
+  if (scale < 0.999) {
+    const int nw = std::max(4, static_cast<int>(std::lround(combined.cols * scale)));
+    const int nh = std::max(4, static_cast<int>(std::lround(combined.rows * scale)));
+    cv::resize(combined, combined, cv::Size(nw, nh), 0.0, 0.0, cv::INTER_AREA);
+  }
+  if (even_dims) {
+    const int ew = std::max(2, combined.cols & ~1);
+    const int eh = std::max(2, combined.rows & ~1);
+    if (ew != combined.cols || eh != combined.rows) {
+      combined = combined(cv::Rect(0, 0, ew, eh)).clone();
+    }
+  }
+  return combined;
+}
+
+}  // namespace
+
+extern "C" {
+
+os_status_t os_export_side_by_side(const char* left_before_path,
+                                   const char* right_after_path,
+                                   const char* output_path,
+                                   const char* left_label_ascii,
+                                   const char* right_label_ascii,
+                                   int32_t auto_crop_left_eyepiece,
+                                   double extra_um_per_pixel,
+                                   const char* objective_label_ascii,
+                                   const char* illumination_label_ascii) {
+  if (!left_before_path || !right_after_path || !output_path ||
+      left_before_path[0] == '\0' || right_after_path[0] == '\0' || output_path[0] == '\0') {
+    return OS_ERR_INVALID_ARG;
+  }
+  try {
+    const fs::path fs_left = Utf8ToPath(left_before_path);
+    const fs::path fs_right = Utf8ToPath(right_after_path);
+    const fs::path fs_out = Utf8ToPath(output_path);
+    if (!fs::exists(fs_left) || !fs::exists(fs_right)) return OS_ERR_IO;
+    if (fs_out.has_parent_path()) {
+      std::error_code ec;
+      fs::create_directories(fs_out.parent_path(), ec);
+    }
+
+    const std::string l_lbl =
+        (left_label_ascii && left_label_ascii[0] != '\0') ? left_label_ascii : "Original";
+    const std::string r_lbl =
+        (right_label_ascii && right_label_ascii[0] != '\0') ? right_label_ascii : "OpenScopy";
+
+    openscopy::CalibrationProfile extra_cal;
+    extra_cal.um_per_pixel = extra_um_per_pixel;
+    if (objective_label_ascii) extra_cal.objective_label = objective_label_ascii;
+    if (illumination_label_ascii) extra_cal.illumination_label = illumination_label_ascii;
+    const bool draw_extra_cal =
+        extra_cal.um_per_pixel > 0.0 || !extra_cal.objective_label.empty() ||
+        !extra_cal.illumination_label.empty();
+
+    if (IsImageFileExt(fs_out)) {
+      cv::Mat left = ReadSingleRepresentativeFrame(fs_left, left_before_path);
+      cv::Mat right = ReadSingleRepresentativeFrame(fs_right, right_after_path);
+      if (left.empty() || right.empty()) return OS_ERR_IO;
+      if (auto_crop_left_eyepiece != 0) {
+        const auto crop = openscopy::MicroIsp::DetectEyepieceCircle(left);
+        if (crop.valid) left = openscopy::MicroIsp::CropFrame(left, crop);
+      }
+      if (draw_extra_cal) right = openscopy::ScaleBar::DrawOverlay(right, extra_cal);
+      const cv::Mat out = ComposeSideBySideFrame(left, right, l_lbl, r_lbl, 3840, 2160, false);
+      return cv::imwrite(output_path, out) ? OS_OK : OS_ERR_IO;
+    }
+
+    openscopy::VideoFileSource right_src(right_after_path);
+    if (!right_src.Open()) return OS_ERR_IO;
+    const auto r_meta = right_src.Metadata();
+    const double fps = r_meta.fps > 0.1 ? r_meta.fps : 30.0;
+
+    std::unique_ptr<openscopy::IFrameSource> left_src;
+    if (fs::is_directory(fs_left)) {
+      left_src = std::make_unique<openscopy::ImageSequenceSource>(left_before_path, 1.0 / fps);
+    } else {
+      left_src = std::make_unique<openscopy::VideoFileSource>(left_before_path);
+    }
+    const bool left_is_single_img = !fs::is_directory(fs_left) && IsImageFileExt(fs_left);
+    cv::Mat static_left;
+    if (left_is_single_img) {
+      static_left = cv::imread(left_before_path, cv::IMREAD_COLOR);
+      if (static_left.empty()) return OS_ERR_IO;
+    } else if (!left_src->Open()) {
+      return OS_ERR_IO;
+    }
+
+    const int64_t n_right = std::max<int64_t>(1, r_meta.frame_count);
+    const int64_t n_left =
+        left_is_single_img ? 1 : std::max<int64_t>(1, left_src->Metadata().frame_count);
+    const bool resample_left = (!left_is_single_img && n_right > 1 && n_left > n_right * 6 / 5);
+
+    openscopy::EyepieceCrop left_crop;
+    bool crop_probed = false;
+    cv::Mat last_left = static_left;
+    int64_t left_cursor = -1;
+    cv::VideoWriter writer;
+    int written = 0;
+
+    openscopy::FramePacket rpkt;
+    int64_t ri = 0;
+    while (right_src.NextFrame(rpkt)) {
+      if (!left_is_single_img) {
+        const int64_t target_li =
+            resample_left
+                ? static_cast<int64_t>(std::llround(
+                      static_cast<double>(std::min(ri, n_right - 1)) *
+                      static_cast<double>(n_left - 1) / static_cast<double>(n_right - 1)))
+                : (left_cursor + 1);
+        while (left_cursor + 1 < target_li) {
+          if (!left_src->SkipFrame()) break;
+          ++left_cursor;
+        }
+        openscopy::FramePacket lpkt;
+        if (left_cursor < target_li && left_src->NextFrame(lpkt)) {
+          last_left = std::move(lpkt.bgr);
+          ++left_cursor;
+        }
+      }
+      if (last_left.empty()) last_left = rpkt.bgr;
+      if (auto_crop_left_eyepiece != 0 && !crop_probed) {
+        left_crop = openscopy::MicroIsp::DetectEyepieceCircle(last_left);
+        crop_probed = true;
+      }
+      const cv::Mat left_use =
+          left_crop.valid ? openscopy::MicroIsp::CropFrame(last_left, left_crop) : last_left;
+      const cv::Mat right_use =
+          draw_extra_cal ? openscopy::ScaleBar::DrawOverlay(rpkt.bgr, extra_cal) : rpkt.bgr;
+
+      // Clamp to 1920x1080 even dimensions so Windows Media Foundation H.264 encoder always opens.
+      const cv::Mat comp = ComposeSideBySideFrame(left_use, right_use, l_lbl, r_lbl, 1920, 1080, true);
+      if (!writer.isOpened()) {
+        if (!OpenH264OrFallbackWriter(writer, output_path, fps, comp.size())) {
+          right_src.Close();
+          if (!left_is_single_img) left_src->Close();
+          return OS_ERR_IO;
+        }
+      }
+      writer.write(comp);
+      ++written;
+      ++ri;
+    }
+    if (writer.isOpened()) writer.release();
+    right_src.Close();
+    if (!left_is_single_img) left_src->Close();
+    return written > 0 ? OS_OK : OS_ERR_PROCESSING;
+  } catch (...) {
+    return OS_ERR_PROCESSING;
+  }
+}
 
 }  // extern "C"

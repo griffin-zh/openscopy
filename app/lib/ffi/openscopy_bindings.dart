@@ -538,6 +538,29 @@ typedef OsLiveSessionClassNameDart = Pointer<Utf8> Function(Pointer<Void>, int, 
 typedef OsLiveSessionDestroyNative = Void Function(Pointer<Void>);
 typedef OsLiveSessionDestroyDart = void Function(Pointer<Void>);
 
+typedef OsExportSideBySideNative = Int32 Function(
+  Pointer<Utf8>,
+  Pointer<Utf8>,
+  Pointer<Utf8>,
+  Pointer<Utf8>,
+  Pointer<Utf8>,
+  Int32,
+  Double,
+  Pointer<Utf8>,
+  Pointer<Utf8>,
+);
+typedef OsExportSideBySideDart = int Function(
+  Pointer<Utf8>,
+  Pointer<Utf8>,
+  Pointer<Utf8>,
+  Pointer<Utf8>,
+  Pointer<Utf8>,
+  int,
+  double,
+  Pointer<Utf8>,
+  Pointer<Utf8>,
+);
+
 class OpenScopyBindings {
   OpenScopyBindings(DynamicLibrary lib)
       : stackVideoEx = lib.lookupFunction<OsStackExNative, OsStackExDart>('os_stack_video_ex'),
@@ -582,7 +605,10 @@ class OpenScopyBindings {
                 'os_live_video_session_class_name'),
         liveSessionDestroy =
             lib.lookupFunction<OsLiveSessionDestroyNative, OsLiveSessionDestroyDart>(
-                'os_live_video_session_destroy');
+                'os_live_video_session_destroy'),
+        exportSideBySide =
+            lib.lookupFunction<OsExportSideBySideNative, OsExportSideBySideDart>(
+                'os_export_side_by_side');
 
   final OsStackExDart stackVideoEx;
   final OsEnhanceDart enhanceVideo;
@@ -603,4 +629,5 @@ class OpenScopyBindings {
   final OsLiveSessionProviderDart liveSessionProvider;
   final OsLiveSessionClassNameDart liveSessionClassName;
   final OsLiveSessionDestroyDart liveSessionDestroy;
+  final OsExportSideBySideDart exportSideBySide;
 }

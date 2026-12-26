@@ -1,34 +1,147 @@
-# OpenScopy Core (Phase 0 · C++20 High-Performance Microscopy Video & Image Engine)
+# OpenScopy Studio
 
-Pure native C++20 headless engine (`openscopy_core`) + C ABI (`include/openscopy/openscopy_c_api.h`) + CLI (`openscopy_cli`) for offline microscopy video/image post-processing (Mode 2), designed with a unified `IFrameSource` boundary so live hardware capture (Mode 1) and cross-platform UI shells (Flutter / Qt6) plug in with zero core rewrites.
+**Open-Source GPU-Accelerated Microscopy Video & Image Post-Processing Workstation**
 
-## Architecture & Algorithm Docs
+[English](README.md) | [简体中文](README_ZH.md) | [License: Apache-2.0](LICENSE)
 
-- [Product & Functional Design (`docs/functional-design.md`)](docs/functional-design.md)
-- [System Architecture (`docs/architecture.md`)](docs/architecture.md)
-- [Video Focus Stacking v3 Algorithm Design (`docs/focus-stacking-v3-design.md`)](docs/focus-stacking-v3-design.md)
-- [Microscopy Time-Lapse Algorithm Design (`docs/timelapse-design.md`)](docs/timelapse-design.md)
-- [Simple Micro-ISP Lightweight Image Pipeline Design (`docs/simple-isp-design.md`)](docs/simple-isp-design.md)
-- [Curated Real Test Dataset (`data/manifest.json`)](data/manifest.json)
+OpenScopy turns raw hobbyist, student, and teaching-lab microscopy captures—shaky smartphone-through-eyepiece clips, shallow depth-of-field fine-focus sweeps, noisy DIY darkfield footage, and multi-hour 8/16-bit TIFF sequences—into clean, stabilized, calibrated plates and videos in seconds, with **zero Python or ImageJ/Fiji macro scripting**.
 
-## Build & Test (Windows MSVC + vcpkg Installed)
+---
+
+## Visual Before & After
+
+### 1. Video Z-Sweep Focus Stacking (Extended Depth of Field)
+Roll fine focus smoothly across a thick 3D specimen (`blur -> sharp -> blur` in a 2–5 s video clip); OpenScopy automatically selects keyframes, aligns sub-pixel drift, and fuses all focal planes into a single high-resolution still:
+
+![Video Focus Stacking Comparison](docs/assets/compare_focus_stack.png)
+
+### 2. Smartphone Eyepiece Auto-Crop, Flat-Field & Phase-Correlation Stabilization
+Record directly through any microscope eyepiece with a handheld phone—no adapter tuning or manual cropping needed:
+
+![Smartphone Eyepiece Micro-ISP Comparison](docs/assets/compare_eyepiece_isp.png)
+
+### 3. DIY Darkfield & Polarized Crystal Black-Floor Grading
+Suppress low-light CMOS chroma noise on darkfield backgrounds while keeping birefringent crystal edges and glowing pond organisms vivid:
+
+![Darkfield Black-Floor Micro-ISP Comparison](docs/assets/compare_darkfield.png)
+
+---
+
+## Key Capabilities
+
+| Workflow | What OpenScopy Automates |
+| --- | --- |
+| **Guided Triage & 1-Click Playbooks** | Native C++20 `MediaAdvisor` probes eyepiece geometry, radial vignetting, color cast, Z-sweep sharpness gain, inter-frame jitter, and flicker in `< 150 ms` to recommend the right pipeline automatically. |
+| **Video Z-Sweep Focus Stacking v3** | Sub-pixel registration + multi-scale Laplacian pyramid maximum (`PMax`) and regularized depth-map (`DMap`) fusion on OpenCL GPU, with motion guardrails against swimming organisms. |
+| **6-Stage Camera-Raw Micro-ISP** | Linear-light defective pixel suppression, blind lens-shading / flat-field correction, lateral & axial chromatic aberration cleanup, global 3A white-balance lock, local detail contrast (`CLAHE` + noise-gated guided filter), and darkfield black-floor chroma denoise—plus `< 16 ms` real-time GLSL live video grading in the viewport. |
+| **Dual-Video Sync & 1-Click Side-by-Side Export** | Compare original vs. enhanced video on a single shared timeline (Side-by-Side or interactive Split-Wipe), then export a labeled **Before vs. After PNG or H.264 MP4** in one click for sharing on `r/microscopy`, teaching slides, or lab notes. |
+| **Deflickered Time-Lapse & 16-Bit TIFF Sequences** | Condense multi-minute crystallization clips or multi-hour numbered 8/16-bit TIFF/PNG folders with rolling illumination deflicker, stage-drift lock, and an interactive frame filmstrip. |
+| **Honest 2-Point Micrometer Calibration** | Drag the canvas ruler across a stage micrometer once to save objective calibration profiles (`4x / 10x / 40x / 100x`). OpenScopy **never fabricates micrometer (`um`) scale bars** when uncalibrated. |
+| **Bilingual Desktop UI (`EN / 中文`)** | Automatically matches English or Chinese OS locale on first launch, with an instant top-bar `EN / 中文` switch and built-in non-biological artifact reference cards (air bubbles vs. cells, cotton fibers vs. nematodes). |
+| **Pluggable Local ONNX Specimen Tracking** | Optional C ABI / ONNX Runtime DirectML & CPU hook for user-supplied local detection/classification model packages (not bundled in the default `Apache-2.0` release; see [`models/README.md`](models/README.md)). |
+
+---
+
+## GPU Acceleration & Pipeline Throughput
+
+OpenScopy loads OpenCL 1.2 dynamically at runtime (`OpenCL.dll` on Windows, `libOpenCL.so.1` on Linux) with **zero external GPU SDK build dependencies**, fusing all 6 Micro-ISP stages into persistent VRAM buffers inside a 4-stage bounded asynchronous video pipeline (`Hardware Decode -> Fused Stabilize + GPU Micro-ISP -> Async AI -> Hardware H.264 Encode`), and falls back cleanly to multi-core CPU (`OPENSCOPY_ISP_BACKEND=cpu`) on headless or virtual machines.
+
+Measured on **NVIDIA GeForce RTX 5060 Ti + AMD Ryzen 7 7800X3D** (`720x1280` brightfield footage):
+
+| Benchmark | CPU Serial Baseline | OpenCL GPU + 4-Stage Async Pipeline | Speedup |
+| --- | ---: | ---: | ---: |
+| **6-Stage `SimpleMicroIsp` (`720x1280` per frame)** | `26.83 ms` (P50) / `31.56 ms` (P95) | **`1.32 ms` (P50) / `1.43 ms` (P95)** | **20.3x – 22.1x** |
+| **1,246-Frame Clip (`41.5 s`, Stabilize + Micro-ISP + H.264)** | `~49.0 s` | **`12.79 s`** (`~97 fps` end-to-end) | **~3.8x – 4.0x** |
+
+All GPU kernels are continuously gated against the C++20 reference implementation (`MAE <= 1.5 / 255` across all presets and fusion modes).
+
+---
+
+## Quickstart (Windows x64 Portable)
+
+1. Download **`OpenScopy-Studio-v0.1.0-win64-portable.zip`** from GitHub Releases and extract anywhere (no installer or admin privileges required).
+2. Launch **`openscopy_studio.exe`**.
+3. Click any built-in copyright-free starter playbook on the Home screen—or drag and drop your own `.mp4 / .mov / .avi / .png / .tif` file or multi-folder dataset directly onto the window.
+4. Click **1-Click Render** in **Guided** mode (or fine-tune sliders in **Pro (Micro-ISP)** mode), then click **Export Compare MP4 / Export Side-by-Side PNG** to share.
+
+> **Clean Portable Directory**: Temporary previews, shader caches, and calibration profiles are stored under `%LOCALAPPDATA%\OpenScopyStudio` (never cluttering the extracted application folder).
+
+---
+
+## Headless C++20 CLI (`openscopy_cli`)
+
+Every algorithm in the desktop workstation is backed by the zero-UI native library (`openscopy_core` + C ABI `openscopy_c_api`) and scriptable via `openscopy_cli`:
 
 ```powershell
-cmd /c "call D:\tools\VS_2022\Community\VC\Auxiliary\Build\vcvars64.bat && cd /d D:\work\dev\macroscopy\openscopy && cmake --preset windows-installed-release && cmake --build --preset windows-installed-release && ctest --preset windows-installed-release --verbose"
+# 1. Automated clip triage & recommended pipeline plan (bilingual JSON)
+.\openscopy_cli.exe advise --input samples/02_pollen_focus_sweep_demo.mp4
+
+# 2. Full ordered pipeline: Z-sweep focus stacking + brightfield Micro-ISP
+.\openscopy_cli.exe pipeline --input samples/02_pollen_focus_sweep_demo.mp4 --out out_stack --recon focus_stack --preset brightfield
+
+# 3. Smartphone eyepiece auto-crop + stabilization + Micro-ISP + calibrated scale bar
+.\openscopy_cli.exe pipeline --input samples/01_eyepiece_live_demo.mp4 --out out_live --auto-crop --recon stabilize --preset brightfield --um-per-px 0.65 --objective 40x
+
+# 4. Export labeled Side-by-Side (Before vs. After) PNG or H.264 MP4
+.\openscopy_cli.exe compare --before out_stack/before_preview.png --after out_stack/stacked_output.png --out compare_stack.png --left-label "Best Single Z-Frame" --right-label "OpenScopy Focus Stack"
+
+# 5. Benchmark Micro-ISP frame latency ( reports active OpenCL GPU or CPU backend )
+.\openscopy_cli.exe bench --input samples/01_eyepiece_live_demo.mp4 --frames 120 --simple-isp --preset brightfield
 ```
 
-## CLI Quickstart
+---
 
+## Build from Source
+
+### Prerequisites
+- **Windows 10/11 x64**, Visual Studio 2022 (`Desktop development with C++`), CMake `>= 3.20`, Ninja
+- **vcpkg** with OpenCV 4:
+  ```powershell
+  vcpkg install "opencv4[core,jpeg,png,tiff,msmf,thread]:x64-windows"
+  ```
+- **Flutter SDK** (`stable >= 3.24`) for the desktop workstation UI (`app/`)
+
+### 1. Build & Test C++20 Core + C ABI
 ```powershell
-# Inspect video metadata, eyepiece circle detection, and sharpness curve
-.\build-installed\openscopy_cli.exe inspect --input <video.mp4>
-
-# Video-to-focus-stack (auto keyframe selection + alignment + Laplacian pyramid fusion + motion fallback)
-.\build-installed\openscopy_cli.exe stack --input <sweep.mp4> --out stacked.png --compare cmp.png --um-per-px 0.5 --objective 40x
-
-# Live organism video enhancement (auto eyepiece crop + flat-field + AWB + phase-correlation stabilize + scale bar)
-.\build-installed\openscopy_cli.exe enhance --input <live.mp4> --out enhanced.mp4 --preview cmp.png --blind-flat --auto-crop --awb --stabilize --um-per-px 0.5 --objective 40x
-
-# Benchmark realtime ISP + peaking + stabilizer throughput (target <= 16.67 ms/frame for 60fps)
-.\build-installed\openscopy_cli.exe bench --input <live.mp4> --frames 120 --blind-flat --peaking --stabilize
+# Core build without external ONNX Runtime SDK
+cmake -S . -B build-installed `
+  -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" `
+  -DOPENSCOPY_WITH_ORT=OFF -DCMAKE_BUILD_TYPE=Release
+cmake --build build-installed --config Release
+ctest --test-dir build-installed -C Release --output-on-failure
 ```
+*(Optional: see [`.github/workflows/openscopy-ci.yml`](.github/workflows/openscopy-ci.yml) to enable `-DOPENSCOPY_WITH_ORT=ON -DOPENSCOPY_ORT_FLAVOR=directml` with NuGet `Microsoft.ML.OnnxRuntime.DirectML`.)*
+
+### 2. Build & Package Flutter Desktop Workstation
+```powershell
+# Run static analysis and widget + native FFI tests
+Push-Location app
+flutter pub get
+flutter analyze
+flutter test test/workbench_widget_test.dart test/ffi_integration_test.dart
+Pop-Location
+
+# Build self-contained Windows x64 Release bundle & verified portable .zip
+pwsh -NoProfile -File app/tool/build_windows.ps1 -Config Release
+pwsh -NoProfile -File scripts/package_release_win64.ps1
+```
+
+---
+
+## Architecture & Algorithm Design Docs
+
+- [Product & Functional Design](docs/functional-design.md)
+- [System Architecture & C ABI Boundary](docs/architecture.md)
+- [Simple Micro-ISP 6-Stage Pipeline Design](docs/simple-isp-design.md)
+- [Video Focus Stacking v3 Design](docs/focus-stacking-v3-design.md)
+- [Microscopy Time-Lapse Deflicker & Drift Design](docs/timelapse-design.md)
+- [Optional Local ONNX Model Package Schema](models/README.md)
+- [Built-In Procedural Demo Media (`CC0 / Apache-2.0`)](samples/README.md)
+
+---
+
+## License, Model Isolation & Non-Medical Disclaimer
+
+- **Source Code & Portable Binaries**: Licensed under the **[Apache License 2.0](LICENSE)** (see [`NOTICE`](NOTICE) for third-party attributions).
+- **Clean Distribution Hygiene**: The default portable release and repository contain **zero non-commercial/AGPL model weights** and **zero scraped community footage**. When loading third-party ONNX packages locally, `OPENSCOPY_COMMERCIAL_BUILD=1` strictly rejects manifests marked `commercial_ok: false`.
+- **Educational & Hobbyist Scope Only**: OpenScopy is designed exclusively for microscopy imaging enhancement, education, and optical metrology. **It is NOT a medical device and must never be used for human clinical, blood, or parasitological diagnosis.**

@@ -1,19 +1,27 @@
-# OpenScopy Models Directory
+# OpenScopy Optional Model Packages (`models/`)
 
-本目录用于本地开发与自动化验证期间存放模型包，**所有 ONNX 模型权重包均被 `.gitignore` 忽略，不随开源代码库直接提交**（CI 通过 GitHub Release 资产包按需拉取；测试金标图位于 `data/golden_v5/`）。
+All ONNX model weights in this directory are ignored by `.gitignore` and are **never bundled** in the OpenScopy source repository or default Apache-2.0 portable binary releases.
 
-## 目录规范（V5 单阶段 14 类显微检测+分类，`schema_version = 2`）
+OpenScopy works out of the box without any model package (eyepiece crop, GPU Micro-ISP, video focus stacking, stabilization, time-lapse, and calibrated scale bar all run natively with zero ML dependencies). To enable optional live organism detection & classification, place a `schema_version = 2` model package directory here or select it from the top bar in OpenScopy Studio.
+
+## Expected Package Layout (`schema_version = 2`)
 
 ```text
 models/
-├── v5_acc_1024/                 # 默认旗舰单阶段 14 类模型包（YOLO11m @ 1024×1024）
-│   ├── model_fp16.onnx          # 桌面 GPU (DirectML / CUDA / CoreML) 半精度变体
-│   ├── model_int8_qdq.onnx      # CPU / 移动端 NPU (QNN / XNNPACK) Static QDQ INT8 变体
-│   ├── taxonomy.json            # 14 类 id / name / zh 定义
-│   └── model_manifest.json      # schema_version=2，含变体路由、预处理、后处理门禁、跟踪参数、SHA-256 与授权字段
-└── v5_edge_768/                 # 可选端侧轻量模型包（YOLO11s @ 768×768 Static QDQ INT8）
+├── v5_acc_1024/                 # Desktop accuracy preset (1024x1024, 14 classes)
+│   ├── model_fp16.onnx          # GPU (DirectML / CUDA / CoreML) FP16 variant
+│   ├── model_int8_qdq.onnx      # CPU / NPU Static QDQ INT8 variant
+│   ├── taxonomy.json            # Class id / English name / Chinese name
+│   └── model_manifest.json      # Variants, SHA-256, preprocessing, postprocessing & license fields
+└── v5_edge_768/                 # Lightweight edge preset (768x768 Static QDQ INT8)
 ```
 
-## 授权合规门禁
+## License Gate (`OPENSCOPY_COMMERCIAL_BUILD`)
 
-当模型包 `model_manifest.json` 标记 `commercial_ok: false` 或包含 `AGPL-3.0` 许可声明时，开启 `OPENSCOPY_COMMERCIAL_BUILD=ON` 编译的商业发行构建会自动拒绝加载该模型包（返回 `OS_ERR_LICENSE_BLOCKED`）。
+Each `model_manifest.json` declares `"license"` and `"commercial_ok"`. Research model packages trained on non-commercial academic datasets (such as EMDS-6/7 or SinfNet) or AGPL-3.0 training frameworks must set `"commercial_ok": false`. Builds compiled with `-DOPENSCOPY_COMMERCIAL_BUILD=ON` enforce a hard runtime gate and return `OS_ERR_LICENSE_BLOCKED` if a non-commercial or AGPL model package is loaded.
+
+---
+
+## 中文说明
+
+本目录用于存放可选的本地 ONNX 显微识别模型包（已被 `.gitignore` 忽略，**不随开源代码仓或默认绿色安装包分发**）。未配置模型包时，OpenScopy 的去黑圈、GPU 显微画质管线、视频焦点堆叠、稳像延时与物理比例尺等全部核心功能均可正常使用。开启 `-DOPENSCOPY_COMMERCIAL_BUILD=ON` 的商业构建会自动校验 `model_manifest.json` 中的 `commercial_ok` 与许可证字段，拒绝加载非商用或 `AGPL` 权重。

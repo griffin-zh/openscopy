@@ -372,6 +372,18 @@ OS_API const char* os_live_video_session_class_name(const os_live_video_session_
 
 OS_API void os_live_video_session_destroy(os_live_video_session_t* session);
 
+// Exports a share-ready side-by-side comparison PNG (still) or H.264 MP4 (video).
+// When extra_um_per_pixel > 0, overlays an honest scale bar on the right panel before compositing.
+OS_API os_status_t os_export_side_by_side(const char* left_before_path,
+                                          const char* right_after_path,
+                                          const char* output_path,
+                                          const char* left_label_ascii,
+                                          const char* right_label_ascii,
+                                          int32_t auto_crop_left_eyepiece,
+                                          double extra_um_per_pixel,
+                                          const char* objective_label_ascii,
+                                          const char* illumination_label_ascii);
+
 #ifdef __cplusplus
 }
 #endif

@@ -22,6 +22,16 @@ class CalibrationProfile {
 
   bool get isCalibrated => umPerPixel > 0.0;
 
+  String displayName(bool zh) {
+    if (id == uncalibrated.id) {
+      return zh ? '未标定（隐藏比例尺）' : 'Uncalibrated (Scale Bar Hidden)';
+    }
+    if (!zh && name == '40x 物镜') return '40x Objective';
+    if (!zh && name == '未命名物镜') return 'Custom Objective';
+    if (!zh && name == '画布拉线标定') return 'Ruler Calibration';
+    return name;
+  }
+
   // Rescales um/px proportionally when the current video width differs from calibration width.
   double effectiveUmPerPixel(int currentWidth) {
     if (umPerPixel <= 0.0) return 0.0;

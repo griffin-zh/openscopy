@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 
 import 'ffi/openscopy_engine.dart';
+import 'l10n/app_strings.dart';
 import 'state/workbench_controller.dart';
 import 'widgets/advisor_panel.dart';
 import 'widgets/calibration_dialog.dart';
@@ -21,7 +22,11 @@ void main(List<String> args) {
   MediaKit.ensureInitialized();
   final workRoot = resolveWritableWorkRoot();
   final engine = NativeOpenScopyEngine();
-  final controller = WorkbenchController(engine: engine, workRootDir: workRoot);
+  final controller = WorkbenchController(
+    engine: engine,
+    workRootDir: workRoot,
+    locale: resolveInitialAppLocale(workRoot),
+  );
   for (var i = 0; i < args.length; i++) {
     if (args[i] == '--load' && i + 1 < args.length) {
       final target = args[i + 1];
@@ -58,7 +63,7 @@ class OpenScopyStudioApp extends StatelessWidget {
         useMaterial3: true,
         colorScheme: scheme,
         scaffoldBackgroundColor: const Color(0xFF0C0E12),
-        fontFamilyFallback: const ['Microsoft YaHei UI', 'PingFang SC', 'Noto Sans CJK SC'],
+        fontFamilyFallback: const ['Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', 'Noto Sans CJK SC'],
       ),
       home: WorkbenchScreen(
         controller: controller,
@@ -86,9 +91,10 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
   bool _dragging = false;
 
   Future<void> _pickMediaFile() async {
-    const typeGroup = XTypeGroup(
-      label: '显微视频或图像',
-      extensions: ['mp4', 'mov', 'avi', 'mkv', 'png', 'jpg', 'jpeg', 'tif', 'tiff'],
+    final zh = widget.controller.isZh;
+    final typeGroup = XTypeGroup(
+      label: zh ? '显微视频或图像' : 'Microscopy Video or Image',
+      extensions: const ['mp4', 'mov', 'avi', 'mkv', 'png', 'jpg', 'jpeg', 'tif', 'tiff'],
     );
     final file = await openFile(acceptedTypeGroups: [typeGroup]);
     if (file != null && file.path.isNotEmpty) {
@@ -97,14 +103,20 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
   }
 
   Future<void> _pickFolderTree() async {
-    final dir = await getDirectoryPath(confirmButtonText: '递归导入此文件夹（目录树或连拍序列）');
+    final zh = widget.controller.isZh;
+    final dir = await getDirectoryPath(
+      confirmButtonText: zh ? '递归导入此文件夹（目录树或连拍序列）' : 'Import Folder Tree or Sequence',
+    );
     if (dir != null && dir.isNotEmpty) {
       await widget.controller.importFolderTree(dir);
     }
   }
 
   Future<void> _pickModelDir() async {
-    final dir = await getDirectoryPath(confirmButtonText: '选择 V5 模型包目录');
+    final zh = widget.controller.isZh;
+    final dir = await getDirectoryPath(
+      confirmButtonText: zh ? '选择 V5 模型包目录' : 'Select ONNX Model Package Folder',
+    );
     if (dir != null && dir.isNotEmpty) {
       widget.controller.setModelDir(dir);
     }
@@ -126,8 +138,10 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
     return ListenableBuilder(
       listenable: c,
       builder: (context, _) {
+        final zh = c.isZh;
         final hasMedia = c.hasActiveSelection;
-        final showSidebar = c.showMediaBin && (c.clips.isNotEmpty || c.folderTrees.isNotEmpty || hasMedia);
+        final showSidebar =
+            c.showMediaBin && (c.clips.isNotEmpty || c.folderTrees.isNotEmpty || hasMedia);
         return DropTarget(
           onDragEntered: (_) => setState(() => _dragging = true),
           onDragExited: (_) => setState(() => _dragging = false),
@@ -147,111 +161,161 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
                   color: Color(0xFF141820),
                   border: Border(bottom: BorderSide(color: Color(0xFF262C38))),
                 ),
-                child: Row(
-                  children: [
-                    IconButton(
-                      key: const Key('btn_toggle_bin'),
-                      tooltip: c.showMediaBin ? '收起素材列表' : '展开素材列表',
-                      onPressed: c.toggleMediaBin,
-                      icon: Icon(
-                        c.showMediaBin ? Icons.view_sidebar : Icons.view_sidebar_outlined,
-                        size: 18,
+                child: LayoutBuilder(
+                  builder: (context, barConstraints) => SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(minWidth: barConstraints.maxWidth),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton(
+                                key: const Key('btn_toggle_bin'),
+                                tooltip: zh
+                                    ? (c.showMediaBin ? '收起素材列表' : '展开素材列表')
+                                    : (c.showMediaBin ? 'Hide Media Bin' : 'Show Media Bin'),
+                                onPressed: c.toggleMediaBin,
+                                icon: Icon(
+                                  c.showMediaBin ? Icons.view_sidebar : Icons.view_sidebar_outlined,
+                                  size: 18,
+                                ),
+                                visualDensity: VisualDensity.compact,
+                              ),
+                              const SizedBox(width: 4),
+                              Container(
+                                width: 8,
+                                height: 8,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: c.engine.isAvailable
+                                      ? const Color(0xFF22C55E)
+                                      : const Color(0xFFEF4444),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              const Text(
+                                'OpenScopy Studio',
+                                style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
+                              ),
+                              const SizedBox(width: 12),
+                              SegmentedButton<WorkspaceTab>(
+                                key: const Key('top_workspace_switcher'),
+                                showSelectedIcon: false,
+                                style: const ButtonStyle(visualDensity: VisualDensity.compact),
+                                segments: [
+                                  ButtonSegment(
+                                    value: WorkspaceTab.guided,
+                                    icon: const Icon(Icons.auto_fix_high, size: 15),
+                                    label: Text(
+                                      zh ? '智能引导' : 'Guided',
+                                      style: const TextStyle(fontSize: 12),
+                                    ),
+                                  ),
+                                  ButtonSegment(
+                                    value: WorkspaceTab.proPipeline,
+                                    icon: const Icon(Icons.tune, size: 15),
+                                    label: Text(
+                                      zh ? '专业管线 (Micro-ISP)' : 'Pro (Micro-ISP)',
+                                      style: const TextStyle(fontSize: 12),
+                                    ),
+                                  ),
+                                ],
+                                selected: {c.workspaceTab},
+                                onSelectionChanged: (s) => c.setWorkspaceTab(s.first),
+                              ),
+                              const SizedBox(width: 10),
+                              OutlinedButton.icon(
+                                onPressed: _pickMediaFile,
+                                style: OutlinedButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+                                  minimumSize: Size.zero,
+                                ),
+                                icon: const Icon(Icons.add, size: 15),
+                                label: Text(
+                                  zh ? '导入素材' : 'Open File',
+                                  style: const TextStyle(fontSize: 12),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              OutlinedButton.icon(
+                                key: const Key('btn_pick_folder_tree'),
+                                onPressed: _pickFolderTree,
+                                style: OutlinedButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+                                  minimumSize: Size.zero,
+                                ),
+                                icon: const Icon(Icons.account_tree_outlined, size: 15),
+                                label: Text(
+                                  zh ? '导入目录树' : 'Open Folder',
+                                  style: const TextStyle(fontSize: 12),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(width: 12),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              OutlinedButton.icon(
+                                key: const Key('btn_calibration'),
+                                onPressed: () => _openCalibration(),
+                                style: OutlinedButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+                                  minimumSize: Size.zero,
+                                ),
+                                icon: Icon(
+                                  Icons.straighten,
+                                  size: 15,
+                                  color: c.activeProfile.isCalibrated
+                                      ? const Color(0xFF38BDF8)
+                                      : const Color(0xFFFBBF24),
+                                ),
+                                label: Text(
+                                  c.activeProfile.isCalibrated
+                                      ? (zh
+                                          ? '已标定: ${c.activeProfile.displayName(true)}'
+                                          : 'Calibrated: ${c.activeProfile.displayName(false)}')
+                                      : (zh ? '未标定（拉线或点此标定）' : 'Calibrate (µm)'),
+                                  style: const TextStyle(fontSize: 12),
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                              IconButton(
+                                tooltip: zh
+                                    ? '配置本地 V5 ONNX 模型包目录'
+                                    : 'Configure optional local ONNX model package folder',
+                                onPressed: _pickModelDir,
+                                icon: Icon(
+                                  Icons.memory,
+                                  size: 18,
+                                  color: c.modelDir.isNotEmpty
+                                      ? const Color(0xFF38BDF8)
+                                      : const Color(0xFF64748B),
+                                ),
+                                visualDensity: VisualDensity.compact,
+                              ),
+                              const SizedBox(width: 4),
+                              OutlinedButton(
+                                key: const Key('btn_toggle_locale'),
+                                onPressed: c.toggleLocale,
+                                style: OutlinedButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                                  minimumSize: Size.zero,
+                                ),
+                                child: Text(
+                                  zh ? 'EN' : '中文',
+                                  style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
                       ),
-                      visualDensity: VisualDensity.compact,
                     ),
-                    const SizedBox(width: 4),
-                    Container(
-                      width: 8,
-                      height: 8,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: c.engine.isAvailable
-                            ? const Color(0xFF22C55E)
-                            : const Color(0xFFEF4444),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    const Text(
-                      'OpenScopy Studio',
-                      style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
-                    ),
-                    const SizedBox(width: 14),
-                    SegmentedButton<WorkspaceTab>(
-                      key: const Key('top_workspace_switcher'),
-                      showSelectedIcon: false,
-                      style: const ButtonStyle(visualDensity: VisualDensity.compact),
-                      segments: const [
-                        ButtonSegment(
-                          value: WorkspaceTab.guided,
-                          icon: Icon(Icons.auto_fix_high, size: 15),
-                          label: Text('智能引导', style: TextStyle(fontSize: 12.5)),
-                        ),
-                        ButtonSegment(
-                          value: WorkspaceTab.proPipeline,
-                          icon: Icon(Icons.tune, size: 15),
-                          label: Text('专业管线 (Micro-ISP)', style: TextStyle(fontSize: 12.5)),
-                        ),
-                      ],
-                      selected: {c.workspaceTab},
-                      onSelectionChanged: (s) => c.setWorkspaceTab(s.first),
-                    ),
-                    const SizedBox(width: 12),
-                    OutlinedButton.icon(
-                      onPressed: _pickMediaFile,
-                      style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                        minimumSize: Size.zero,
-                      ),
-                      icon: const Icon(Icons.add, size: 15),
-                      label: const Text('导入素材', style: TextStyle(fontSize: 12)),
-                    ),
-                    const SizedBox(width: 6),
-                    OutlinedButton.icon(
-                      key: const Key('btn_pick_folder_tree'),
-                      onPressed: _pickFolderTree,
-                      style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                        minimumSize: Size.zero,
-                      ),
-                      icon: const Icon(Icons.account_tree_outlined, size: 15),
-                      label: const Text('导入目录树', style: TextStyle(fontSize: 12)),
-                    ),
-                    const Spacer(),
-                    OutlinedButton.icon(
-                      key: const Key('btn_calibration'),
-                      onPressed: () => _openCalibration(),
-                      style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                        minimumSize: Size.zero,
-                      ),
-                      icon: Icon(
-                        Icons.straighten,
-                        size: 15,
-                        color: c.activeProfile.isCalibrated
-                            ? const Color(0xFF38BDF8)
-                            : const Color(0xFFFBBF24),
-                      ),
-                      label: Text(
-                        c.activeProfile.isCalibrated
-                            ? '已标定: ${c.activeProfile.name}'
-                            : '未标定（拉线或点此标定）',
-                        style: const TextStyle(fontSize: 12),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    IconButton(
-                      tooltip: '配置本地 V5 ONNX 模型包目录',
-                      onPressed: _pickModelDir,
-                      icon: Icon(
-                        Icons.memory,
-                        size: 18,
-                        color: c.modelDir.isNotEmpty
-                            ? const Color(0xFF38BDF8)
-                            : const Color(0xFF64748B),
-                      ),
-                      visualDensity: VisualDensity.compact,
-                    ),
-                  ],
+                  ),
                 ),
               ),
             ),
@@ -332,10 +396,12 @@ class _WorkbenchScreenState extends State<WorkbenchScreen> {
                 if (_dragging)
                   Container(
                     color: const Color(0xB309131C),
-                    child: const Center(
+                    child: Center(
                       child: Text(
-                        '松开鼠标即可导入工作台并自动编排处理管线',
-                        style: TextStyle(
+                        zh
+                            ? '松开鼠标即可导入工作台并自动编排处理管线'
+                            : 'Drop media here to import and auto-plan processing pipeline',
+                        style: const TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.w700,
                           color: Color(0xFF7DD3FC),

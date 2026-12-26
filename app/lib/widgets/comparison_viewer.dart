@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
+import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
@@ -45,6 +46,7 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
   String _loadedRawPath = '';
   String _loadedEnhPath = '';
   String _playerError = '';
+  String _exportNotice = '';
   bool _reopenInFlight = false;
   bool _reopenPending = false;
   bool _disposed = false;
@@ -159,6 +161,9 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
 
     if (_playerError.isNotEmpty && mounted) {
       setState(() => _playerError = '');
+    }
+    if (_exportNotice.isNotEmpty && mounted) {
+      setState(() => _exportNotice = '');
     }
 
     _loadedRawPath = rawTarget;
@@ -444,6 +449,7 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
   @override
   Widget build(BuildContext context) {
     final c = widget.controller;
+    final zh = c.isZh;
     final out = c.lastOutput;
     final tr = c.triage;
 
@@ -492,22 +498,34 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                           SegmentedButton<VideoCompareLayout>(
                             showSelectedIcon: false,
                             style: const ButtonStyle(visualDensity: VisualDensity.compact),
-                            segments: const [
+                            segments: [
                               ButtonSegment(
                                 value: VideoCompareLayout.sideBySide,
-                                label: Text('双视频并排同步', style: TextStyle(fontSize: 12)),
+                                label: Text(
+                                  zh ? '双视频并排同步' : 'Side-by-Side Sync',
+                                  style: const TextStyle(fontSize: 12),
+                                ),
                               ),
                               ButtonSegment(
                                 value: VideoCompareLayout.splitWipe,
-                                label: Text('滑动分割同步', style: TextStyle(fontSize: 12)),
+                                label: Text(
+                                  zh ? '滑动分割同步' : 'Split-Wipe Sync',
+                                  style: const TextStyle(fontSize: 12),
+                                ),
                               ),
                               ButtonSegment(
                                 value: VideoCompareLayout.singleEnhanced,
-                                label: Text('仅播成片', style: TextStyle(fontSize: 12)),
+                                label: Text(
+                                  zh ? '仅播成片' : 'Result Only',
+                                  style: const TextStyle(fontSize: 12),
+                                ),
                               ),
                               ButtonSegment(
                                 value: VideoCompareLayout.singleOriginal,
-                                label: Text('仅播原片', style: TextStyle(fontSize: 12)),
+                                label: Text(
+                                  zh ? '仅播原片' : 'Original Only',
+                                  style: const TextStyle(fontSize: 12),
+                                ),
                               ),
                             ],
                             selected: {c.videoCompareLayout},
@@ -520,15 +538,23 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                             final curSeqFrame = seq?.frameIndexForSec(curPosMs * 0.001) ?? 0;
                             final badgeText = seq != null
                                 ? (mode == ViewportDisplayMode.videoPlayer
-                                    ? '图像序列（共 ${seq.frameCount} 帧 · 第 ${curSeqFrame + 1} 帧 · ${seq.fileNameAt(curSeqFrame)}）'
-                                    : '图像序列单帧 Micro-ISP 对比（第 ${curSeqFrame + 1} / ${seq.frameCount} 帧）')
+                                    ? (zh
+                                        ? '图像序列（共 ${seq.frameCount} 帧 · 第 ${curSeqFrame + 1} 帧 · ${seq.fileNameAt(curSeqFrame)}）'
+                                        : 'Image Sequence (${seq.frameCount} frames · #${curSeqFrame + 1} · ${seq.fileNameAt(curSeqFrame)})')
+                                    : (zh
+                                        ? '图像序列单帧 Micro-ISP 对比（第 ${curSeqFrame + 1} / ${seq.frameCount} 帧）'
+                                        : 'Sequence Frame Micro-ISP Compare (#${curSeqFrame + 1} / ${seq.frameCount})'))
                                 : (c.isActiveImageSequence
                                     ? (c.sequencePreviewLoading
-                                        ? '图像序列（正在生成逐帧播放流与缩略图条...）'
-                                        : '图像序列预览')
+                                        ? (zh
+                                            ? '图像序列（正在生成逐帧播放流与缩略图条...）'
+                                            : 'Image Sequence (building playback stream & filmstrip...)')
+                                        : (zh ? '图像序列预览' : 'Image Sequence Preview'))
                                     : (mode == ViewportDisplayMode.videoPlayer
-                                        ? '原视频实时预览'
-                                        : '单帧 Micro-ISP 调色对比预览'));
+                                        ? (zh ? '原视频实时预览' : 'Live Original Video Preview')
+                                        : (zh
+                                            ? '单帧 Micro-ISP 调色对比预览'
+                                            : 'Single-Frame Micro-ISP A/B Preview')));
                             final accent = seq != null;
                             return Container(
                               padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
@@ -570,7 +596,10 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                                     minimumSize: Size.zero,
                                   ),
                                   icon: const Icon(Icons.play_circle_outline, size: 15),
-                                  label: const Text('返回视频播放', style: TextStyle(fontSize: 12)),
+                                  label: Text(
+                                    zh ? '返回视频播放' : 'Back to Video',
+                                    style: const TextStyle(fontSize: 12),
+                                  ),
                                 )
                               : OutlinedButton.icon(
                                   key: const Key('btn_frame_ab_preview'),
@@ -581,7 +610,10 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                                     minimumSize: Size.zero,
                                   ),
                                   icon: const Icon(Icons.tune, size: 14),
-                                  label: const Text('当前帧调色 A/B 预览', style: TextStyle(fontSize: 12)),
+                                  label: Text(
+                                    zh ? '当前帧调色 A/B 预览' : 'Frame Grading A/B',
+                                    style: const TextStyle(fontSize: 12),
+                                  ),
                                 ),
                       ],
                     ),
@@ -600,14 +632,20 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                               minimumSize: Size.zero,
                             ),
                             icon: const Icon(Icons.layers_outlined, size: 15),
-                            label: const Text('查看全焦面成片弹窗 ↗', style: TextStyle(fontSize: 12)),
+                            label: Text(
+                              zh ? '查看全焦面成片弹窗 ↗' : 'View Stacked Still ↗',
+                              style: const TextStyle(fontSize: 12),
+                            ),
                           ),
                           const SizedBox(width: 8),
                         ],
                         FilterChip(
                           key: const Key('btn_toggle_ruler'),
                           selected: c.rulerActive,
-                          label: const Text('画布标尺', style: TextStyle(fontSize: 12)),
+                          label: Text(
+                            zh ? '画布标尺' : 'Canvas Ruler',
+                            style: const TextStyle(fontSize: 12),
+                          ),
                           visualDensity: VisualDensity.compact,
                           onSelected: (_) => c.toggleRulerTool(),
                         ),
@@ -619,8 +657,10 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                                 ? activeBoxes.length
                                 : snap.boxes.length;
                             final badge = c.showAiOverlay && snap.provider.isNotEmpty
-                                ? '实时ROI (${snap.provider}${cnt > 0 ? " · $cnt" : ""})'
-                                : '实时AI画框';
+                                ? (zh
+                                    ? '实时ROI (${snap.provider}${cnt > 0 ? " · $cnt" : ""})'
+                                    : 'Live ROI (${snap.provider}${cnt > 0 ? " · $cnt" : ""})')
+                                : (zh ? '实时AI画框' : 'Live AI Boxes');
                             return FilterChip(
                               key: const Key('btn_toggle_ai_overlay'),
                               selected: c.showAiOverlay,
@@ -672,13 +712,14 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
           _buildSequenceFilmstrip(
             c.activeSequencePreview!,
             c.activeSequencePreview!.frameIndexForSec(curPosMs * 0.001),
+            zh,
           ),
 
         // 3. Shared Video Transport Dock (controls single or synchronized dual video players)
         if (canPlayVideo) _buildSharedVideoTransportDock(c, tr, aiRes, dualVideoReady),
 
         // 4. Video Output Summary & Export Action Bar (for video outputs; static outputs use popup modal)
-        if (out != null && out.ok && out.isVideoOutput) _buildOutputActionBar(out, aiRes),
+        if (out != null && out.ok && out.isVideoOutput) _buildOutputActionBar(c, out, aiRes),
       ],
     );
   }
@@ -694,6 +735,7 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
     required String afterPath,
     required List<DetectionBox> activeBoxes,
   }) {
+    final zh = c.isZh;
     if (mode == ViewportDisplayMode.videoPlayer && canPlayVideo) {
       if (_rawVideoCtrl != null && _enhVideoCtrl != null) {
         return Stack(
@@ -712,7 +754,7 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                     borderRadius: BorderRadius.circular(4),
                   ),
                   child: Text(
-                    '播放器异常：$_playerError',
+                    zh ? '播放器异常：$_playerError' : 'Player error: $_playerError',
                     style: const TextStyle(fontSize: 12, color: Color(0xFFFECACA)),
                   ),
                 ),
@@ -723,8 +765,12 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
 
       // Headless widget-test fallback when embedded native Direct3D mpv texture is disabled.
       final label = dualVideoReady
-          ? '双视频共享进度条同步对比就绪 (${c.videoCompareLayout.name})'
-          : '视频源已就绪：${p.basename(c.originalPlayableVideoPath)}';
+          ? (zh
+              ? '双视频共享进度条同步对比就绪 (${c.videoCompareLayout.name})'
+              : 'Dual-video synchronized comparison ready (${c.videoCompareLayout.name})')
+          : (zh
+              ? '视频源已就绪：${p.basename(c.originalPlayableVideoPath)}'
+              : 'Video ready: ${p.basename(c.originalPlayableVideoPath)}');
       final testMatrix =
           (dualVideoReady ? c.liveEnhancedVideoDeltaMatrix : c.liveRawVideoColorMatrix) ??
               kIdentityColorMatrix;
@@ -751,6 +797,7 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                       boxes: boxes,
                       mediaWidth: snap.videoWidth > 0 ? snap.videoWidth : c.activeImageWidth,
                       mediaHeight: snap.videoHeight > 0 ? snap.videoHeight : c.activeImageHeight,
+                      zh: zh,
                     ),
                   ),
                 );
@@ -761,15 +808,18 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
     }
 
     if (!hasBefore && !hasAfter) {
-      return const Center(
-        child: Text('暂无可显示预览帧', style: TextStyle(fontSize: 13, color: Color(0xFF8B95A5))),
+      return Center(
+        child: Text(
+          zh ? '暂无可显示预览帧' : 'No preview frame available',
+          style: const TextStyle(fontSize: 13, color: Color(0xFF8B95A5)),
+        ),
       );
     }
 
     final child = Stack(
       fit: StackFit.expand,
       children: [
-        _buildFrameAbSplitCanvas(beforePath, afterPath),
+        _buildFrameAbSplitCanvas(beforePath, afterPath, zh),
         if (c.showAiOverlay)
           ValueListenableBuilder<LiveRecognitionSnapshot>(
             valueListenable: c.liveRoiNotifier,
@@ -782,6 +832,7 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                     boxes: boxes,
                     mediaWidth: c.activeImageWidth,
                     mediaHeight: c.activeImageHeight,
+                    zh: zh,
                   ),
                 ),
               );
@@ -798,6 +849,7 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
     bool dualVideoReady,
     List<DetectionBox> activeBoxes,
   ) {
+    final zh = c.isZh;
     Widget rawLiveOverlay() {
       if (!c.showAiOverlay) return const SizedBox.shrink();
       return ValueListenableBuilder<LiveRecognitionSnapshot>(
@@ -813,6 +865,7 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                 boxes: snap.boxes,
                 mediaWidth: mw,
                 mediaHeight: mh,
+                zh: zh,
               ),
             ),
           );
@@ -865,6 +918,7 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                     boxes: activeBoxes,
                     mediaWidth: c.lastOutput?.outputWidth ?? c.activeImageWidth,
                     mediaHeight: c.lastOutput?.outputHeight ?? c.activeImageHeight,
+                    zh: zh,
                   ),
                 ),
               )
@@ -883,7 +937,11 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
           fit: StackFit.expand,
           children: [
             enhViewWithBoxes(),
-            const Positioned(right: 12, top: 12, child: StageCornerTag('增强成片视频', accent: true)),
+            Positioned(
+              right: 12,
+              top: 12,
+              child: StageCornerTag(zh ? '增强成片视频' : 'Enhanced Video', accent: true),
+            ),
           ],
         );
       case VideoCompareLayout.singleOriginal:
@@ -894,7 +952,11 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
             Positioned(
               left: 12,
               top: 12,
-              child: StageCornerTag(c.isActiveImageSequence ? '原始图像序列' : '原始输入视频'),
+              child: StageCornerTag(
+                c.isActiveImageSequence
+                    ? (zh ? '原始图像序列' : 'Original Sequence')
+                    : (zh ? '原始输入视频' : 'Original Video'),
+              ),
             ),
           ],
         );
@@ -923,13 +985,18 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                     left: 12,
                     top: 12,
                     child: StageCornerTag(
-                      c.isActiveImageSequence ? 'A · 原始图像序列（同步）' : 'A · 原视频（同步播放）',
+                      c.isActiveImageSequence
+                          ? (zh ? 'A · 原始图像序列（同步）' : 'A · Original Sequence (Synced)')
+                          : (zh ? 'A · 原视频（同步播放）' : 'A · Original Video (Synced)'),
                     ),
                   ),
-                  const Positioned(
+                  Positioned(
                     right: 12,
                     top: 12,
-                    child: StageCornerTag('B · 增强成片（同步播放）', accent: true),
+                    child: StageCornerTag(
+                      zh ? 'B · 增强成片（同步播放）' : 'B · Enhanced Result (Synced)',
+                      accent: true,
+                    ),
                   ),
                   Positioned(
                     left: dividerX - 1,
@@ -967,7 +1034,11 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                   Positioned(
                     left: 10,
                     top: 10,
-                    child: StageCornerTag(c.isActiveImageSequence ? 'A · 原始图像序列' : 'A · 原视频'),
+                    child: StageCornerTag(
+                      c.isActiveImageSequence
+                          ? (zh ? 'A · 原始图像序列' : 'A · Original Sequence')
+                          : (zh ? 'A · 原视频' : 'A · Original'),
+                    ),
                   ),
                 ],
               ),
@@ -978,10 +1049,13 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                 fit: StackFit.expand,
                 children: [
                   enhViewWithBoxes(),
-                  const Positioned(
+                  Positioned(
                     left: 10,
                     top: 10,
-                    child: StageCornerTag('B · 增强成片视频', accent: true),
+                    child: StageCornerTag(
+                      zh ? 'B · 增强成片视频' : 'B · Enhanced Video',
+                      accent: true,
+                    ),
                   ),
                 ],
               ),
@@ -991,7 +1065,7 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
     }
   }
 
-  Widget _buildFrameAbSplitCanvas(String beforePath, String afterPath) {
+  Widget _buildFrameAbSplitCanvas(String beforePath, String afterPath, bool zh) {
     Widget img(String path) => Image.file(
           File(path),
           key: ValueKey(path),
@@ -1022,15 +1096,20 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                 clipper: LeftFractionClipper(_split),
                 child: Center(child: img(beforePath)),
               ),
-              const Positioned(
+              Positioned(
                 left: 12,
                 top: 12,
-                child: StageCornerTag('A · 调色前（同几何对齐）'),
+                child: StageCornerTag(
+                  zh ? 'A · 调色前（同几何对齐）' : 'A · Before Grading (Geometry-Aligned)',
+                ),
               ),
-              const Positioned(
+              Positioned(
                 right: 12,
                 top: 12,
-                child: StageCornerTag('B · Micro-ISP 实时显影预览', accent: true),
+                child: StageCornerTag(
+                  zh ? 'B · Micro-ISP 实时显影预览' : 'B · Live Micro-ISP Grading Preview',
+                  accent: true,
+                ),
               ),
               Positioned(
                 left: dividerX - 1,
@@ -1059,7 +1138,7 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
     );
   }
 
-  Widget _buildSequenceFilmstrip(SequencePreviewBundle seq, int curFrame) {
+  Widget _buildSequenceFilmstrip(SequencePreviewBundle seq, int curFrame, bool zh) {
     // Highlight the sampled thumbnail nearest to the active playback frame.
     var activeThumbIdx = 0;
     var bestDist = 1 << 30;
@@ -1093,23 +1172,23 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
               mainAxisAlignment: MainAxisAlignment.center,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Row(
+                Row(
                   children: [
-                    Icon(Icons.burst_mode_outlined, size: 13, color: Color(0xFF38BDF8)),
-                    SizedBox(width: 4),
+                    const Icon(Icons.burst_mode_outlined, size: 13, color: Color(0xFF38BDF8)),
+                    const SizedBox(width: 4),
                     Expanded(
                       child: Text(
-                        '序列胶片',
+                        zh ? '序列胶片' : 'Filmstrip',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
+                        style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
                       ),
                     ),
                   ],
                 ),
                 const SizedBox(height: 3),
                 Text(
-                  '${seq.frameCount}帧 · 点选跳帧',
+                  zh ? '${seq.frameCount}帧 · 点选跳帧' : '${seq.frameCount}f · tap to seek',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontSize: 10.5, color: Color(0xFF94A3B8)),
@@ -1194,10 +1273,11 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
     AiRecognitionResults aiRes,
     bool dualVideoReady,
   ) {
+    final zh = c.isZh;
     final totalMs = _masterDurationMs;
     final curMs = _masterPositionMs;
     final progress = totalMs > 0 ? (curMs / totalMs).clamp(0.0, 1.0) : 0.0;
-    final speciesSeek = aiRes.firstAppearanceSecBySpecies();
+    final speciesSeek = aiRes.firstAppearanceSecBySpecies(zh: zh);
 
     return Container(
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
@@ -1219,7 +1299,7 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         IconButton(
-                          tooltip: '上一帧（同步步进）',
+                          tooltip: zh ? '上一帧（同步步进）' : 'Previous frame (synced step)',
                           onPressed: () => _stepFrame(-1),
                           icon: const Icon(Icons.skip_previous_outlined, size: 19),
                           visualDensity: VisualDensity.compact,
@@ -1229,12 +1309,16 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                           onPressed: _togglePlayPause,
                           icon: Icon(_playing ? Icons.pause : Icons.play_arrow, size: 18),
                           label: Text(
-                            dualVideoReady ? (_playing ? '同步暂停' : '同步播放') : (_playing ? '暂停' : '播放'),
+                            dualVideoReady
+                                ? (_playing
+                                    ? (zh ? '同步暂停' : 'Sync Pause')
+                                    : (zh ? '同步播放' : 'Sync Play'))
+                                : (_playing ? (zh ? '暂停' : 'Pause') : (zh ? '播放' : 'Play')),
                             style: const TextStyle(fontSize: 12.5),
                           ),
                         ),
                         IconButton(
-                          tooltip: '下一帧（同步步进）',
+                          tooltip: zh ? '下一帧（同步步进）' : 'Next frame (synced step)',
                           onPressed: () => _stepFrame(1),
                           icon: const Icon(Icons.skip_next_outlined, size: 19),
                           visualDensity: VisualDensity.compact,
@@ -1243,7 +1327,9 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                         Builder(builder: (_) {
                           final seq = c.activeSequencePreview;
                           final label = (!dualVideoReady && seq != null)
-                              ? '第 ${seq.frameIndexForSec(curMs * 0.001) + 1} / ${seq.frameCount} 帧 · ${seq.fileNameAt(seq.frameIndexForSec(curMs * 0.001))}'
+                              ? (zh
+                                  ? '第 ${seq.frameIndexForSec(curMs * 0.001) + 1} / ${seq.frameCount} 帧 · ${seq.fileNameAt(seq.frameIndexForSec(curMs * 0.001))}'
+                                  : 'Frame ${seq.frameIndexForSec(curMs * 0.001) + 1} / ${seq.frameCount} · ${seq.fileNameAt(seq.frameIndexForSec(curMs * 0.001))}')
                               : '${_fmtMs(curMs)} / ${_fmtMs(totalMs)}';
                           return Text(
                             label,
@@ -1252,9 +1338,9 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                         }),
                         if (dualVideoReady) ...[
                           const SizedBox(width: 10),
-                          const Text(
-                            '● 共享时间轴双路同步',
-                            style: TextStyle(fontSize: 12, color: Color(0xFF4ADE80)),
+                          Text(
+                            zh ? '● 共享时间轴双路同步' : '● Shared Timeline Dual-Locked',
+                            style: const TextStyle(fontSize: 12, color: Color(0xFF4ADE80)),
                           ),
                         ],
                       ],
@@ -1280,7 +1366,10 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                         const SizedBox(width: 6),
                         FilterChip(
                           selected: _loop,
-                          label: const Text('循环', style: TextStyle(fontSize: 12)),
+                          label: Text(
+                            zh ? '循环' : 'Loop',
+                            style: const TextStyle(fontSize: 12),
+                          ),
                           visualDensity: VisualDensity.compact,
                           onSelected: (v) {
                             setState(() => _loop = v);
@@ -1350,7 +1439,35 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
     );
   }
 
-  Widget _buildOutputActionBar(PipelineRunResult out, AiRecognitionResults aiRes) {
+  Future<void> _exportSideBySideMp4(WorkbenchController c) async {
+    final zh = c.isZh;
+    final loc = await getSaveLocation(
+      suggestedName: 'openscopy_compare_${DateTime.now().millisecondsSinceEpoch}.mp4',
+      acceptedTypeGroups: [
+        XTypeGroup(
+          label: zh ? 'MP4 左右对比视频' : 'MP4 Side-by-Side Comparison Video',
+          extensions: const ['mp4'],
+        ),
+      ],
+    );
+    if (loc == null || loc.path.isEmpty) return;
+    final ok = await c.exportSideBySideComparison(loc.path);
+    if (mounted) {
+      setState(() {
+        _exportNotice = ok
+            ? (zh ? '对比视频已导出至 ${loc.path}' : 'Exported side-by-side MP4 to ${loc.path}')
+            : (zh ? '对比视频导出失败' : 'Failed to export side-by-side MP4');
+      });
+    }
+  }
+
+  Widget _buildOutputActionBar(
+    WorkbenchController c,
+    PipelineRunResult out,
+    AiRecognitionResults aiRes,
+  ) {
+    final zh = c.isZh;
+    final clsCounts = aiRes.classCounts(zh);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: const BoxDecoration(
@@ -1362,14 +1479,28 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  out.metricsSummaryZh,
+                  out.metricsSummary(zh),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
                 ),
-                if (aiRes.classCountsZh.isNotEmpty)
+                if (_exportNotice.isNotEmpty)
                   Text(
-                    '检出物种统计：${aiRes.classCountsZh.entries.map((e) => "${e.key}×${e.value}").join(" · ")}',
+                    _exportNotice,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 12, color: Color(0xFF4ADE80)),
+                  )
+                else if (clsCounts.isNotEmpty)
+                  Text(
+                    zh
+                        ? '检出物种统计：${clsCounts.entries.map((e) => "${e.key}×${e.value}").join(" · ")}'
+                        : 'Detected specimens: ${clsCounts.entries.map((e) => "${e.key}x${e.value}").join(" · ")}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontSize: 12, color: Color(0xFF7DD3FC)),
                   ),
               ],
@@ -1377,15 +1508,43 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
           ),
           const SizedBox(width: 8),
           OutlinedButton.icon(
-            onPressed: () => _openExternally(out.primaryOutputPath),
-            icon: const Icon(Icons.open_in_new, size: 15),
-            label: const Text('系统打开成片视频', style: TextStyle(fontSize: 12)),
+            key: const Key('btn_export_sbs_mp4'),
+            onPressed: c.exportingComparison ? null : () => _exportSideBySideMp4(c),
+            style: OutlinedButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              minimumSize: Size.zero,
+            ),
+            icon: const Icon(Icons.compare, size: 15),
+            label: Text(
+              zh ? '导出左右对比 MP4...' : 'Export Compare MP4...',
+              style: const TextStyle(fontSize: 12),
+            ),
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 6),
+          OutlinedButton.icon(
+            onPressed: () => _openExternally(out.primaryOutputPath),
+            style: OutlinedButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              minimumSize: Size.zero,
+            ),
+            icon: const Icon(Icons.open_in_new, size: 15),
+            label: Text(
+              zh ? '打开成片视频' : 'Open Video',
+              style: const TextStyle(fontSize: 12),
+            ),
+          ),
+          const SizedBox(width: 6),
           FilledButton.tonalIcon(
             onPressed: () => _openExternally(File(out.primaryOutputPath).parent.path),
+            style: FilledButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              minimumSize: Size.zero,
+            ),
             icon: const Icon(Icons.folder_open, size: 15),
-            label: const Text('打开输出目录', style: TextStyle(fontSize: 12)),
+            label: Text(
+              zh ? '输出目录' : 'Open Folder',
+              style: const TextStyle(fontSize: 12),
+            ),
           ),
         ],
       ),
@@ -1418,6 +1577,7 @@ class RulerOverlayWidget extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final zh = controller.isZh;
     return LayoutBuilder(
       builder: (context, constraints) {
         final w = math.max(1.0, constraints.maxWidth);
@@ -1464,8 +1624,12 @@ class RulerOverlayWidget extends StatelessWidget {
                     children: [
                       Text(
                         isCal
-                            ? '实测：${distUm.toStringAsFixed(1)} µm (${distPx.toStringAsFixed(1)} px)'
-                            : '线段：${distPx.toStringAsFixed(1)} px',
+                            ? (zh
+                                ? '实测：${distUm.toStringAsFixed(1)} µm (${distPx.toStringAsFixed(1)} px)'
+                                : 'Measured: ${distUm.toStringAsFixed(1)} µm (${distPx.toStringAsFixed(1)} px)')
+                            : (zh
+                                ? '线段：${distPx.toStringAsFixed(1)} px'
+                                : 'Segment: ${distPx.toStringAsFixed(1)} px'),
                         style: const TextStyle(
                           fontSize: 12,
                           fontFamily: 'Consolas',
@@ -1477,7 +1641,9 @@ class RulerOverlayWidget extends StatelessWidget {
                         key: const Key('btn_calibrate_from_ruler'),
                         onTap: distPx > 1.0 ? onCalibrate : null,
                         child: Text(
-                          isCal ? '重标定' : '输入已知 µm 标定 →',
+                          isCal
+                              ? (zh ? '重标定' : 'Recalibrate')
+                              : (zh ? '输入已知 µm 标定 →' : 'Calibrate known µm →'),
                           style: const TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w700,
@@ -1524,11 +1690,13 @@ class AiBoxesOverlayPainter extends CustomPainter {
     required this.boxes,
     this.mediaWidth = 0,
     this.mediaHeight = 0,
+    this.zh = true,
   });
 
   final List<DetectionBox> boxes;
   final int mediaWidth;
   final int mediaHeight;
+  final bool zh;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1560,7 +1728,7 @@ class AiBoxesOverlayPainter extends CustomPainter {
       );
       canvas.drawRect(rect, boxPaint);
       final label =
-          '${b.trackId > 0 ? "#${b.trackId} " : ""}${b.predZh} ${(b.conf * 100).toStringAsFixed(0)}%'
+          '${b.trackId > 0 ? "#${b.trackId} " : ""}${b.displayLabel(zh)} ${(b.conf * 100).toStringAsFixed(0)}%'
           '${b.sizeUm > 0 ? " · ${b.sizeUm.toStringAsFixed(0)}µm" : ""}';
       final tp = TextPainter(
         text: TextSpan(
@@ -1583,7 +1751,10 @@ class AiBoxesOverlayPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant AiBoxesOverlayPainter old) =>
-      old.boxes != boxes || old.mediaWidth != mediaWidth || old.mediaHeight != mediaHeight;
+      old.boxes != boxes ||
+      old.mediaWidth != mediaWidth ||
+      old.mediaHeight != mediaHeight ||
+      old.zh != zh;
 }
 
 class _SharpnessSparklinePainter extends CustomPainter {

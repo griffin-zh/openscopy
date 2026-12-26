@@ -57,7 +57,10 @@ void PrintUsage() {
       << "                          [--stride 1] [--max-frames 0] [--um-per-px 0.0]\n"
       << "  openscopy_cli bench   --input <video> [--frames 120] [--preset brightfield|pseudo_phase|darkfield]\n"
       << "                        [--blind-flat] [--peaking] [--stabilize]\n"
-      << "                        [--with-recognize --model <dir> --device auto|gpu|cpu --live-sim]\n";
+      << "                        [--with-recognize --model <dir> --device auto|gpu|cpu --live-sim]\n"
+      << "  openscopy_cli compare --before <img|video|seq_dir> --after <img|video> --out <out.png|out.mp4>\n"
+      << "                        [--left-label Original] [--right-label OpenScopy] [--auto-crop-left]\n"
+      << "                        [--um-per-px 0.0] [--objective 40x] [--illum Brightfield]\n";
 }
 
 std::string GetArg(int argc, char** argv, const std::string& key, const std::string& def = "") {
@@ -990,6 +993,33 @@ int CmdBench(int argc, char** argv) {
   return 0;
 }
 
+int CmdCompare(int argc, char** argv) {
+  const std::string before = GetArg(argc, argv, "--before");
+  const std::string after = GetArg(argc, argv, "--after");
+  const std::string out = GetArg(argc, argv, "--out");
+  if (before.empty() || after.empty() || out.empty()) {
+    std::cerr << "Missing --before, --after, or --out\n";
+    return 2;
+  }
+  const std::string l_lbl = GetArg(argc, argv, "--left-label", "Original");
+  const std::string r_lbl = GetArg(argc, argv, "--right-label", "OpenScopy");
+  const int32_t crop_l = HasFlag(argc, argv, "--auto-crop-left") ? 1 : 0;
+  const std::string ump_s = GetArg(argc, argv, "--um-per-px");
+  const double ump = ump_s.empty() ? 0.0 : std::stod(ump_s);
+  const std::string obj = GetArg(argc, argv, "--objective");
+  const std::string illum = GetArg(argc, argv, "--illum");
+
+  const os_status_t st = os_export_side_by_side(
+      before.c_str(), after.c_str(), out.c_str(), l_lbl.c_str(), r_lbl.c_str(), crop_l, ump,
+      obj.empty() ? nullptr : obj.c_str(), illum.empty() ? nullptr : illum.c_str());
+  if (st != OS_OK) {
+    std::cerr << "Compare export failed (status=" << static_cast<int>(st) << ")\n";
+    return 1;
+  }
+  std::cout << "Exported comparison: " << out << "\n";
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1006,6 +1036,7 @@ int main(int argc, char** argv) {
   if (cmd == "timelapse") return CmdTimelapse(argc, argv);
   if (cmd == "recognize") return CmdRecognize(argc, argv);
   if (cmd == "bench") return CmdBench(argc, argv);
+  if (cmd == "compare") return CmdCompare(argc, argv);
   PrintUsage();
   return 2;
 }

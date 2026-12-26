@@ -6,8 +6,10 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import '../ffi/openscopy_engine.dart';
+import '../l10n/app_strings.dart';
 import '../models/calibration_profile.dart';
 import '../models/media_tree_node.dart';
+import '../models/playbooks.dart';
 import '../models/triage_models.dart';
 import 'live_color_matrix.dart';
 import 'live_mpv_isp_shader.dart';
@@ -32,13 +34,13 @@ String resolveWritableWorkRoot({
       <String>[
         if ((env['OPENSCOPY_WORK_ROOT'] ?? '').trim().isNotEmpty)
           env['OPENSCOPY_WORK_ROOT']!.trim(),
-        p.join(p.dirname(Platform.resolvedExecutable), 'workspace'),
         if ((env['LOCALAPPDATA'] ?? '').isNotEmpty)
           p.join(env['LOCALAPPDATA']!, 'OpenScopyStudio'),
         if ((env['USERPROFILE'] ?? '').isNotEmpty)
           p.join(env['USERPROFILE']!, 'AppData', 'LocalLow', 'OpenScopyStudio'),
-        p.join(Directory.current.path, 'openscopy_workspace'),
         p.join(Directory.systemTemp.path, 'openscopy_studio_workspace'),
+        p.join(p.dirname(Platform.resolvedExecutable), 'workspace'),
+        p.join(Directory.current.path, 'openscopy_workspace'),
       ];
   for (final dirPath in dirs) {
     if (dirPath.trim().isEmpty || normExclude.contains(p.normalize(dirPath))) {
@@ -59,7 +61,7 @@ String resolveWritableWorkRoot({
       continue;
     }
   }
-  return p.join(p.dirname(Platform.resolvedExecutable), 'workspace');
+  return p.join(Directory.systemTemp.path, 'openscopy_studio_workspace');
 }
 
 class MediaClipEntry {
@@ -96,11 +98,16 @@ class WorkbenchController extends ChangeNotifier {
     String? defaultModelDir,
     String? sampleDataDir,
     CalibrationStore? calibrationStore,
+    AppLocale locale = AppLocale.zh,
   })  : _workRootDir = workRootDir,
         _modelDir = defaultModelDir ?? _autoFindDir(['models/v5_acc_1024', '../models/v5_acc_1024']),
-        _sampleDataDir = sampleDataDir ?? _autoFindDir(['data', '../data']),
+        _sampleDataDir =
+            sampleDataDir ?? _autoFindDir(['samples', '../samples', 'data', '../data']),
+        _demoSampleDir = sampleDataDir ?? _autoFindDir(['samples', '../samples']),
+        _extraDataDir = sampleDataDir ?? _autoFindDir(['data', '../data']),
         _calStore = calibrationStore ??
             CalibrationStore(p.join(workRootDir, 'calibration_profiles.json')) {
+    _locale = locale;
     _profiles = _calStore.load();
     _activeProfile = _profiles.first;
   }
@@ -108,8 +115,12 @@ class WorkbenchController extends ChangeNotifier {
   final OpenScopyEngine engine;
   String _workRootDir;
   String get workRootDir => _workRootDir;
+  AppLocale _locale = AppLocale.zh;
   final CalibrationStore _calStore;
   final String _sampleDataDir;
+  final String _demoSampleDir;
+  final String _extraDataDir;
+  bool _exportingComparison = false;
 
   String _modelDir;
   List<CalibrationProfile> _profiles = [CalibrationProfile.uncalibrated];
@@ -188,6 +199,9 @@ class WorkbenchController extends ChangeNotifier {
   bool _disposed = false;
 
   // Getters
+  AppLocale get locale => _locale;
+  bool get isZh => _locale == AppLocale.zh;
+  bool get exportingComparison => _exportingComparison;
   String get modelDir => _modelDir;
   String get sampleDataDir => _sampleDataDir;
   List<CalibrationProfile> get profiles => List.unmodifiable(_profiles);
@@ -222,11 +236,11 @@ class WorkbenchController extends ChangeNotifier {
       currentInputPath != null && isClipRendering(currentInputPath!);
   String get busyMessage => _busyMessage;
   double get renderProgress => _renderProgress;
-  String get renderStageLabel => _renderStageLabel;
+  String get renderStageLabel => translateBackendStageLabel(_renderStageLabel, isZh);
   int get renderStepIndex => _renderStepIndex;
   int get renderTotalSteps => _renderTotalSteps;
   bool get renderCancelling => _renderCancelling;
-  String get errorMessage => _errorMessage;
+  String get errorMessage => translateBackendError(_errorMessage, isZh);
   bool get isProMode => workspaceTab == WorkspaceTab.proPipeline;
   int get proNodeScrollSeq => _proNodeScrollSeq;
   int get recommendedReconMode => _reconNameToInt(triage?.pipelinePlan.reconMode ?? 'none');
@@ -309,7 +323,9 @@ class WorkbenchController extends ChangeNotifier {
   Future<void> importFolderTree(String dirPath, {bool autoSelectFirst = true}) async {
     final tree = MediaTreeNode.scanDirectory(dirPath);
     if (tree == null) {
-      _errorMessage = '所选文件夹下未发现支持的显微视频或图像：$dirPath';
+      _errorMessage = isZh
+          ? '所选文件夹下未发现支持的显微视频或图像：$dirPath'
+          : 'No supported microscopy videos or images found in: $dirPath';
       notifyListeners();
       return;
     }
@@ -439,49 +455,149 @@ class WorkbenchController extends ChangeNotifier {
 
   List<String> get activeOrderedStepLabels {
     final steps = <String>[];
-    if (stage1AutoCrop) steps.add('裁去手机目镜黑圈');
-    switch (stage2ReconMode) {
-      case 1:
-        steps.add('活体画面相位防抖稳像');
-      case 2:
-        steps.add(stackFusionMode == 1 ? '扫焦合成全焦面静态大图 (深度引导融合)' : '扫焦合成全焦面静态大图 (多尺度极大值)');
-      case 3:
-        steps.add('去闪烁防漂移延时浓缩');
+    if (isZh) {
+      if (stage1AutoCrop) steps.add('裁去手机目镜黑圈');
+      switch (stage2ReconMode) {
+        case 1:
+          steps.add('活体画面相位防抖稳像');
+        case 2:
+          steps.add(stackFusionMode == 1 ? '扫焦合成全焦面静态大图 (深度引导融合)' : '扫焦合成全焦面静态大图 (多尺度极大值)');
+        case 3:
+          steps.add('去闪烁防漂移延时浓缩');
+      }
+      if (stage3aEnableIsp) {
+        steps.add(ispParams.useCustomParams
+            ? 'Micro-ISP 显微调色 (${ispPresetLabel(enhancePreset, zh: true)} + 自定义微调)'
+            : '显微画质显影 (${ispPresetLabel(enhancePreset, zh: true)})');
+      }
+      if (stage3bEnableAi) {
+        steps.add('原始色度 V5 物种识别与统计');
+      }
+      if (_activeProfile.isCalibrated) {
+        steps.add('叠加真实微米比例尺 (${_activeProfile.displayName(true)})');
+      }
+      if (steps.isEmpty) steps.add('直通导出原始画面');
+    } else {
+      if (stage1AutoCrop) steps.add('Auto-crop eyepiece black border');
+      switch (stage2ReconMode) {
+        case 1:
+          steps.add('Phase-correlation video stabilization');
+        case 2:
+          steps.add(stackFusionMode == 1
+              ? 'Z-sweep all-in-focus stack (Depth-Map Guided)'
+              : 'Z-sweep all-in-focus stack (Multi-Scale PMax)');
+        case 3:
+          steps.add('Deflickered & drift-stabilized time-lapse');
+      }
+      if (stage3aEnableIsp) {
+        steps.add(ispParams.useCustomParams
+            ? 'Micro-ISP grading (${ispPresetLabel(enhancePreset, zh: false)} + custom)'
+            : 'Micro-ISP grading (${ispPresetLabel(enhancePreset, zh: false)})');
+      }
+      if (stage3bEnableAi) {
+        steps.add('Natural-color AI specimen tracking');
+      }
+      if (_activeProfile.isCalibrated) {
+        steps.add('Overlay calibrated um scale bar (${_activeProfile.displayName(false)})');
+      }
+      if (steps.isEmpty) steps.add('Pass-through original export');
     }
-    if (stage3aEnableIsp) {
-      steps.add(ispParams.useCustomParams
-          ? 'Micro-ISP 显微调色 (${ispPresetLabelZh(enhancePreset)} + 自定义微调)'
-          : '显微画质显影 (${ispPresetLabelZh(enhancePreset)})');
-    }
-    if (stage3bEnableAi) {
-      steps.add('原始色度 V5 物种识别与统计');
-    }
-    if (_activeProfile.isCalibrated) {
-      steps.add('叠加真实微米比例尺 (${_activeProfile.name})');
-    }
-    if (steps.isEmpty) steps.add('直通导出原始画面');
     return steps;
   }
 
-  static String ispPresetLabelZh(int preset) {
+  static String ispPresetLabelZh(int preset) => ispPresetLabel(preset, zh: true);
+
+  static String ispPresetLabel(int preset, {required bool zh}) {
+    if (zh) {
+      switch (preset) {
+        case 2:
+          return '伪相衬浮雕';
+        case 3:
+          return '暗场护黑降噪';
+        case 4:
+          return '莱因伯格暗场';
+        case 5:
+          return '荧光绿增强';
+        default:
+          return '明场平场与白平衡';
+      }
+    }
     switch (preset) {
       case 2:
-        return '伪相衬浮雕';
+        return 'Pseudo-Phase Relief';
       case 3:
-        return '暗场护黑降噪';
+        return 'Darkfield Denoise';
       case 4:
-        return '莱因伯格暗场';
+        return 'Virtual Rheinberg';
       case 5:
-        return '荧光绿增强';
+        return 'Virtual GFP';
       default:
-        return '明场平场与白平衡';
+        return 'Brightfield Flat-Field & AWB';
     }
   }
 
   String resolveSamplePath(String relPath) {
-    if (_sampleDataDir.isEmpty) return '';
-    final full = p.normalize(p.join(_sampleDataDir, relPath));
-    return File(full).existsSync() || Directory(full).existsSync() ? full : '';
+    if (relPath.isEmpty) return '';
+    for (final base in [_demoSampleDir, _sampleDataDir, _extraDataDir]) {
+      if (base.isEmpty) continue;
+      final full = p.normalize(p.join(base, relPath));
+      if (File(full).existsSync() || Directory(full).existsSync()) return full;
+    }
+    return '';
+  }
+
+  String resolvePlaybookSamplePath(MicroPlaybook pb) {
+    if (pb.demoRelPath.isNotEmpty) {
+      final demo = resolveSamplePath(pb.demoRelPath);
+      if (demo.isNotEmpty) return demo;
+    }
+    return resolveSamplePath(pb.sampleRelPath);
+  }
+
+  void setLocale(AppLocale next) {
+    if (_locale == next) return;
+    _locale = next;
+    saveAppLocalePreference(_workRootDir, _locale);
+    notifyListeners();
+  }
+
+  void toggleLocale() {
+    setLocale(_locale == AppLocale.zh ? AppLocale.en : AppLocale.zh);
+  }
+
+  Future<bool> exportSideBySideComparison(String outputPath) async {
+    final out = lastOutput;
+    final inPath = currentInputPath ?? '';
+    if (out == null || !out.ok || inPath.isEmpty || _exportingComparison) return false;
+
+    final String before = !out.isVideoOutput &&
+            out.beforePreviewPath.isNotEmpty &&
+            File(out.beforePreviewPath).existsSync()
+        ? out.beforePreviewPath
+        : (Directory(inPath).existsSync() && originalPlayableVideoPath.isNotEmpty
+            ? originalPlayableVideoPath
+            : inPath);
+    final String after = out.primaryOutputPath;
+    if (!File(after).existsSync()) return false;
+
+    final rightLbl = !out.isVideoOutput && stage2ReconMode == 2
+        ? 'OpenScopy Focus Stack'
+        : 'OpenScopy Enhanced';
+
+    _exportingComparison = true;
+    notifyListeners();
+    try {
+      return await engine.exportSideBySide(
+        beforePath: before,
+        afterPath: after,
+        outputPath: outputPath,
+        leftLabel: !out.isVideoOutput && stage2ReconMode == 2 ? 'Best Single Frame' : 'Original',
+        rightLabel: rightLbl,
+      );
+    } finally {
+      _exportingComparison = false;
+      if (!_disposed) notifyListeners();
+    }
   }
 
   void toggleMediaBin() {
@@ -684,7 +800,7 @@ class WorkbenchController extends ChangeNotifier {
     if (knownUm <= 0.0 || px <= 1e-3) return null;
     final profile = CalibrationProfile(
       id: 'cal_${DateTime.now().millisecondsSinceEpoch}',
-      name: name.trim().isEmpty ? '画布拉线标定' : name.trim(),
+      name: name.trim().isEmpty ? (isZh ? '画布拉线标定' : 'Ruler Calibration') : name.trim(),
       objectiveLabel: objectiveLabel.trim(),
       illuminationLabel: illuminationLabel.trim(),
       umPerPixel: knownUm / px,
@@ -790,7 +906,8 @@ class WorkbenchController extends ChangeNotifier {
       if (myToken != _selectionToken) return;
 
       if (!rep.ok) {
-        _errorMessage = rep.error.isEmpty ? '素材体检失败' : rep.error;
+        _errorMessage =
+            rep.error.isEmpty ? (isZh ? '素材体检失败' : 'Media triage failed') : rep.error;
       } else {
         _applyPlanFromReport(rep);
         displayMode = originalPlayableVideoPath.isNotEmpty
@@ -799,7 +916,7 @@ class WorkbenchController extends ChangeNotifier {
       }
     } catch (e) {
       if (myToken == _selectionToken && !_disposed) {
-        _errorMessage = '后台引导分析异常：$e';
+        _errorMessage = isZh ? '后台引导分析异常：$e' : 'Background triage error: $e';
       }
     } finally {
       _triageInFlight = null;
@@ -1078,7 +1195,9 @@ class WorkbenchController extends ChangeNotifier {
     final clip = activeClip;
     if (clip == null || _renderingClipPath != null) return;
     if (stage3bEnableAi && _effectiveModelDir.isEmpty) {
-      _errorMessage = '已勾选 V5 物种识别，但未找到本地模型包目录（models/v5_acc_1024）';
+      _errorMessage = isZh
+          ? '已勾选 V5 物种识别，但未找到本地模型包目录（models/v5_acc_1024）'
+          : 'AI recognition is enabled, but no local ONNX model package directory is configured.';
       notifyListeners();
       return;
     }
@@ -1087,7 +1206,9 @@ class WorkbenchController extends ChangeNotifier {
     final runEnableIsp = stage3aEnableIsp;
     final runIspParams = ispParams;
     _renderingClipPath = targetPath;
-    _busyMessage = '正在按序运行管线：${activeOrderedStepLabels.join(" → ")}';
+    _busyMessage = isZh
+        ? '正在按序运行管线：${activeOrderedStepLabels.join(" → ")}'
+        : 'Running pipeline: ${activeOrderedStepLabels.join(" -> ")}';
     _renderProgress = 0.0;
     _renderStepIndex = 0;
     _renderTotalSteps = activeOrderedStepLabels.length;
@@ -1147,7 +1268,8 @@ class WorkbenchController extends ChangeNotifier {
       if (res.cancelled) {
         _errorMessage = '';
       } else if (!res.ok) {
-        _errorMessage = res.error.isEmpty ? '管线运行失败' : res.error;
+        _errorMessage =
+            res.error.isEmpty ? (isZh ? '管线运行失败' : 'Pipeline execution failed') : res.error;
       } else {
         clip.pipelineOutput = res;
         clip.instantPreview = null;
@@ -1167,7 +1289,9 @@ class WorkbenchController extends ChangeNotifier {
         }
       }
     } catch (e) {
-      if (!_disposed && !_renderCancelling) _errorMessage = '管线执行异常：$e';
+      if (!_disposed && !_renderCancelling) {
+        _errorMessage = isZh ? '管线执行异常：$e' : 'Pipeline execution error: $e';
+      }
     } finally {
       _renderingClipPath = null;
       _busyMessage = '';

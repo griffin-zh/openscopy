@@ -132,3 +132,19 @@ if(EXISTS "${OPENSCOPY_NATIVE_DIR}/openscopy_c_api.dll")
     DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
     COMPONENT Runtime)
 endif()
+
+# Bundle Apache-2.0 legal notices and copyright-free procedural demo samples (never models/ or Reddit data/).
+set(OPENSCOPY_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../..")
+foreach(_legal_file LICENSE NOTICE README.md README_ZH.md)
+  if(EXISTS "${OPENSCOPY_REPO_ROOT}/${_legal_file}")
+    install(FILES "${OPENSCOPY_REPO_ROOT}/${_legal_file}"
+      DESTINATION "${CMAKE_INSTALL_PREFIX}"
+      COMPONENT Runtime)
+  endif()
+endforeach()
+if(EXISTS "${OPENSCOPY_REPO_ROOT}/samples")
+  install(DIRECTORY "${OPENSCOPY_REPO_ROOT}/samples"
+    DESTINATION "${CMAKE_INSTALL_PREFIX}"
+    COMPONENT Runtime
+    FILES_MATCHING PATTERN "*.mp4" PATTERN "*.png" PATTERN "*.md")
+endif()

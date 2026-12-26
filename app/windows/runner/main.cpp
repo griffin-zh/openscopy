@@ -54,10 +54,41 @@ bool TryRedirectProcessTempTo(const std::wstring& candidate_tmp) {
 // Redirects TMP/TEMP before Dart VM startup when inherited temp is blocked (e.g. Low-IL repo dir),
 // preventing Directory.systemTemp / media_kit playlist temp creation from failing with errno=5.
 void EnsureWritableProcessTempDir() {
+  wchar_t work_buf[MAX_PATH] = {};
+  DWORD work_len = ::GetEnvironmentVariableW(L"OPENSCOPY_WORK_ROOT", work_buf, MAX_PATH);
+  if (work_len > 0 && work_len < MAX_PATH) {
+    const std::wstring work_root(work_buf, work_len);
+    ::CreateDirectoryW(work_root.c_str(), nullptr);
+    if (TryRedirectProcessTempTo(work_root + L"\\tmp")) {
+      return;
+    }
+  }
+
   wchar_t tmp_buf[MAX_PATH] = {};
   DWORD len = ::GetTempPathW(MAX_PATH, tmp_buf);
   if (len > 0 && len < MAX_PATH && CanWriteToDirectory(std::wstring(tmp_buf, len))) {
     return;
+  }
+
+  wchar_t local_buf[MAX_PATH] = {};
+  DWORD local_len = ::GetEnvironmentVariableW(L"LOCALAPPDATA", local_buf, MAX_PATH);
+  if (local_len > 0 && local_len < MAX_PATH) {
+    const std::wstring app_root = std::wstring(local_buf, local_len) + L"\\OpenScopyStudio";
+    ::CreateDirectoryW(app_root.c_str(), nullptr);
+    if (TryRedirectProcessTempTo(app_root + L"\\tmp")) {
+      return;
+    }
+  }
+
+  wchar_t profile_buf[MAX_PATH] = {};
+  DWORD prof_len = ::GetEnvironmentVariableW(L"USERPROFILE", profile_buf, MAX_PATH);
+  if (prof_len > 0 && prof_len < MAX_PATH) {
+    const std::wstring low_root =
+        std::wstring(profile_buf, prof_len) + L"\\AppData\\LocalLow\\OpenScopyStudio";
+    ::CreateDirectoryW(low_root.c_str(), nullptr);
+    if (TryRedirectProcessTempTo(low_root + L"\\tmp")) {
+      return;
+    }
   }
 
   wchar_t exe_buf[MAX_PATH] = {};
@@ -69,19 +100,8 @@ void EnsureWritableProcessTempDir() {
       exe_dir.resize(slash);
       const std::wstring ws_dir = exe_dir + L"\\workspace";
       ::CreateDirectoryW(ws_dir.c_str(), nullptr);
-      if (TryRedirectProcessTempTo(ws_dir + L"\\tmp")) {
-        return;
-      }
+      TryRedirectProcessTempTo(ws_dir + L"\\tmp");
     }
-  }
-
-  wchar_t profile_buf[MAX_PATH] = {};
-  DWORD prof_len = ::GetEnvironmentVariableW(L"USERPROFILE", profile_buf, MAX_PATH);
-  if (prof_len > 0 && prof_len < MAX_PATH) {
-    const std::wstring low_root =
-        std::wstring(profile_buf, prof_len) + L"\\AppData\\LocalLow\\OpenScopyStudio";
-    ::CreateDirectoryW(low_root.c_str(), nullptr);
-    TryRedirectProcessTempTo(low_root + L"\\tmp");
   }
 }
 

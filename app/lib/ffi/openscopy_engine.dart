@@ -340,6 +340,7 @@ class PipelineRunResult {
     this.eyepieceCropped = false,
     this.elapsedMs = 0.0,
     this.metricsSummaryZh = '',
+    this.metricsSummaryEn = '',
     this.aiResults = const AiRecognitionResults(),
     this.error = '',
   });
@@ -361,8 +362,18 @@ class PipelineRunResult {
   final bool eyepieceCropped;
   final double elapsedMs;
   final String metricsSummaryZh;
+  final String metricsSummaryEn;
   final AiRecognitionResults aiResults;
   final String error;
+
+  String metricsSummary(bool zh) {
+    if (zh) return metricsSummaryZh;
+    if (metricsSummaryEn.isNotEmpty) return metricsSummaryEn;
+    if (isVideoOutput) {
+      return 'Rendered $framesProcessed frames (${outputWidth}x$outputHeight)';
+    }
+    return 'Fused $framesProcessed keyframes · sharpness gain ${sharpnessGain.toStringAsFixed(2)}x';
+  }
 }
 
 class FrameIspPreview {
@@ -605,6 +616,18 @@ abstract class OpenScopyEngine {
     required double umPerPixel,
     required double zoomFactor,
     required int imageWidth,
+  });
+
+  Future<bool> exportSideBySide({
+    required String beforePath,
+    required String afterPath,
+    required String outputPath,
+    String leftLabel = 'Original',
+    String rightLabel = 'OpenScopy',
+    bool autoCropLeftEyepiece = false,
+    double extraUmPerPixel = 0.0,
+    String objectiveLabel = '',
+    String illuminationLabel = '',
   });
 }
 
@@ -1200,6 +1223,54 @@ class NativeOpenScopyEngine implements OpenScopyEngine {
       devicePref: devicePref,
     );
   }
+
+  @override
+  Future<bool> exportSideBySide({
+    required String beforePath,
+    required String afterPath,
+    required String outputPath,
+    String leftLabel = 'Original',
+    String rightLabel = 'OpenScopy',
+    bool autoCropLeftEyepiece = false,
+    double extraUmPerPixel = 0.0,
+    String objectiveLabel = '',
+    String illuminationLabel = '',
+  }) async {
+    if (!isAvailable) return false;
+    final libPath = _libraryPath;
+    return Isolate.run<bool>(() {
+      final b = _openBindings(libPath);
+      final lp = beforePath.toNativeUtf8();
+      final rp = afterPath.toNativeUtf8();
+      final op = outputPath.toNativeUtf8();
+      final ll = leftLabel.toNativeUtf8();
+      final rl = rightLabel.toNativeUtf8();
+      final obj = objectiveLabel.isEmpty ? nullptr : objectiveLabel.toNativeUtf8();
+      final ill = illuminationLabel.isEmpty ? nullptr : illuminationLabel.toNativeUtf8();
+      try {
+        final rc = b.exportSideBySide(
+          lp,
+          rp,
+          op,
+          ll,
+          rl,
+          autoCropLeftEyepiece ? 1 : 0,
+          extraUmPerPixel,
+          obj,
+          ill,
+        );
+        return rc == 0 && File(outputPath).existsSync();
+      } finally {
+        if (ill != nullptr) calloc.free(ill);
+        if (obj != nullptr) calloc.free(obj);
+        calloc.free(rl);
+        calloc.free(ll);
+        calloc.free(op);
+        calloc.free(rp);
+        calloc.free(lp);
+      }
+    });
+  }
 }
 
 // Persistent background Isolate owning one native os_live_video_session_t* so real-time
@@ -1570,6 +1641,7 @@ void _pipelineWorkerEntry(_PipelineWorkerArgs args) {
         eyepieceCropped: j['eyepiece_cropped'] as bool? ?? false,
         elapsedMs: (j['elapsed_ms'] as num?)?.toDouble() ?? 0.0,
         metricsSummaryZh: j['metrics_summary_zh'] as String? ?? '',
+        metricsSummaryEn: j['metrics_summary_en'] as String? ?? '',
         aiResults: aiRes,
       ));
     } finally {

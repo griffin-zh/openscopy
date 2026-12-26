@@ -10,7 +10,6 @@ import 'comparison_viewer.dart';
 
 enum _StillModalView { splitCompare, singleAfter, singleBefore }
 
-// Dedicated popup lightbox inspector for static image outputs (e.g. Focus Stacking from video).
 class StaticResultModal extends StatefulWidget {
   const StaticResultModal({
     super.key,
@@ -31,18 +30,42 @@ class _StaticResultModalState extends State<StaticResultModal> {
   String _savedNotice = '';
 
   Future<void> _saveImageAs(String srcPath) async {
+    final zh = widget.controller.isZh;
     final defaultName =
         'openscopy_stacked_${DateTime.now().millisecondsSinceEpoch}${p.extension(srcPath).isEmpty ? ".png" : p.extension(srcPath)}';
     final loc = await getSaveLocation(
       suggestedName: defaultName,
-      acceptedTypeGroups: const [
-        XTypeGroup(label: 'PNG 无损图像', extensions: ['png']),
+      acceptedTypeGroups: [
+        XTypeGroup(label: zh ? 'PNG 无损图像' : 'PNG Lossless Image', extensions: const ['png']),
       ],
     );
     if (loc == null || loc.path.isEmpty) return;
     await File(srcPath).copy(loc.path);
     if (mounted) {
-      setState(() => _savedNotice = '已保存至 ${loc.path}');
+      setState(() => _savedNotice = zh ? '已保存至 ${loc.path}' : 'Saved to ${loc.path}');
+    }
+  }
+
+  Future<void> _exportSideBySidePng() async {
+    final c = widget.controller;
+    final zh = c.isZh;
+    final loc = await getSaveLocation(
+      suggestedName: 'openscopy_compare_${DateTime.now().millisecondsSinceEpoch}.png',
+      acceptedTypeGroups: [
+        XTypeGroup(
+          label: zh ? 'PNG 左右对比图' : 'PNG Side-by-Side Comparison',
+          extensions: const ['png'],
+        ),
+      ],
+    );
+    if (loc == null || loc.path.isEmpty) return;
+    final ok = await c.exportSideBySideComparison(loc.path);
+    if (mounted) {
+      setState(() {
+        _savedNotice = ok
+            ? (zh ? '对比图已导出至 ${loc.path}' : 'Exported side-by-side PNG to ${loc.path}')
+            : (zh ? '对比图导出失败' : 'Failed to export side-by-side PNG');
+      });
     }
   }
 
@@ -59,6 +82,7 @@ class _StaticResultModalState extends State<StaticResultModal> {
   @override
   Widget build(BuildContext context) {
     final c = widget.controller;
+    final zh = c.isZh;
     final out = c.lastOutput;
     if (out == null || !out.ok || out.isVideoOutput) return const SizedBox.shrink();
 
@@ -68,7 +92,9 @@ class _StaticResultModalState extends State<StaticResultModal> {
         : (c.triage?.previewRawPath ?? '');
     final hasBefore = beforePath.isNotEmpty && File(beforePath).existsSync();
     final aiRes = out.aiResults;
-    final boxes = c.showAiOverlay ? aiRes.boxesAtMs(0, isStaticImage: true) : const <DetectionBox>[];
+    final clsCounts = aiRes.classCounts(zh);
+    final boxes =
+        c.showAiOverlay ? aiRes.boxesAtMs(0, isStaticImage: true) : const <DetectionBox>[];
     final isFocusStack = c.stage2ReconMode == 2 || out.sharpnessGain > 1.05;
 
     return Material(
@@ -91,7 +117,6 @@ class _StaticResultModalState extends State<StaticResultModal> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  // 1. Header bar
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
                     decoration: const BoxDecoration(
@@ -108,7 +133,9 @@ class _StaticResultModalState extends State<StaticResultModal> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                isFocusStack ? '全焦面焦点堆叠成片已生成' : '静态显微增强成片已生成',
+                                isFocusStack
+                                    ? (zh ? '全焦面焦点堆叠成片已生成' : 'All-in-Focus Stacked Still Ready')
+                                    : (zh ? '静态显微增强成片已生成' : 'Enhanced Microscopy Still Ready'),
                                 style: const TextStyle(
                                   fontSize: 14.5,
                                   fontWeight: FontWeight.w700,
@@ -117,8 +144,8 @@ class _StaticResultModalState extends State<StaticResultModal> {
                               ),
                               const SizedBox(height: 2),
                               Text(
-                                '${out.metricsSummaryZh}'
-                                '${aiRes.classCountsZh.isNotEmpty ? " · AI检出: ${aiRes.classCountsZh.entries.map((e) => "${e.key}×${e.value}").join(" / ")}" : ""}',
+                                '${out.metricsSummary(zh)}'
+                                '${clsCounts.isNotEmpty ? (zh ? " · AI检出: " : " · AI: ") + clsCounts.entries.map((e) => "${e.key}x${e.value}").join(" / ") : ""}',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
@@ -134,19 +161,26 @@ class _StaticResultModalState extends State<StaticResultModal> {
                               ButtonSegment(
                                 value: _StillModalView.splitCompare,
                                 label: Text(
-                                  isFocusStack ? '滑动对比 (最佳单帧 vs 全焦面)' : '滑动对比 (原图 vs 成片)',
+                                  isFocusStack
+                                      ? (zh ? '滑动对比 (最佳单帧 vs 全焦面)' : 'Split Wipe')
+                                      : (zh ? '滑动对比 (原图 vs 成片)' : 'Split Wipe'),
                                   style: const TextStyle(fontSize: 12),
                                 ),
                               ),
-                            const ButtonSegment(
+                            ButtonSegment(
                               value: _StillModalView.singleAfter,
-                              label: Text('仅看成片', style: TextStyle(fontSize: 12)),
+                              label: Text(
+                                zh ? '仅看成片' : 'Result',
+                                style: const TextStyle(fontSize: 12),
+                              ),
                             ),
                             if (hasBefore)
                               ButtonSegment(
                                 value: _StillModalView.singleBefore,
                                 label: Text(
-                                  isFocusStack ? '最佳单帧' : '原图',
+                                  isFocusStack
+                                      ? (zh ? '最佳单帧' : 'Best Frame')
+                                      : (zh ? '原图' : 'Original'),
                                   style: const TextStyle(fontSize: 12),
                                 ),
                               ),
@@ -154,18 +188,24 @@ class _StaticResultModalState extends State<StaticResultModal> {
                           selected: {hasBefore ? _view : _StillModalView.singleAfter},
                           onSelectionChanged: (s) => setState(() => _view = s.first),
                         ),
-                        const SizedBox(width: 10),
+                        const SizedBox(width: 8),
                         FilterChip(
                           selected: c.rulerActive,
-                          label: const Text('画布标尺', style: TextStyle(fontSize: 12)),
+                          label: Text(
+                            zh ? '画布标尺' : 'Ruler',
+                            style: const TextStyle(fontSize: 12),
+                          ),
                           visualDensity: VisualDensity.compact,
                           onSelected: (_) => c.toggleRulerTool(),
                         ),
-                        if (aiRes.classCountsZh.isNotEmpty) ...[
+                        if (clsCounts.isNotEmpty) ...[
                           const SizedBox(width: 6),
                           FilterChip(
                             selected: c.showAiOverlay,
-                            label: const Text('AI标框', style: TextStyle(fontSize: 12)),
+                            label: Text(
+                              zh ? 'AI标框' : 'AI Boxes',
+                              style: const TextStyle(fontSize: 12),
+                            ),
                             visualDensity: VisualDensity.compact,
                             onSelected: (_) => c.toggleAiOverlay(),
                           ),
@@ -173,7 +213,7 @@ class _StaticResultModalState extends State<StaticResultModal> {
                         const SizedBox(width: 10),
                         IconButton(
                           key: const Key('btn_close_static_modal'),
-                          tooltip: '关闭返回工作台',
+                          tooltip: zh ? '关闭返回工作台' : 'Close back to workbench',
                           onPressed: c.dismissStaticResultModal,
                           icon: const Icon(Icons.close, size: 20),
                         ),
@@ -181,7 +221,6 @@ class _StaticResultModalState extends State<StaticResultModal> {
                     ),
                   ),
 
-                  // 2. Main Still Inspection Canvas
                   Expanded(
                     child: Container(
                       color: const Color(0xFF07090D),
@@ -194,6 +233,7 @@ class _StaticResultModalState extends State<StaticResultModal> {
                             hasBefore: hasBefore,
                             isFocusStack: isFocusStack,
                             rulerActive: c.rulerActive,
+                            zh: zh,
                           ),
                           if (boxes.isNotEmpty)
                             IgnorePointer(
@@ -202,6 +242,7 @@ class _StaticResultModalState extends State<StaticResultModal> {
                                   boxes: boxes,
                                   mediaWidth: out.outputWidth,
                                   mediaHeight: out.outputHeight,
+                                  zh: zh,
                                 ),
                               ),
                             ),
@@ -215,7 +256,6 @@ class _StaticResultModalState extends State<StaticResultModal> {
                     ),
                   ),
 
-                  // 3. Footer actions
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                     decoration: const BoxDecoration(
@@ -229,7 +269,9 @@ class _StaticResultModalState extends State<StaticResultModal> {
                           child: Text(
                             _savedNotice.isNotEmpty
                                 ? _savedNotice
-                                : '滚轮可 1×–8× 放大查看微观细节；拖动画面分隔线可对比单帧失焦区域与全焦面合成效果',
+                                : (zh
+                                    ? '滚轮可 1×–8× 放大查看微观细节；拖动画面分隔线可对比单帧失焦区域与全焦面合成效果'
+                                    : 'Scroll 1x-8x to zoom into fine micro-details; drag the split divider to compare out-of-focus planes.'),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
@@ -240,19 +282,28 @@ class _StaticResultModalState extends State<StaticResultModal> {
                             ),
                           ),
                         ),
-                        const SizedBox(width: 12),
+                        const SizedBox(width: 10),
                         OutlinedButton.icon(
                           onPressed: () => _openExternally(File(afterPath).parent.path),
                           icon: const Icon(Icons.folder_open, size: 15),
-                          label: const Text('打开输出目录', style: TextStyle(fontSize: 12)),
+                          label: Text(
+                            zh ? '打开输出目录' : 'Open Folder',
+                            style: const TextStyle(fontSize: 12),
+                          ),
                         ),
                         const SizedBox(width: 8),
-                        OutlinedButton.icon(
-                          onPressed: () => _openExternally(afterPath),
-                          icon: const Icon(Icons.open_in_new, size: 15),
-                          label: const Text('系统看图打开', style: TextStyle(fontSize: 12)),
-                        ),
-                        const SizedBox(width: 8),
+                        if (hasBefore) ...[
+                          OutlinedButton.icon(
+                            key: const Key('btn_export_sbs_png'),
+                            onPressed: c.exportingComparison ? null : _exportSideBySidePng,
+                            icon: const Icon(Icons.compare, size: 15),
+                            label: Text(
+                              zh ? '导出左右对比图...' : 'Export Side-by-Side PNG...',
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                        ],
                         FilledButton.icon(
                           key: const Key('btn_save_static_png'),
                           onPressed: () => _saveImageAs(afterPath),
@@ -261,7 +312,10 @@ class _StaticResultModalState extends State<StaticResultModal> {
                             foregroundColor: Colors.white,
                           ),
                           icon: const Icon(Icons.save_alt, size: 16),
-                          label: const Text('另存为无损 PNG...', style: TextStyle(fontSize: 12.5)),
+                          label: Text(
+                            zh ? '另存为无损 PNG...' : 'Save Lossless PNG...',
+                            style: const TextStyle(fontSize: 12.5),
+                          ),
                         ),
                       ],
                     ),
@@ -281,6 +335,7 @@ class _StaticResultModalState extends State<StaticResultModal> {
     required bool hasBefore,
     required bool isFocusStack,
     required bool rulerActive,
+    required bool zh,
   }) {
     Widget img(String path) => Image.file(
           File(path),
@@ -319,13 +374,19 @@ class _StaticResultModalState extends State<StaticResultModal> {
                 Positioned(
                   left: 14,
                   top: 14,
-                  child: StageCornerTag(isFocusStack ? 'A · 最佳单帧（仅局部清晰）' : 'A · 处理前原图'),
+                  child: StageCornerTag(
+                    isFocusStack
+                        ? (zh ? 'A · 最佳单帧（仅局部清晰）' : 'A · Best Single Frame (Shallow DOF)')
+                        : (zh ? 'A · 处理前原图' : 'A · Original'),
+                  ),
                 ),
                 Positioned(
                   right: 14,
                   top: 14,
                   child: StageCornerTag(
-                    isFocusStack ? 'B · 全焦面堆叠成片' : 'B · 显微增强成片',
+                    isFocusStack
+                        ? (zh ? 'B · 全焦面堆叠成片' : 'B · All-in-Focus Stacked Result')
+                        : (zh ? 'B · 显微增强成片' : 'B · OpenScopy Enhanced'),
                     accent: true,
                   ),
                 ),
