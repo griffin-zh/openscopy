@@ -505,7 +505,7 @@ class _ProCameraRawPanelState extends State<ProCameraRawPanel> {
                     key: const Key('pro_section_03'),
                     highlighted: c.activeProNode == ProPipelineNode.microIsp,
                     title: '03 · Micro-ISP 显微调色（类 Camera Raw）',
-                    trailing: '播放实时预览',
+                    trailing: '6 阶显影',
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -556,7 +556,10 @@ class _ProCameraRawPanelState extends State<ProCameraRawPanel> {
                                 style: TextStyle(fontSize: 12), overflow: TextOverflow.ellipsis),
                           ),
                         ],
-                        onChanged: (v) => c.updateInstantIspConfig(preset: v ?? 1),
+                        onChanged: (v) => c.updateInstantIspConfig(
+                          preset: v ?? 1,
+                          switchToFrameCompare: liveColorSwitchToFrame,
+                        ),
                       ),
                       const SizedBox(height: 10),
 
@@ -570,8 +573,13 @@ class _ProCameraRawPanelState extends State<ProCameraRawPanel> {
                         min: 0.0,
                         max: 1.0,
                         onDoubleTapReset: () => c.updateCameraRawParams(
-                            p.copyWith(lscStrength: defaults.lscStrength)),
-                        onChanged: (v) => c.updateCameraRawParams(p.copyWith(lscStrength: v)),
+                          p.copyWith(lscStrength: defaults.lscStrength),
+                          switchToFrameCompare: liveColorSwitchToFrame,
+                        ),
+                        onChanged: (v) => c.updateCameraRawParams(
+                          p.copyWith(lscStrength: v),
+                          switchToFrameCompare: liveColorSwitchToFrame,
+                        ),
                       ),
                       _CameraRawSlider(
                         sliderKey: const Key('slider_cac'),
@@ -581,21 +589,28 @@ class _ProCameraRawPanelState extends State<ProCameraRawPanel> {
                         min: 0.0,
                         max: 1.0,
                         onDoubleTapReset: () => c.updateCameraRawParams(
-                            p.copyWith(cacFringeStrength: defaults.cacFringeStrength)),
-                        onChanged: (v) =>
-                            c.updateCameraRawParams(p.copyWith(cacFringeStrength: v)),
+                          p.copyWith(cacFringeStrength: defaults.cacFringeStrength),
+                          switchToFrameCompare: liveColorSwitchToFrame,
+                        ),
+                        onChanged: (v) => c.updateCameraRawParams(
+                          p.copyWith(cacFringeStrength: v),
+                          switchToFrameCompare: liveColorSwitchToFrame,
+                        ),
                       ),
                       SwitchListTile(
                         dense: true,
                         contentPadding: EdgeInsets.zero,
                         title: const Text('传感器坏点与热噪抑制', style: TextStyle(fontSize: 12)),
                         value: p.enableDpc,
-                        onChanged: (v) => c.updateCameraRawParams(p.copyWith(enableDpc: v)),
+                        onChanged: (v) => c.updateCameraRawParams(
+                          p.copyWith(enableDpc: v),
+                          switchToFrameCompare: liveColorSwitchToFrame,
+                        ),
                       ),
                       const Divider(height: 14, color: Color(0xFF232B38)),
 
                       // Group 2: Light & White Balance
-                      const _GroupHeader('光影与白平衡 (曝光与冷暖 · 播放实时生效)'),
+                      const _GroupHeader('光影与白平衡 (曝光与冷暖)'),
                       SwitchListTile(
                         dense: true,
                         contentPadding: EdgeInsets.zero,
@@ -668,8 +683,13 @@ class _ProCameraRawPanelState extends State<ProCameraRawPanel> {
                         min: 0.0,
                         max: 0.85,
                         onDoubleTapReset: () => c.updateCameraRawParams(
-                            p.copyWith(ldciStrength: defaults.ldciStrength)),
-                        onChanged: (v) => c.updateCameraRawParams(p.copyWith(ldciStrength: v)),
+                          p.copyWith(ldciStrength: defaults.ldciStrength),
+                          switchToFrameCompare: liveColorSwitchToFrame,
+                        ),
+                        onChanged: (v) => c.updateCameraRawParams(
+                          p.copyWith(ldciStrength: v),
+                          switchToFrameCompare: liveColorSwitchToFrame,
+                        ),
                       ),
                       _CameraRawSlider(
                         sliderKey: const Key('slider_texture'),
@@ -679,32 +699,44 @@ class _ProCameraRawPanelState extends State<ProCameraRawPanel> {
                         min: 0.0,
                         max: 1.0,
                         onDoubleTapReset: () => c.updateCameraRawParams(
-                            p.copyWith(textureStrength: defaults.textureStrength)),
-                        onChanged: (v) => c.updateCameraRawParams(p.copyWith(textureStrength: v)),
+                          p.copyWith(textureStrength: defaults.textureStrength),
+                          switchToFrameCompare: liveColorSwitchToFrame,
+                        ),
+                        onChanged: (v) => c.updateCameraRawParams(
+                          p.copyWith(textureStrength: v),
+                          switchToFrameCompare: liveColorSwitchToFrame,
+                        ),
                       ),
                       SwitchListTile(
                         dense: true,
                         contentPadding: EdgeInsets.zero,
                         title: const Text('伪相衬浮雕立体感', style: TextStyle(fontSize: 12)),
                         value: p.enablePseudoPhase,
-                        onChanged: (v) =>
-                            c.updateCameraRawParams(p.copyWith(enablePseudoPhase: v)),
+                        onChanged: (v) => c.updateCameraRawParams(
+                          p.copyWith(enablePseudoPhase: v),
+                          switchToFrameCompare: liveColorSwitchToFrame,
+                        ),
                       ),
                       _CameraRawSlider(
+                        sliderKey: const Key('slider_luma_nr'),
                         label: '画面亮度降噪',
                         valueText: '${(p.lumaDenoiseStrength * 100).round()}%',
                         value: p.lumaDenoiseStrength,
                         min: 0.0,
                         max: 1.0,
                         onDoubleTapReset: () => c.updateCameraRawParams(
-                            p.copyWith(lumaDenoiseStrength: defaults.lumaDenoiseStrength)),
-                        onChanged: (v) =>
-                            c.updateCameraRawParams(p.copyWith(lumaDenoiseStrength: v)),
+                          p.copyWith(lumaDenoiseStrength: defaults.lumaDenoiseStrength),
+                          switchToFrameCompare: liveColorSwitchToFrame,
+                        ),
+                        onChanged: (v) => c.updateCameraRawParams(
+                          p.copyWith(lumaDenoiseStrength: v),
+                          switchToFrameCompare: liveColorSwitchToFrame,
+                        ),
                       ),
                       const Divider(height: 14, color: Color(0xFF232B38)),
 
                       // Group 4: Color & Darkfield
-                      const _GroupHeader('色彩与暗场黑位 (播放实时生效)'),
+                      const _GroupHeader('色彩与暗场黑位'),
                       _CameraRawSlider(
                         sliderKey: const Key('slider_saturation'),
                         label: '色彩饱和度',
@@ -723,15 +755,20 @@ class _ProCameraRawPanelState extends State<ProCameraRawPanel> {
                         ),
                       ),
                       _CameraRawSlider(
+                        sliderKey: const Key('slider_chroma_nr'),
                         label: '彩噪抑制',
                         valueText: '${(p.chromaDenoiseStrength * 100).round()}%',
                         value: p.chromaDenoiseStrength,
                         min: 0.0,
                         max: 1.0,
                         onDoubleTapReset: () => c.updateCameraRawParams(
-                            p.copyWith(chromaDenoiseStrength: defaults.chromaDenoiseStrength)),
-                        onChanged: (v) =>
-                            c.updateCameraRawParams(p.copyWith(chromaDenoiseStrength: v)),
+                          p.copyWith(chromaDenoiseStrength: defaults.chromaDenoiseStrength),
+                          switchToFrameCompare: liveColorSwitchToFrame,
+                        ),
+                        onChanged: (v) => c.updateCameraRawParams(
+                          p.copyWith(chromaDenoiseStrength: v),
+                          switchToFrameCompare: liveColorSwitchToFrame,
+                        ),
                       ),
                       _CameraRawSlider(
                         label: '暗场黑位压制 (去背景灰雾)',

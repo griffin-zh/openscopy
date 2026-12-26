@@ -10,6 +10,7 @@ import '../models/calibration_profile.dart';
 import '../models/media_tree_node.dart';
 import '../models/triage_models.dart';
 import 'live_color_matrix.dart';
+import 'live_mpv_isp_shader.dart';
 
 enum WorkspaceTab { guided, proPipeline }
 
@@ -230,7 +231,7 @@ class WorkbenchController extends ChangeNotifier {
   int get proNodeScrollSeq => _proNodeScrollSeq;
   int get recommendedReconMode => _reconNameToInt(triage?.pipelinePlan.reconMode ?? 'none');
 
-  // Live GPU color filter for single-video playback (active in Pro Pipeline or after manual tuning).
+  // Live GPU color filter fallback for single-video playback (used when mpv GLSL shader is inactive).
   List<double>? get liveRawVideoColorMatrix {
     if (!isProMode && !ispParams.useCustomParams) return null;
     return buildLiveVideoColorMatrix(
@@ -240,11 +241,34 @@ class WorkbenchController extends ChangeNotifier {
     );
   }
 
-  // Delta color filter for already-rendered video when user adjusts sliders after rendering.
+  // Full 6-stage mpv GPU GLSL shader for real-time Micro-ISP video playback.
+  String? get liveRawMpvIspShader {
+    if (!isProMode && !ispParams.useCustomParams) return null;
+    return buildLiveMpvMicroIspShader(
+      enableIsp: stage3aEnableIsp,
+      params: ispParams,
+      diagnostics: triage?.diagnostics,
+    );
+  }
+
+  // Delta color filter fallback for already-rendered video when user adjusts sliders after rendering.
   List<double>? get liveEnhancedVideoDeltaMatrix {
     final clip = activeClip;
     if (!canDualCompareVideos || clip == null || clip.renderedIspParams == null) return null;
     return buildLiveVideoColorMatrix(
+      enableIsp: stage3aEnableIsp,
+      params: ispParams,
+      diagnostics: triage?.diagnostics,
+      renderedEnableIsp: clip.renderedEnableIsp,
+      renderedParams: clip.renderedIspParams,
+    );
+  }
+
+  // Delta mpv GPU GLSL shader for already-rendered video when user tweaks Micro-ISP after rendering.
+  String? get liveEnhancedMpvIspDeltaShader {
+    final clip = activeClip;
+    if (!canDualCompareVideos || clip == null || clip.renderedIspParams == null) return null;
+    return buildLiveMpvMicroIspShader(
       enableIsp: stage3aEnableIsp,
       params: ispParams,
       diagnostics: triage?.diagnostics,
@@ -958,7 +982,7 @@ class WorkbenchController extends ChangeNotifier {
     bool? autoCrop,
     bool? enableIsp,
     int? preset,
-    bool switchToFrameCompare = true,
+    bool switchToFrameCompare = false,
   }) async {
     if (autoCrop != null) stage1AutoCrop = autoCrop;
     if (enableIsp != null) stage3aEnableIsp = enableIsp;
@@ -980,7 +1004,7 @@ class WorkbenchController extends ChangeNotifier {
 
   Future<void> updateCameraRawParams(
     MicroIspParams next, {
-    bool switchToFrameCompare = true,
+    bool switchToFrameCompare = false,
   }) async {
     ispParams = next.copyWith(useCustomParams: true, preset: enhancePreset);
     enhanceGlobal3a = ispParams.global3aLock;

@@ -10,6 +10,7 @@ import 'package:openscopy_studio/models/calibration_profile.dart';
 import 'package:openscopy_studio/models/media_tree_node.dart';
 import 'package:openscopy_studio/models/triage_models.dart';
 import 'package:openscopy_studio/state/live_color_matrix.dart';
+import 'package:openscopy_studio/state/live_mpv_isp_shader.dart';
 import 'package:openscopy_studio/state/workbench_controller.dart';
 
 class _FakeLiveRecognizerSession implements LiveRecognizerSession {
@@ -507,7 +508,9 @@ void main() {
       controller.ispParams.copyWith(exposureEv: 0.35, wbTemperature: 0.25),
     );
     await tester.pumpAndSettle();
-    expect(engine.lastPreviewIspParams?.useCustomParams, isTrue);
+    expect(controller.displayMode, ViewportDisplayMode.videoPlayer);
+    expect(controller.ispParams.useCustomParams, isTrue);
+    expect(controller.liveRawMpvIspShader, isNotNull);
 
     await tester.tap(find.byKey(const Key('btn_pro_render_pipeline')));
     await tester.pumpAndSettle();
@@ -717,20 +720,50 @@ void main() {
     tester.widget<Slider>(wbSliderFinder).onChanged!(0.7);
     await tester.pumpAndSettle();
 
-    // Must remain in live videoPlayer mode (no forced jump to static frame) with live ColorFiltered active.
+    // Must remain in live videoPlayer mode without noisy extra emphasis labels.
     expect(controller.displayMode, ViewportDisplayMode.videoPlayer);
-    expect(find.text('视频实时调色预览（光影 / 白平衡生效中）'), findsOneWidget);
+    expect(find.text('原视频实时预览'), findsOneWidget);
+    expect(find.textContaining('光影 / 白平衡生效中'), findsNothing);
     final liveMat = controller.liveRawVideoColorMatrix!;
     expect(liveMat[0], greaterThan(liveMat[12]));
     expect(liveMat[6], greaterThan(1.2));
     final cf = tester.widget<ColorFiltered>(find.byKey(const Key('live_video_color_filter')));
     expect(cf.colorFilter, ColorFilter.matrix(liveMat));
 
-    // Bypassing Node 03 immediately removes live color filter while staying in videoPlayer mode.
+    // Adjusting Detail & Contrast, Optics, and Denoise must also stay in live playback (not split-compare)
+    // and update the real-time mpv GPU Micro-ISP shader.
+    final contrastFinder = find.byKey(const Key('slider_contrast'));
+    await tester.ensureVisible(contrastFinder);
+    await tester.pumpAndSettle();
+    tester.widget<Slider>(contrastFinder).onChanged!(0.72);
+    await tester.pumpAndSettle();
+
+    final textureFinder = find.byKey(const Key('slider_texture'));
+    await tester.ensureVisible(textureFinder);
+    await tester.pumpAndSettle();
+    tester.widget<Slider>(textureFinder).onChanged!(0.88);
+    await tester.pumpAndSettle();
+
+    expect(controller.displayMode, ViewportDisplayMode.videoPlayer);
+    final shaderSrc = controller.liveRawMpvIspShader;
+    expect(shaderSrc, isNotNull);
+    expect(shaderSrc!, contains('//!HOOK MAIN'));
+    expect(shaderSrc, contains('kLdciW = 0.72000'));
+    expect(shaderSrc, contains('kTexStr = 0.88000'));
+    expect(
+      buildLiveMpvMicroIspShader(
+        enableIsp: false,
+        params: const MicroIspParams(ldciStrength: 0.7, textureStrength: 0.8),
+      ),
+      isNull,
+    );
+
+    // Bypassing Node 03 immediately removes live color filter & shader while staying in videoPlayer mode.
     await tester.tap(find.byKey(const Key('btn_bypass_isp_node')));
     await tester.pumpAndSettle();
     expect(controller.displayMode, ViewportDisplayMode.videoPlayer);
     expect(controller.liveRawVideoColorMatrix, isNull);
+    expect(controller.liveRawMpvIspShader, isNull);
     expect(find.text('原视频实时预览'), findsOneWidget);
   });
 

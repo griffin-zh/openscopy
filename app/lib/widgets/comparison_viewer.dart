@@ -49,6 +49,15 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
   bool _reopenPending = false;
   bool _disposed = false;
 
+  Timer? _shaderDebounce;
+  bool _shaderSyncInFlight = false;
+  bool _shaderSyncPending = false;
+  String? _lastRawShaderSrc;
+  String? _lastEnhShaderSrc;
+  bool _rawShaderApplied = false;
+  bool _enhShaderApplied = false;
+  int _shaderSlot = 0;
+
   bool _playing = false;
   Duration _rawPos = Duration.zero;
   Duration _rawDur = Duration.zero;
@@ -145,6 +154,7 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
 
     final rawTarget = widget.controller.originalPlayableVideoPath;
     final enhTarget = widget.controller.enhancedPlayableVideoPath;
+    _scheduleLiveShaderSync();
     if (rawTarget == _loadedRawPath && enhTarget == _loadedEnhPath) return;
 
     if (_playerError.isNotEmpty && mounted) {
@@ -236,10 +246,86 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
     enhPl?.dispose();
   }
 
+  void _scheduleLiveShaderSync() {
+    if (_disposed || _rawPlayer == null || _enhPlayer == null) return;
+    _shaderDebounce?.cancel();
+    _shaderDebounce = Timer(const Duration(milliseconds: 40), () {
+      if (_disposed) return;
+      _shaderSyncPending = true;
+      if (!_shaderSyncInFlight) {
+        unawaited(_drainLiveShaderQueue());
+      }
+    });
+  }
+
+  Future<void> _drainLiveShaderQueue() async {
+    _shaderSyncInFlight = true;
+    try {
+      while (_shaderSyncPending && !_disposed) {
+        _shaderSyncPending = false;
+        final rawPl = _rawPlayer;
+        final enhPl = _enhPlayer;
+        if (rawPl == null || enhPl == null) break;
+        final c = widget.controller;
+        final dual = c.canDualCompareVideos;
+        final wantRawSrc = dual ? null : c.liveRawMpvIspShader;
+        final wantEnhSrc = dual ? c.liveEnhancedMpvIspDeltaShader : null;
+
+        if (wantRawSrc != _lastRawShaderSrc) {
+          final ok = await _applyMpvShader(rawPl, wantRawSrc, 'raw');
+          _lastRawShaderSrc = wantRawSrc;
+          final nextApplied = ok && wantRawSrc != null;
+          if (nextApplied != _rawShaderApplied && mounted) {
+            setState(() => _rawShaderApplied = nextApplied);
+          } else {
+            _rawShaderApplied = nextApplied;
+          }
+        }
+        if (wantEnhSrc != _lastEnhShaderSrc) {
+          final ok = await _applyMpvShader(enhPl, wantEnhSrc, 'enh');
+          _lastEnhShaderSrc = wantEnhSrc;
+          final nextApplied = ok && wantEnhSrc != null;
+          if (nextApplied != _enhShaderApplied && mounted) {
+            setState(() => _enhShaderApplied = nextApplied);
+          } else {
+            _enhShaderApplied = nextApplied;
+          }
+        }
+      }
+    } finally {
+      _shaderSyncInFlight = false;
+    }
+  }
+
+  Future<bool> _applyMpvShader(Player player, String? glslSource, String tag) async {
+    final platform = player.platform;
+    if (platform is! NativePlayer) return false;
+    try {
+      if (glslSource == null) {
+        await platform.setProperty('glsl-shaders', '');
+        return true;
+      }
+      final dir = Directory(p.join(widget.controller.workRootDir, 'shaders'));
+      dir.createSync(recursive: true);
+      // Alternate two filenames so mpv always detects a changed shader path and reloads cleanly.
+      final slot = _shaderSlot++ & 1;
+      final file = File(p.join(dir.path, 'live_isp_${tag}_$slot.glsl'));
+      file.writeAsStringSync(glslSource, flush: true);
+      final mpvPath = file.path.replaceAll('\\', '/');
+      await platform.command(['change-list', 'glsl-shaders', 'set', mpvPath]);
+      return true;
+    } catch (e) {
+      stderr.writeln('media_kit live Micro-ISP shader failed ($tag): $e');
+      return false;
+    }
+  }
+
   @override
   void dispose() {
     _disposed = true;
     _reopenPending = false;
+    _shaderSyncPending = false;
+    _shaderDebounce?.cancel();
     widget.controller.removeListener(_syncMediaSources);
     for (final s in _subs) {
       s.cancel();
@@ -430,26 +516,20 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                           const SizedBox(width: 8),
                         ] else if (canPlayVideo || c.isActiveImageSequence) ...[
                           Builder(builder: (context) {
-                            final liveColorOn = mode == ViewportDisplayMode.videoPlayer &&
-                                c.liveRawVideoColorMatrix != null;
                             final seq = c.activeSequencePreview;
                             final curSeqFrame = seq?.frameIndexForSec(curPosMs * 0.001) ?? 0;
                             final badgeText = seq != null
                                 ? (mode == ViewportDisplayMode.videoPlayer
-                                    ? (liveColorOn
-                                        ? '图像序列实时调色（共 ${seq.frameCount} 帧 · 第 ${curSeqFrame + 1} 帧 · ${seq.fileNameAt(curSeqFrame)}）'
-                                        : '图像序列（共 ${seq.frameCount} 帧 · 第 ${curSeqFrame + 1} 帧 · ${seq.fileNameAt(curSeqFrame)}）')
+                                    ? '图像序列（共 ${seq.frameCount} 帧 · 第 ${curSeqFrame + 1} 帧 · ${seq.fileNameAt(curSeqFrame)}）'
                                     : '图像序列单帧 Micro-ISP 对比（第 ${curSeqFrame + 1} / ${seq.frameCount} 帧）')
                                 : (c.isActiveImageSequence
                                     ? (c.sequencePreviewLoading
                                         ? '图像序列（正在生成逐帧播放流与缩略图条...）'
                                         : '图像序列预览')
                                     : (mode == ViewportDisplayMode.videoPlayer
-                                        ? (liveColorOn
-                                            ? '视频实时调色预览（光影 / 白平衡生效中）'
-                                            : '原视频实时预览')
+                                        ? '原视频实时预览'
                                         : '单帧 Micro-ISP 调色对比预览'));
-                            final accent = liveColorOn || seq != null;
+                            final accent = seq != null;
                             return Container(
                               padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
                               decoration: BoxDecoration(
@@ -740,9 +820,11 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
       );
     }
 
-    // Keep ColorFiltered mounted permanently so toggling grading never remounts Video textures.
-    final rawMatrix = (!dualVideoReady ? c.liveRawVideoColorMatrix : null) ?? kIdentityColorMatrix;
-    final enhMatrix = c.liveEnhancedVideoDeltaMatrix ?? kIdentityColorMatrix;
+    // Avoid double-grading when mpv GPU GLSL shader already executes full 6-stage Micro-ISP.
+    final rawMatrix = (!dualVideoReady && !_rawShaderApplied ? c.liveRawVideoColorMatrix : null) ??
+        kIdentityColorMatrix;
+    final enhMatrix =
+        (!_enhShaderApplied ? c.liveEnhancedVideoDeltaMatrix : null) ?? kIdentityColorMatrix;
 
     Widget rawView({bool showLiveRoi = true}) => Stack(
           fit: StackFit.expand,
