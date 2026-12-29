@@ -2,10 +2,66 @@ param(
   [string]$Version = '0.1.0',
   [string]$ReleaseDir = '',
   [string]$OutDir = '',
-  [int]$MaxUnzippedMB = 180
+  [string]$StageOutDir = '',
+  [string]$VsDir = '',
+  [switch]$SkipZip,
+  [int]$MaxUnzippedMB = 185
 )
 
 $ErrorActionPreference = 'Stop'
+
+function Resolve-VcRedistCrtDir([string]$ExplicitVsDir) {
+  $roots = New-Object System.Collections.Generic.List[string]
+  if ($env:VCToolsRedistDir -and (Test-Path $env:VCToolsRedistDir)) {
+    $roots.Add($env:VCToolsRedistDir.TrimEnd('\'))
+  }
+  $vsCandidates = New-Object System.Collections.Generic.List[string]
+  if ($ExplicitVsDir) { $vsCandidates.Add($ExplicitVsDir.TrimEnd('\')) }
+  if ($env:VSINSTALLDIR) { $vsCandidates.Add($env:VSINSTALLDIR.TrimEnd('\')) }
+  $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+  if (Test-Path $vswhere) {
+    $found = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null | Select-Object -First 1
+    if ($found) { $vsCandidates.Add($found.TrimEnd('\')) }
+  }
+  foreach ($cand in @(
+    'C:\Program Files\Microsoft Visual Studio\2022\Enterprise',
+    'C:\Program Files\Microsoft Visual Studio\2022\Professional',
+    'C:\Program Files\Microsoft Visual Studio\2022\Community',
+    'C:\Program Files\Microsoft Visual Studio\2022\BuildTools',
+    'D:\tools\VS_2022\Community'
+  )) {
+    $vsCandidates.Add($cand)
+  }
+
+  foreach ($vs in ($vsCandidates | Select-Object -Unique)) {
+    $msvcRedist = Join-Path $vs 'VC\Redist\MSVC'
+    if (Test-Path $msvcRedist) {
+      # Pick newest versioned VC redist directory first.
+      $verDirs = Get-ChildItem -Directory $msvcRedist -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match '^\d+\.\d+' } |
+        Sort-Object Name -Descending
+      foreach ($vd in $verDirs) { $roots.Add($vd.FullName) }
+    }
+  }
+
+  foreach ($root in ($roots | Select-Object -Unique)) {
+    $x64Dir = Join-Path $root 'x64'
+    if (Test-Path $x64Dir) {
+      $crtDir = Get-ChildItem -Directory $x64Dir -Filter 'Microsoft.VC14*.CRT' -ErrorAction SilentlyContinue |
+        Sort-Object Name -Descending |
+        Select-Object -First 1
+      if ($crtDir -and (Test-Path (Join-Path $crtDir.FullName 'vcruntime140.dll'))) {
+        return $crtDir.FullName
+      }
+    }
+  }
+  return ''
+}
+
+$Version = $Version.Trim().TrimStart('v', 'V')
+if (-not ($Version -match '^\d+\.\d+\.\d+([\-+][0-9A-Za-z\.-]+)?$')) {
+  throw "Invalid semantic version '$Version'. Expected format like 0.1.0 or 0.1.0-rc.1."
+}
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 if (-not $ReleaseDir) {
@@ -27,10 +83,10 @@ $zipPath = Join-Path $OutDir "$pkgName.zip"
 if (Test-Path $stageRoot) { Remove-Item -Recurse -Force $stageRoot }
 New-Item -ItemType Directory -Force -Path $stageDir, $OutDir | Out-Null
 
-Write-Host "[1/4] Staging Windows x64 portable binaries from $ReleaseDir..."
+Write-Host "[1/4] Staging Windows x64 binaries (v$Version) from $ReleaseDir..."
 Copy-Item (Join-Path $ReleaseDir '*') $stageDir -Recurse -Force
 
-# Strip any developer temp folders, debug symbols, or restricted model weights if present.
+# Strip developer temp folders, debug symbols, or restricted model weights if present.
 foreach ($forbiddenDir in @('workspace', 'openscopy_workspace', 'models')) {
   $p = Join-Path $stageDir $forbiddenDir
   if (Test-Path $p) { Remove-Item -Recurse -Force $p }
@@ -49,6 +105,14 @@ if (Test-Path (Join-Path $nativeDir 'openscopy_c_api.dll')) {
 if (Test-Path (Join-Path $nativeDir 'openscopy_cli.exe')) {
   Copy-Item (Join-Path $nativeDir 'openscopy_cli.exe') $stageDir -Force
 }
+
+# Bundle app-local MSVC CRT redistributable DLLs so clean Windows machines run without VS installed.
+$crtDir = Resolve-VcRedistCrtDir $VsDir
+if (-not $crtDir) {
+  throw "MSVC Redistributable CRT directory not found. Install Visual Studio C++ Redistributable tools or pass -VsDir <path>."
+}
+Write-Host "  Bundling MSVC CRT runtime DLLs from $crtDir"
+Copy-Item (Join-Path $crtDir '*.dll') $stageDir -Force
 
 # Copy Apache-2.0 legal notices, bilingual READMEs, and copyright-free procedural demo samples.
 foreach ($doc in @('LICENSE', 'NOTICE', 'README.md', 'README_ZH.md')) {
@@ -70,6 +134,9 @@ $requiredFiles = @(
   'openscopy_studio.exe',
   'openscopy_c_api.dll',
   'flutter_windows.dll',
+  'vcruntime140.dll',
+  'vcruntime140_1.dll',
+  'msvcp140.dll',
   'LICENSE',
   'NOTICE',
   'README.md',
@@ -105,15 +172,25 @@ if ($totalMB -gt $MaxUnzippedMB) {
   throw "Size gate FAILED: unzipped size $totalMB MB exceeds budget $MaxUnzippedMB MB!"
 }
 
-Write-Host "[3/4] Creating portable ZIP archive: $zipPath..."
-if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
-Compress-Archive -Path $stageDir -DestinationPath $zipPath -CompressionLevel Optimal -Force
+if ($StageOutDir) {
+  if (Test-Path $StageOutDir) { Remove-Item -Recurse -Force $StageOutDir }
+  New-Item -ItemType Directory -Force -Path $StageOutDir | Out-Null
+  Copy-Item (Join-Path $stageDir '*') $StageOutDir -Recurse -Force
+  Write-Host "  Exported verified staging directory to $StageOutDir"
+}
 
-$zipMB = [math]::Round((Get-Item $zipPath).Length / 1MB, 2)
-$sha256 = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash
-Set-Content -Path "$zipPath.sha256" -Value "$sha256  $pkgName.zip" -Encoding ASCII
+if (-not $SkipZip) {
+  Write-Host "[3/4] Creating portable ZIP archive: $zipPath..."
+  if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+  Compress-Archive -Path $stageDir -DestinationPath $zipPath -CompressionLevel Optimal -Force
+
+  $zipMB = [math]::Round((Get-Item $zipPath).Length / 1MB, 2)
+  $sha256 = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash
+  Set-Content -Path "$zipPath.sha256" -Value "$sha256  $pkgName.zip" -Encoding ASCII
+  Write-Host ("SUCCESS: {0} ({1} MB zipped, {2} MB unzipped, SHA256={3})" -f $zipPath, $zipMB, $totalMB, $sha256) -ForegroundColor Green
+} else {
+  Write-Host "[3/4] Skipped ZIP creation (-SkipZip)."
+}
 
 Write-Host "[4/4] Cleaning temporary staging directory..."
 Remove-Item -Recurse -Force $stageRoot
-
-Write-Host ("SUCCESS: {0} ({1} MB zipped, {2} MB unzipped, SHA256={3})" -f $zipPath, $zipMB, $totalMB, $sha256) -ForegroundColor Green

@@ -1,0 +1,342 @@
+name: OpenScopy Desktop Release (Windows x64)
+
+on:
+  push:
+    tags:
+      - 'v[0-9]*.[0-9]*.[0-9]*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Semantic version to build (e.g. 0.1.0 or v0.1.0)"
+        required: true
+        default: "0.1.0"
+      publish_mode:
+        description: "GitHub Release mode (draft recommended for manual dispatch)"
+        required: true
+        type: choice
+        default: "draft"
+        options:
+          - draft
+          - prerelease
+          - release
+          - artifact-only
+      release_assets_tag:
+        description: "GitHub Release tag hosting optional CI model & mini dataset"
+        required: false
+        default: "ci-assets-v1"
+
+permissions:
+  contents: read
+
+env:
+  CI_ASSETS_TAG: ${{ github.event.inputs.release_assets_tag || 'ci-assets-v1' }}
+  ORT_DML_VERSION: "1.24.4"
+
+jobs:
+  resolve-release:
+    name: Resolve Release Version & Mode
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      build_name: ${{ steps.meta.outputs.build_name }}
+      build_number: ${{ steps.meta.outputs.build_number }}
+      publish_mode: ${{ steps.meta.outputs.publish_mode }}
+    steps:
+      - name: Parse version metadata
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            RAW="${{ github.ref_name }}"
+            VERSION="${RAW#v}"
+            VERSION="${VERSION#V}"
+            if [[ "$VERSION" == *-* ]]; then
+              MODE="prerelease"
+            else
+              MODE="release"
+            fi
+          else
+            RAW="${{ github.event.inputs.version }}"
+            VERSION="${RAW#v}"
+            VERSION="${VERSION#V}"
+            MODE="${{ github.event.inputs.publish_mode }}"
+          fi
+
+          if ! [[ "$VERSION" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid semantic version '$RAW'. Expected vX.Y.Z or vX.Y.Z-rc.1."
+            exit 1
+          fi
+
+          BUILD_NAME="${BASH_REMATCH[1]}"
+          TAG="v${VERSION}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "build_name=${BUILD_NAME}" >> "$GITHUB_OUTPUT"
+          echo "build_number=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "publish_mode=${MODE}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release: tag=${TAG}, build_name=${BUILD_NAME}, build_number=${GITHUB_RUN_NUMBER}, mode=${MODE}"
+
+  cpp-core-and-c-api:
+    name: Build & Test C++ Core (Windows x64)
+    runs-on: windows-latest
+    needs: resolve-release
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache vcpkg OpenCV & ORT DirectML packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            C:\vcpkg\archives
+            D:\a\_temp\ort-dml-cache
+          key: win64-opencv-ort-${{ env.ORT_DML_VERSION }}-v3
+          restore-keys: |
+            win64-opencv-ort-
+
+      - name: Install OpenCV via vcpkg
+        shell: pwsh
+        run: |
+          $env:VCPKG_DEFAULT_BINARY_CACHE = "C:\vcpkg\archives"
+          New-Item -ItemType Directory -Force -Path $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
+          vcpkg install "opencv4[core,jpeg,png,tiff,msmf,thread]:x64-windows"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Provision ONNX Runtime DirectML SDK
+        shell: pwsh
+        run: |
+          $cacheDir = "D:\a\_temp\ort-dml-cache"
+          New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
+          $nupkg = Join-Path $cacheDir "ort-dml-${env:ORT_DML_VERSION}.zip"
+          if (-not (Test-Path $nupkg)) {
+            Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime.DirectML/${env:ORT_DML_VERSION}" -OutFile $nupkg
+          }
+          $extract = Join-Path $cacheDir "extracted"
+          if (Test-Path $extract) { Remove-Item -Recurse -Force $extract }
+          Expand-Archive -Path $nupkg -DestinationPath $extract -Force
+
+          $dest = "third_party/onnxruntime-directml"
+          New-Item -ItemType Directory -Force -Path "$dest/include", "$dest/lib" | Out-Null
+          Copy-Item "$extract/build/native/include/*" "$dest/include/" -Recurse -Force
+          Copy-Item "$extract/runtimes/win-x64/native/*" "$dest/lib/" -Force
+
+          $dmlZip = Join-Path $cacheDir "dml.zip"
+          if (-not (Test-Path $dmlZip)) {
+            Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/Microsoft.AI.DirectML/1.15.4" -OutFile $dmlZip
+          }
+          $dmlExt = Join-Path $cacheDir "dml_ext"
+          if (Test-Path $dmlExt) { Remove-Item -Recurse -Force $dmlExt }
+          Expand-Archive -Path $dmlZip -DestinationPath $dmlExt -Force
+          Copy-Item "$dmlExt/bin/x64-win/DirectML.dll" "$dest/lib/" -Force
+
+      - name: Pull optional CI dataset bundle (if published)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $dlDir = Join-Path $env:RUNNER_TEMP "ci_release_assets"
+          New-Item -ItemType Directory -Force -Path $dlDir | Out-Null
+          $prevPref = $ErrorActionPreference
+          $prevNative = $PSNativeCommandUseErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
+          gh release download $env:CI_ASSETS_TAG --dir $dlDir --pattern "*.zip" 2>&1 | Write-Host
+          $global:LASTEXITCODE = 0
+          $ErrorActionPreference = $prevPref
+          $PSNativeCommandUseErrorActionPreference = $prevNative
+
+          $modZip = Join-Path $dlDir "openscopy_v5_int8_model.zip"
+          if (Test-Path $modZip) {
+            New-Item -ItemType Directory -Force -Path "models/v5_acc_1024" | Out-Null
+            Expand-Archive -Path $modZip -DestinationPath "models/v5_acc_1024" -Force
+          }
+          $dataZip = Join-Path $dlDir "openscopy_ci_mini_data.zip"
+          if (Test-Path $dataZip) {
+            New-Item -ItemType Directory -Force -Path "data" | Out-Null
+            Expand-Archive -Path $dataZip -DestinationPath "data" -Force
+          }
+
+      - name: Build & test C++ Core (ORT-DirectML)
+        shell: pwsh
+        run: |
+          $tc = "C:/vcpkg/scripts/buildsystems/vcpkg.cmake"
+          cmake -S . -B build-ort-dml `
+            -DCMAKE_TOOLCHAIN_FILE="$tc" -DOPENSCOPY_WITH_ORT=ON -DOPENSCOPY_ORT_FLAVOR=directml -DCMAKE_BUILD_TYPE=Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build-ort-dml --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir build-ort-dml -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          if (Test-Path "build-ort-dml/Release") {
+            Copy-Item "build-ort-dml/Release/*.dll" "build-ort-dml/" -Force
+            Copy-Item "build-ort-dml/Release/*.exe" "build-ort-dml/" -Force
+          }
+          Copy-Item "C:/vcpkg/installed/x64-windows/bin/*.dll" "build-ort-dml/" -Force
+          foreach ($req in @("openscopy_c_api.dll", "openscopy_cli.exe", "onnxruntime.dll", "DirectML.dll")) {
+            if (-not (Test-Path "build-ort-dml/$req")) {
+              throw "Missing expected native runtime binary in build-ort-dml/: $req"
+            }
+          }
+
+      - name: Upload C++ Native Runtime Bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-native-win64
+          retention-days: 7
+          path: |
+            build-ort-dml/*.dll
+            build-ort-dml/*.exe
+
+  build-and-package-win64:
+    name: Build, Package & Verify Windows x64 Release
+    runs-on: windows-latest
+    needs: [resolve-release, cpp-core-and-c-api]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter SDK
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Download C++ Native Runtime Bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: release-native-win64
+          path: .
+
+      - name: Ensure Inno Setup 6 is available
+        shell: pwsh
+        run: |
+          $found = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          if (-not $found) {
+            foreach ($cand in @("C:\Program Files (x86)\Inno Setup 6\ISCC.exe", "C:\Program Files\Inno Setup 6\ISCC.exe")) {
+              if (Test-Path $cand) { $found = $cand; break }
+            }
+          }
+          if (-not $found) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Run Flutter static analyze & test gates
+        working-directory: app
+        shell: pwsh
+        run: |
+          flutter pub get
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          flutter analyze
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          flutter test test/ui_layout_audit_test.dart test/workbench_widget_test.dart test/ffi_integration_test.dart -r expanded
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build Windows Release bundle with version metadata
+        working-directory: app
+        shell: pwsh
+        run: |
+          flutter build windows --release `
+            --build-name "${{ needs.resolve-release.outputs.build_name }}" `
+            --build-number "${{ needs.resolve-release.outputs.build_number }}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package Portable ZIP and Windows Setup Installer (.exe)
+        shell: pwsh
+        run: |
+          $ver = "${{ needs.resolve-release.outputs.version }}"
+          $stageDir = Join-Path $env:RUNNER_TEMP "openscopy_release_stage_v$ver"
+          pwsh -NoProfile -File scripts/package_release_win64.ps1 -Version $ver -StageOutDir $stageDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pwsh -NoProfile -File scripts/package_installer_win64.ps1 -Version $ver -StageDir $stageDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item -Recurse -Force $stageDir
+
+      - name: Verify installer via silent install, CLI smoke test & silent uninstall
+        shell: pwsh
+        run: |
+          $ver = "${{ needs.resolve-release.outputs.version }}"
+          $setupExe = "dist/OpenScopy-Studio-v$ver-win64-setup.exe"
+          pwsh -NoProfile -File scripts/verify_installer_win64.ps1 -InstallerPath $setupExe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload Release Packages Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: openscopy-studio-v${{ needs.resolve-release.outputs.version }}-win64
+          path: |
+            dist/OpenScopy-Studio-v${{ needs.resolve-release.outputs.version }}-win64-setup.exe
+            dist/OpenScopy-Studio-v${{ needs.resolve-release.outputs.version }}-win64-setup.exe.sha256
+            dist/OpenScopy-Studio-v${{ needs.resolve-release.outputs.version }}-win64-portable.zip
+            dist/OpenScopy-Studio-v${{ needs.resolve-release.outputs.version }}-win64-portable.zip.sha256
+
+  publish-github-release:
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    needs: [resolve-release, build-and-package-win64]
+    if: needs.resolve-release.outputs.publish_mode != 'artifact-only'
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified release packages
+        uses: actions/download-artifact@v4
+        with:
+          name: openscopy-studio-v${{ needs.resolve-release.outputs.version }}-win64
+          path: release_assets
+
+      - name: Create or update GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.resolve-release.outputs.tag }}
+          VER: ${{ needs.resolve-release.outputs.version }}
+          MODE: ${{ needs.resolve-release.outputs.publish_mode }}
+        run: |
+          SETUP="OpenScopy-Studio-v${VER}-win64-setup.exe"
+          PORTABLE="OpenScopy-Studio-v${VER}-win64-portable.zip"
+          SETUP_SHA="$(awk '{print $1}' "release_assets/${SETUP}.sha256")"
+          PORTABLE_SHA="$(awk '{print $1}' "release_assets/${PORTABLE}.sha256")"
+
+          cat > release_notes.md <<EOF
+          ## OpenScopy Studio ${TAG} (Windows x64)
+
+          ### Downloads / 下载与安装引导
+
+          | Package | Recommended For | File | SHA-256 |
+          | --- | --- | --- | --- |
+          | **Windows Installer (安装向导)** | Most users — guided setup, Start Menu & Desktop shortcuts, standard uninstall, no admin required by default | \`${SETUP}\` | \`${SETUP_SHA}\` |
+          | **Portable Archive (绿色免安装版)** | USB / lab machines / extract-and-run without installation | \`${PORTABLE}\` | \`${PORTABLE_SHA}\` |
+
+          ### Quick Install / 安装步骤
+          1. Download **\`${SETUP}\`** and run it to launch the guided installer (defaults to per-user install without administrator privileges; you can also choose all-users install).
+          2. Because this open-source build is not yet EV code-signed, Windows SmartScreen may show a warning — click **More info -> Run anyway** after verifying the SHA-256 checksum above.
+          3. Launch **OpenScopy Studio** from the Start Menu or Desktop shortcut and try the built-in copyright-free starter playbooks.
+
+          1. 下载 **\`${SETUP}\`** 并双击运行安装向导（默认免管理员权限每用户安装，也可选择为所有用户安装）。
+          2. 由于开源版本暂未购买商业代码签名证书，Windows SmartScreen 可能会弹出提示；核对上方 SHA-256 后点击 **更多信息 -> 仍要运行** 即可继续安装。
+          3. 安装完成后从开始菜单或桌面快捷方式启动 **OpenScopy Studio**，可直接体验内置免版权演示样片。
+          EOF
+
+          FLAGS=()
+          if [ "$MODE" = "draft" ]; then
+            FLAGS+=(--draft)
+          elif [ "$MODE" = "prerelease" ]; then
+            FLAGS+=(--prerelease)
+          else
+            FLAGS+=(--latest)
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release_assets/* --clobber
+            gh release edit "$TAG" --title "OpenScopy Studio ${TAG}" --notes-file release_notes.md "${FLAGS[@]}"
+          else
+            gh release create "$TAG" release_assets/* \
+              --title "OpenScopy Studio ${TAG}" \
+              --target "${{ github.sha }}" \
+              --notes-file release_notes.md \
+              --generate-notes \
+              "${FLAGS[@]}"
+          fi

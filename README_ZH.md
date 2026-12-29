@@ -57,14 +57,23 @@ OpenScopy 在运行时动态加载系统原生 OpenCL 1.2 驱动（跨平台显�
 
 ---
 
-## 快速上手（Windows x64 绿色免安装版）
+## 快速上手（Windows x64 安装向导 / 绿色免安装版）
 
-1. 从 GitHub Releases 下载 **`OpenScopy-Studio-v0.1.0-win64-portable.zip`**，解压到任意目录（无需安装、无需管理员权限）。
-2. 双击运行 **`openscopy_studio.exe`**。
-3. 直接点击首页任意内置免版权演示剧本体验一键出片，或将你拍摄的 `.mp4 / .mov / .avi / .png / .tif` 文件及连拍文件夹直接拖入窗口。
-4. 在 **智能引导** 页点击一键出片（或切换到 **专业管线 (Micro-ISP)** 微调参数），完成后点击 **导出左右对比 MP4 / 导出左右对比图** 即可保存分享。
+### 方式一：图形化安装向导（推荐）
+1. 前往 [GitHub Releases](https://github.com/griffin-zh/openscopy/releases) 下载 **`OpenScopy-Studio-v<版本号>-win64-setup.exe`**。
+2. 双击运行安装向导（默认免管理员权限每用户安装，也可在向导中切换为所有用户安装，自动创建开始菜单与桌面快捷方式，并支持系统“应用与功能”标准卸载）。
+   > **SmartScreen 提示说明**：开源版本暂未购买商业代码签名证书。核对同页面 `.sha256` 校验值后，如 Windows SmartScreen 弹出提示，点击 **更多信息 -> 仍要运行** 即可。
+3. 安装完成后从开始菜单或桌面快捷方式启动 **OpenScopy Studio**。
 
-> **干净的绿色目录约定**：运行期临时预览图、着色器缓存与物镜标定配置统一写入系统用户目录 `%LOCALAPPDATA%\OpenScopyStudio`，绝不污染软件解压目录。
+### 方式二：绿色免安装版（Portable ZIP）
+1. 前往 [GitHub Releases](https://github.com/griffin-zh/openscopy/releases) 下载 **`OpenScopy-Studio-v<版本号>-win64-portable.zip`**，解压到任意目录即可。
+2. 双击运行 **`openscopy_studio.exe`**（已随目录打包所需 Visual C++ 运行库，干净 Windows 系统开箱即用）。
+
+### 首次体验
+1. 直接点击首页任意内置免版权演示剧本体验一键出片，或将你拍摄的 `.mp4 / .mov / .avi / .png / .tif` 文件及连拍文件夹直接拖入窗口。
+2. 在 **智能引导** 页点击一键出片（或切换到 **专业管线 (Micro-ISP)** 微调参数），完成后点击 **导出左右对比 MP4 / 导出左右对比图** 即可保存分享。
+
+> **干净目录约定**：运行期临时预览图、着色器缓存与物镜标定配置统一写入系统用户目录 `%LOCALAPPDATA%\OpenScopyStudio`，绝不污染安装目录或绿色解压目录。
 
 ---
 
@@ -119,9 +128,14 @@ flutter analyze
 flutter test test/workbench_widget_test.dart test/ffi_integration_test.dart
 Pop-Location
 
-pwsh -NoProfile -File app/tool/build_windows.ps1 -Config Release
-pwsh -NoProfile -File scripts/package_release_win64.ps1
+pwsh -NoProfile -File app/tool/build_windows.ps1 -Config Release -BuildName 0.1.0 -BuildNumber 1
+pwsh -NoProfile -File scripts/package_release_win64.ps1 -Version 0.1.0
+pwsh -NoProfile -File scripts/package_installer_win64.ps1 -Version 0.1.0
+# 可选：自动化验证静默安装、安装后 CLI 运行与静默卸载闭环
+pwsh -NoProfile -File scripts/verify_installer_win64.ps1 -InstallerPath dist/OpenScopy-Studio-v0.1.0-win64-setup.exe
 ```
+
+> **GitHub 自动构建发布**：推送语义化版本标签（如 `git tag v0.1.0 && git push origin v0.1.0`）或手动触发 [`.github/workflows/openscopy-release.yml`](.github/workflows/openscopy-release.yml)，将自动完成编译、测试、打包安装包 `.exe` 与便携版 `.zip`、静默安装/卸载门禁验证并发布至 GitHub Releases。
 
 ---
 

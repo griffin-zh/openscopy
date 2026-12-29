@@ -57,14 +57,23 @@ All GPU kernels are continuously gated against the C++20 reference implementatio
 
 ---
 
-## Quickstart (Windows x64 Portable)
+## Quickstart (Windows x64 Installer or Portable)
 
-1. Download **`OpenScopy-Studio-v0.1.0-win64-portable.zip`** from GitHub Releases and extract anywhere (no installer or admin privileges required).
-2. Launch **`openscopy_studio.exe`**.
-3. Click any built-in copyright-free starter playbook on the Home screen—or drag and drop your own `.mp4 / .mov / .avi / .png / .tif` file or multi-folder dataset directly onto the window.
-4. Click **1-Click Render** in **Guided** mode (or fine-tune sliders in **Pro (Micro-ISP)** mode), then click **Export Compare MP4 / Export Side-by-Side PNG** to share.
+### Option A: Guided Installer (Recommended)
+1. Open [GitHub Releases](https://github.com/griffin-zh/openscopy/releases) and download **`OpenScopy-Studio-v<version>-win64-setup.exe`**.
+2. Run the setup wizard (defaults to per-user installation with no administrator privileges required; you can also choose all-users installation).
+   > **SmartScreen Note**: Open-source builds are not yet EV code-signed. After verifying the accompanying `.sha256` checksum, click **More info -> Run anyway** if Windows SmartScreen prompts.
+3. Launch **OpenScopy Studio** from the Start Menu or Desktop shortcut.
 
-> **Clean Portable Directory**: Temporary previews, shader caches, and calibration profiles are stored under `%LOCALAPPDATA%\OpenScopyStudio` (never cluttering the extracted application folder).
+### Option B: Portable Archive (No Installation)
+1. Download **`OpenScopy-Studio-v<version>-win64-portable.zip`** from [GitHub Releases](https://github.com/griffin-zh/openscopy/releases) and extract anywhere.
+2. Launch **`openscopy_studio.exe`** (all Visual C++ runtime DLLs are bundled app-locally).
+
+### First Run
+1. Click any built-in copyright-free starter playbook on the Home screen—or drag and drop your own `.mp4 / .mov / .avi / .png / .tif` file or multi-folder dataset directly onto the window.
+2. Click **1-Click Render** in **Guided** mode (or fine-tune sliders in **Pro (Micro-ISP)** mode), then click **Export Compare MP4 / Export Side-by-Side PNG** to share.
+
+> **Clean Directory Convention**: Temporary previews, shader caches, and calibration profiles are stored under `%LOCALAPPDATA%\OpenScopyStudio` (never cluttering the installation or extracted portable folder).
 
 ---
 
@@ -121,10 +130,15 @@ flutter analyze
 flutter test test/workbench_widget_test.dart test/ffi_integration_test.dart
 Pop-Location
 
-# Build self-contained Windows x64 Release bundle & verified portable .zip
-pwsh -NoProfile -File app/tool/build_windows.ps1 -Config Release
-pwsh -NoProfile -File scripts/package_release_win64.ps1
+# Build self-contained Windows x64 Release bundle, portable .zip, and Inno Setup installer .exe
+pwsh -NoProfile -File app/tool/build_windows.ps1 -Config Release -BuildName 0.1.0 -BuildNumber 1
+pwsh -NoProfile -File scripts/package_release_win64.ps1 -Version 0.1.0
+pwsh -NoProfile -File scripts/package_installer_win64.ps1 -Version 0.1.0
+# Optional: verify silent install, installed CLI smoke check, and silent uninstall
+pwsh -NoProfile -File scripts/verify_installer_win64.ps1 -InstallerPath dist/OpenScopy-Studio-v0.1.0-win64-setup.exe
 ```
+
+> **Automated GitHub Releases**: Pushing a semantic version tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`) or manually triggering [`.github/workflows/openscopy-release.yml`](.github/workflows/openscopy-release.yml) automatically builds, tests, packages, verifies, and publishes both the installer `.exe` and portable `.zip` with SHA-256 checksums.
 
 ---
 

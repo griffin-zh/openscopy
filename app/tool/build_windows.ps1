@@ -4,6 +4,8 @@ param(
   [switch]$Run,
   [switch]$UseCnMirror,
   [switch]$NoCnMirror,
+  [string]$BuildName = '',
+  [string]$BuildNumber = '',
   [string]$FlutterRoot = '',
   [string]$VsDir = ''
 )
@@ -76,9 +78,12 @@ try {
 
   # Flutter writes generated_config.cmake and .plugin_symlinks before checking vswhere.
   $modeFlag = if ($Config -eq 'Debug') { '--debug' } else { '--release' }
+  $cfgArgs = @('build', 'windows', $modeFlag, '--config-only')
+  if ($BuildName) { $cfgArgs += @('--build-name', $BuildName.TrimStart('v', 'V')) }
+  if ($BuildNumber) { $cfgArgs += @('--build-number', $BuildNumber) }
   $prevPref = $ErrorActionPreference
   $ErrorActionPreference = 'Continue'
-  & flutter build windows $modeFlag --config-only 2>&1 | Out-Null
+  & flutter @cfgArgs 2>&1 | Out-Null
   $ErrorActionPreference = $prevPref
 
   $genConfig = Join-Path $appDir 'windows\flutter\ephemeral\generated_config.cmake'
