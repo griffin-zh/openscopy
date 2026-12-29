@@ -257,6 +257,16 @@ final class OsPipelineOptions extends Struct {
   external Pointer<Utf8> objectiveLabel;
   external Pointer<Utf8> illuminationLabel;
   external OsIspParams ispParams;
+  @Int32()
+  external int useManualCrop;
+  @Double()
+  external double manualCropXNorm;
+  @Double()
+  external double manualCropYNorm;
+  @Double()
+  external double manualCropWNorm;
+  @Double()
+  external double manualCropHNorm;
 }
 
 final class OsLiveRoi extends Struct {

@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
-import 'dart:ui' show Offset;
+import 'dart:ui' show Offset, Rect;
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
@@ -83,6 +83,7 @@ class MediaClipEntry {
   SequencePreviewBundle? sequencePreview;
   MicroIspParams? renderedIspParams;
   bool renderedEnableIsp;
+  Rect? manualCropNorm;
   final List<MetrologyMeasurement> measurements = [];
   int nextMeasurementSeq = 1;
 
@@ -124,6 +125,7 @@ class WorkbenchController extends ChangeNotifier {
   final String _demoSampleDir;
   final String _extraDataDir;
   bool _exportingComparison = false;
+  bool _exportingClip = false;
 
   String _modelDir;
   List<CalibrationProfile> _profiles = [CalibrationProfile.uncalibrated];
@@ -217,6 +219,9 @@ class WorkbenchController extends ChangeNotifier {
   AppLocale get locale => _locale;
   bool get isZh => _locale == AppLocale.zh;
   bool get exportingComparison => _exportingComparison;
+  bool get exportingClip => _exportingClip;
+  Rect? get manualCropNorm => activeClip?.manualCropNorm;
+  bool get hasManualCrop => manualCropNorm != null;
   String get modelDir => _modelDir;
   String get sampleDataDir => _sampleDataDir;
   List<CalibrationProfile> get profiles => List.unmodifiable(_profiles);
@@ -369,6 +374,198 @@ class WorkbenchController extends ChangeNotifier {
       if (leaves.isNotEmpty) {
         await loadMedia(leaves.first.path);
       }
+    }
+  }
+
+  // Removes an imported folder tree from the workbench only; never deletes files on disk.
+  bool removeFolderTree(String rootPath) {
+    final normRoot = p.normalize(rootPath);
+    final treeIdx = _folderTrees.indexWhere((t) => p.equals(t.path, normRoot));
+    if (treeIdx < 0) return false;
+
+    bool isInsideRoot(String target) {
+      final norm = p.normalize(target);
+      return p.equals(norm, normRoot) || p.isWithin(normRoot, norm);
+    }
+
+    if (_renderingClipPath != null && isInsideRoot(_renderingClipPath!)) {
+      _errorMessage = isZh
+          ? '该文件夹内有素材正在后台出片，请先取消渲染后再移除'
+          : 'A clip in this folder is currently rendering; cancel it before removing.';
+      notifyListeners();
+      return false;
+    }
+
+    final prevActivePath = currentInputPath;
+    final activeWasRemoved = prevActivePath != null && isInsideRoot(prevActivePath);
+
+    _folderTrees.removeAt(treeIdx);
+    _expandedFolders.removeWhere(isInsideRoot);
+    _clips.removeWhere((c) => isInsideRoot(c.inputPath));
+    _errorMessage = '';
+
+    if (activeWasRemoved) {
+      _reselectAfterRemoval();
+    } else if (prevActivePath != null) {
+      _activeClipIndex = _clips.indexWhere((c) => p.equals(c.inputPath, prevActivePath));
+      notifyListeners();
+    } else {
+      notifyListeners();
+    }
+    return true;
+  }
+
+  // Removes a standalone clip from the workbench only; never deletes files on disk.
+  bool removeClip(String inputPath) {
+    final idx = _clips.indexWhere((c) => p.equals(c.inputPath, inputPath));
+    if (idx < 0) return false;
+    if (isClipRendering(inputPath)) {
+      _errorMessage = isZh
+          ? '该素材正在后台出片，请先取消渲染后再移除'
+          : 'This clip is currently rendering; cancel it before removing.';
+      notifyListeners();
+      return false;
+    }
+
+    final prevActivePath = currentInputPath;
+    final activeWasRemoved = prevActivePath != null && p.equals(prevActivePath, inputPath);
+    _clips.removeAt(idx);
+    _errorMessage = '';
+
+    if (activeWasRemoved) {
+      _reselectAfterRemoval();
+    } else if (prevActivePath != null) {
+      _activeClipIndex = _clips.indexWhere((c) => p.equals(c.inputPath, prevActivePath));
+      notifyListeners();
+    } else {
+      notifyListeners();
+    }
+    return true;
+  }
+
+  void _reselectAfterRemoval() {
+    if (_clips.isNotEmpty) {
+      unawaited(loadMedia(_clips.first.inputPath));
+      return;
+    }
+    for (final tree in _folderTrees) {
+      final leaves = tree.flattenSelectableNodes();
+      if (leaves.isNotEmpty) {
+        unawaited(loadMedia(leaves.first.path));
+        return;
+      }
+    }
+    clearMedia();
+  }
+
+  void setManualCropNorm(Rect? crop) {
+    final clip = activeClip;
+    if (clip == null) return;
+    if (crop == null) {
+      if (clip.manualCropNorm == null) return;
+      clip.manualCropNorm = null;
+      notifyListeners();
+      return;
+    }
+    final l = crop.left.clamp(0.0, 0.98);
+    final t = crop.top.clamp(0.0, 0.98);
+    final r = crop.right.clamp(l + 0.02, 1.0);
+    final b = crop.bottom.clamp(t + 0.02, 1.0);
+    final full = l <= 0.005 && t <= 0.005 && r >= 0.995 && b >= 0.995;
+    clip.manualCropNorm = full ? null : Rect.fromLTRB(l, t, r, b);
+    notifyListeners();
+  }
+
+  void clearManualCrop() => setManualCropNorm(null);
+
+  void setTrimInAtCurrent() {
+    final maxDur = triage?.durationSec ?? liveRoiNotifier.value.videoDurationSec;
+    final end = (trimEndSec > playbackPositionSec + 0.05)
+        ? trimEndSec
+        : (maxDur > playbackPositionSec ? maxDur : playbackPositionSec);
+    setTrimRange(playbackPositionSec, end);
+  }
+
+  void setTrimOutAtCurrent() {
+    final start = trimStartSec < playbackPositionSec ? trimStartSec : 0.0;
+    setTrimRange(start, playbackPositionSec);
+  }
+
+  void clearTrimRange() {
+    final maxDur = triage?.durationSec ?? liveRoiNotifier.value.videoDurationSec;
+    trimStartSec = 0.0;
+    trimEndSec = maxDur > 0.0 ? maxDur : 0.0;
+    notifyListeners();
+  }
+
+  bool get hasCustomTrimRange {
+    final maxDur = triage?.durationSec ?? liveRoiNotifier.value.videoDurationSec;
+    if (maxDur <= 0.1) return false;
+    return trimStartSec > 0.05 || (trimEndSec > 0.05 && trimEndSec < maxDur - 0.05);
+  }
+
+  // Fast local clip export reusing the existing C++ pipeline without overwriting main preview state.
+  Future<bool> exportQuickClip(
+    String outputMp4Path, {
+    bool applyIsp = true,
+    bool drawScaleBar = false,
+  }) async {
+    final clip = activeClip;
+    final srcPath = originalPlayableVideoPath.isNotEmpty
+        ? originalPlayableVideoPath
+        : (clip?.inputPath ?? '');
+    if (clip == null || srcPath.isEmpty || _exportingClip || _renderingClipPath != null) {
+      return false;
+    }
+
+    _exportingClip = true;
+    _errorMessage = '';
+    notifyListeners();
+    final tmpDir = _ensureWorkSubdir([
+      'quick_clips',
+      'clip_${DateTime.now().millisecondsSinceEpoch}',
+    ]);
+    try {
+      final maxDur = clip.triage?.durationSec ?? liveRoiNotifier.value.videoDurationSec;
+      final useTrim = maxDur > 0.0 &&
+          (trimStartSec > 0.05 || (trimEndSec > 0.0 && trimEndSec < maxDur - 0.05));
+      final res = await engine.runPipeline(
+        inputPath: srcPath,
+        outputDir: tmpDir,
+        fallbackFps: clip.triage?.fps ?? 30.0,
+        options: PipelineRunOptions(
+          trimStartSec: useTrim ? trimStartSec : 0.0,
+          trimEndSec: useTrim ? trimEndSec : 0.0,
+          autoCropEyepiece: false,
+          manualCropNorm: clip.manualCropNorm,
+          reconMode: 0,
+          enableVisualIsp: applyIsp && stage3aEnableIsp,
+          ispPreset: enhancePreset,
+          enableGlobal3a: enhanceGlobal3a,
+          ispParams: ispParams,
+          enableAiRecognize: false,
+          umPerPixel: drawScaleBar ? effectiveUmPerPixel : 0.0,
+          objectiveLabel: drawScaleBar ? _activeProfile.objectiveLabel : '',
+          illuminationLabel: drawScaleBar ? _activeProfile.illuminationLabel : '',
+        ),
+      );
+      if (!res.ok || res.primaryOutputPath.isEmpty || !File(res.primaryOutputPath).existsSync()) {
+        if (res.error.isNotEmpty) _errorMessage = res.error;
+        return false;
+      }
+      final dst = File(outputMp4Path);
+      dst.parent.createSync(recursive: true);
+      await File(res.primaryOutputPath).copy(dst.path);
+      return true;
+    } catch (e) {
+      _errorMessage = isZh ? '视频片段导出异常：$e' : 'Clip export error: $e';
+      return false;
+    } finally {
+      _exportingClip = false;
+      try {
+        Directory(tmpDir).deleteSync(recursive: true);
+      } catch (_) {}
+      if (!_disposed) notifyListeners();
     }
   }
 
@@ -536,7 +733,11 @@ class WorkbenchController extends ChangeNotifier {
   List<String> get activeOrderedStepLabels {
     final steps = <String>[];
     if (isZh) {
-      if (stage1AutoCrop) steps.add('裁去手机目镜黑圈');
+      if (hasManualCrop) {
+        steps.add('手动视野裁切 (FOV)');
+      } else if (stage1AutoCrop) {
+        steps.add('裁去手机目镜黑圈');
+      }
       switch (stage2ReconMode) {
         case 1:
           steps.add('活体画面相位防抖稳像');
@@ -558,7 +759,11 @@ class WorkbenchController extends ChangeNotifier {
       }
       if (steps.isEmpty) steps.add('直通导出原始画面');
     } else {
-      if (stage1AutoCrop) steps.add('Auto-crop eyepiece black border');
+      if (hasManualCrop) {
+        steps.add('Manual FOV crop');
+      } else if (stage1AutoCrop) {
+        steps.add('Auto-crop eyepiece black border');
+      }
       switch (stage2ReconMode) {
         case 1:
           steps.add('Phase-correlation video stabilization');
@@ -1623,6 +1828,7 @@ class WorkbenchController extends ChangeNotifier {
           trimStartSec: useTrim ? trimStartSec : 0.0,
           trimEndSec: useTrim ? trimEndSec : 0.0,
           autoCropEyepiece: stage1AutoCrop,
+          manualCropNorm: clip.manualCropNorm,
           reconMode: stage2ReconMode,
           stackMaxFrames: stackMaxFrames,
           stackFusionMode: stackFusionMode,

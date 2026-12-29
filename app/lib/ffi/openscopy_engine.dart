@@ -4,7 +4,7 @@ import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
-import 'dart:ui' show Offset;
+import 'dart:ui' show Offset, Rect;
 import 'package:ffi/ffi.dart';
 import 'package:path/path.dart' as p;
 
@@ -267,6 +267,7 @@ class PipelineRunOptions {
     this.trimStartSec = 0.0,
     this.trimEndSec = 0.0,
     this.autoCropEyepiece = false,
+    this.manualCropNorm,
     this.reconMode = 0,
     this.stackMaxFrames = 20,
     this.stackFusionMode = 0,
@@ -290,6 +291,7 @@ class PipelineRunOptions {
   final double trimStartSec;
   final double trimEndSec;
   final bool autoCropEyepiece;
+  final Rect? manualCropNorm;
   final int reconMode; // 0=none, 1=stabilize, 2=focus_stack, 3=timelapse
   final int stackMaxFrames;
   final int stackFusionMode;
@@ -1816,7 +1818,12 @@ void _pipelineWorkerEntry(_PipelineWorkerArgs args) {
         ..umPerPixel = args.options.umPerPixel
         ..modelDir = modPtr
         ..objectiveLabel = objPtr
-        ..illuminationLabel = illPtr;
+        ..illuminationLabel = illPtr
+        ..useManualCrop = args.options.manualCropNorm != null ? 1 : 0
+        ..manualCropXNorm = args.options.manualCropNorm?.left ?? 0.0
+        ..manualCropYNorm = args.options.manualCropNorm?.top ?? 0.0
+        ..manualCropWNorm = args.options.manualCropNorm?.width ?? 0.0
+        ..manualCropHNorm = args.options.manualCropNorm?.height ?? 0.0;
       _writeOsIspParams(copts.ref.ispParams, args.options.ispParams);
       var rc = b.runPipeline(
         inPtr,

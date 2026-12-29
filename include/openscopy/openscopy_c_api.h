@@ -282,6 +282,11 @@ typedef struct os_pipeline_options_t {
   const char* objective_label;
   const char* illumination_label;
   os_isp_params_t isp_params;
+  int32_t use_manual_crop;
+  double manual_crop_x_norm;
+  double manual_crop_y_norm;
+  double manual_crop_w_norm;
+  double manual_crop_h_norm;
 } os_pipeline_options_t;
 
 // Executes the dual-branch geometry-aligned pipeline:

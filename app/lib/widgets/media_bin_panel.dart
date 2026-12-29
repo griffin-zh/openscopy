@@ -270,6 +270,32 @@ class MediaBinPanel extends StatelessWidget {
                       color: UiTokens.textMuted,
                     ),
                   ),
+                  if (depth == 0) ...[
+                    const SizedBox(width: 2),
+                    Semantics(
+                      button: true,
+                      label: zh ? '从工作台移除文件夹' : 'Remove folder from workspace',
+                      child: Tooltip(
+                        message: zh
+                            ? '从工作台移除文件夹（不删除本地文件）'
+                            : 'Remove folder from workspace (keeps disk files)',
+                        child: InkWell(
+                          key: Key('btn_remove_folder_${node.name}'),
+                          borderRadius: BorderRadius.circular(UiTokens.rSm),
+                          onTap: () => controller.removeFolderTree(node.path),
+                          child: const SizedBox(
+                            width: 28,
+                            height: 28,
+                            child: Icon(
+                              Icons.close_rounded,
+                              size: 14,
+                              color: UiTokens.textMuted,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -464,6 +490,29 @@ class MediaBinPanel extends StatelessWidget {
                         ),
                       ),
                     ],
+                  ),
+                ),
+                Semantics(
+                  button: true,
+                  label: zh ? '从工作台移除素材' : 'Remove clip from workspace',
+                  child: Tooltip(
+                    message: zh
+                        ? '从工作台移除素材（不删除本地文件）'
+                        : 'Remove clip from workspace (keeps disk file)',
+                    child: InkWell(
+                      key: Key('btn_remove_clip_$index'),
+                      borderRadius: BorderRadius.circular(UiTokens.rSm),
+                      onTap: () => controller.removeClip(item.inputPath),
+                      child: const SizedBox(
+                        width: 28,
+                        height: 28,
+                        child: Icon(
+                          Icons.close_rounded,
+                          size: 14,
+                          color: UiTokens.textMuted,
+                        ),
+                      ),
+                    ),
                   ),
                 ),
               ],

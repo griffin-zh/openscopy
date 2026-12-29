@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' as ui;
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -14,6 +16,7 @@ import 'package:openscopy_studio/models/triage_models.dart';
 import 'package:openscopy_studio/state/live_color_matrix.dart';
 import 'package:openscopy_studio/state/live_mpv_isp_shader.dart';
 import 'package:openscopy_studio/state/workbench_controller.dart';
+import 'package:openscopy_studio/widgets/fov_crop_dialog.dart';
 
 class _FakeLiveRecognizerSession implements LiveRecognizerSession {
   String openedPath = '';
@@ -1406,5 +1409,242 @@ void main() {
     expect(await controller.exportCalibratedImageJTiff(tifPath), isTrue);
     expect(engine.exportTiffCalls, 1);
     expect(engine.lastTiffUmPerPx, closeTo(0.50, 1e-6));
+  });
+
+  testWidgets(
+      'Media bin removes imported folders and standalone clips without touching disk files',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1480, 880);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final tmpDir = Directory.systemTemp.createTempSync('openscopy_remove_bin_');
+    addTearDown(() => tmpDir.deleteSync(recursive: true));
+
+    final dirA = Directory(p.join(tmpDir.path, 'folder_a'))..createSync();
+    final dirB = Directory(p.join(tmpDir.path, 'folder_b'))..createSync();
+    final clipA = p.join(dirA.path, 'tardigrade_a.mp4');
+    final clipB = p.join(dirB.path, 'pollen_b.mp4');
+    final standalone = p.join(tmpDir.path, 'single_clip.mp4');
+    File(clipA).writeAsStringSync('vid_a');
+    File(clipB).writeAsStringSync('vid_b');
+    File(standalone).writeAsStringSync('vid_s');
+
+    final engine = _FakeOpenScopyEngine();
+    final controller = WorkbenchController(
+      engine: engine,
+      workRootDir: p.join(tmpDir.path, 'ws'),
+      sampleDataDir: '',
+    );
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      OpenScopyStudioApp(controller: controller, enableEmbeddedVideoPlayer: false),
+    );
+    await controller.importFolderTree(dirA.path, autoSelectFirst: true);
+    await controller.importFolderTree(dirB.path, autoSelectFirst: false);
+    await controller.loadMedia(standalone);
+    await tester.pumpAndSettle();
+
+    expect(controller.folderTrees.length, 2);
+    expect(find.byKey(const Key('btn_remove_folder_folder_a')), findsOneWidget);
+    expect(find.byKey(const Key('btn_remove_folder_folder_b')), findsOneWidget);
+
+    // Remove folder_a via UI button; disk files MUST stay intact.
+    await tester.tap(find.byKey(const Key('btn_remove_folder_folder_a')));
+    await tester.pumpAndSettle();
+    expect(controller.folderTrees.length, 1);
+    expect(find.byKey(const Key('btn_remove_folder_folder_a')), findsNothing);
+    expect(Directory(dirA.path).existsSync(), isTrue);
+    expect(File(clipA).existsSync(), isTrue);
+
+    // Remove standalone clip while active -> switches to remaining folder_b clip.
+    final standaloneIdx = controller.standaloneClipIndices.first;
+    await tester.tap(find.byKey(Key('btn_remove_clip_$standaloneIdx')));
+    await tester.pumpAndSettle();
+    expect(File(standalone).existsSync(), isTrue);
+    expect(controller.currentInputPath, p.normalize(clipB));
+
+    // Remove last folder_b -> returns to empty home view.
+    await tester.tap(find.byKey(const Key('btn_remove_folder_folder_b')));
+    await tester.pumpAndSettle();
+    expect(controller.folderTrees, isEmpty);
+    expect(controller.clips, isEmpty);
+    expect(controller.hasActiveSelection, isFalse);
+    expect(Directory(dirB.path).existsSync(), isTrue);
+  });
+
+  testWidgets(
+      'Playback shortcuts Space/F/B/Arrow/I/O work on stage and yield when typing in TextField',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1480, 880);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final tmpDir = Directory.systemTemp.createTempSync('openscopy_shortcuts_');
+    addTearDown(() => tmpDir.deleteSync(recursive: true));
+    final clipPath = p.join(tmpDir.path, 'tardigrade_clip.mp4');
+    File(clipPath).writeAsStringSync('vid');
+
+    final engine = _FakeOpenScopyEngine();
+    final controller = WorkbenchController(
+      engine: engine,
+      workRootDir: p.join(tmpDir.path, 'ws'),
+      sampleDataDir: '',
+    );
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      OpenScopyStudioApp(controller: controller, enableEmbeddedVideoPlayer: false),
+    );
+    await controller.loadMedia(clipPath);
+    await tester.pumpAndSettle();
+
+    // Space toggles play -> pause.
+    expect(find.text('播放'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.pump();
+    expect(find.text('暂停'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.pump();
+    expect(find.text('播放'), findsOneWidget);
+
+    // F and ArrowRight step forward by +1 frame (1/30 s ~= 0.033s).
+    final t0 = controller.playbackPositionSec;
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+    await tester.pump();
+    final t1 = controller.playbackPositionSec;
+    expect(t1, greaterThan(t0 + 0.02));
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    final t2 = controller.playbackPositionSec;
+    expect(t2, greaterThan(t1 + 0.02));
+
+    // B and ArrowLeft step backward by -1 frame.
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyB);
+    await tester.pump();
+    expect(controller.playbackPositionSec, closeTo(t1, 0.005));
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pump();
+    expect(controller.playbackPositionSec, closeTo(t0, 0.005));
+
+    // I / O set trim In/Out points.
+    controller.updatePlaybackPositionSec(1.2);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyI);
+    await tester.pump();
+    expect(controller.trimStartSec, closeTo(1.2, 0.01));
+
+    controller.updatePlaybackPositionSec(3.6);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyO);
+    await tester.pump();
+    expect(controller.trimEndSec, closeTo(3.6, 0.01));
+
+    // Open CalibrationDialog (modal + TextField): shortcuts MUST NOT step playback!
+    await tester.tap(find.byKey(const Key('btn_calibration')));
+    await tester.pumpAndSettle();
+    final beforeDialogSec = controller.playbackPositionSec;
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.pump();
+    expect(controller.playbackPositionSec, closeTo(beforeDialogSec, 1e-6));
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets(
+      'Zoom control, crop_image FOV dialog, cropped PNG bytes, and quick clip export work end-to-end',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1480, 880);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final tmpDir = Directory.systemTemp.createTempSync('openscopy_fov_zoom_');
+    addTearDown(() {
+      try {
+        tmpDir.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+
+    // Generate a real 120x80 PNG via runAsync so engine image encoding does not stall FakeAsync.
+    final rawPng = (await tester.runAsync(() async {
+      final recorder = ui.PictureRecorder();
+      final canvas = Canvas(recorder);
+      canvas.drawRect(const Rect.fromLTWH(0, 0, 120, 80), Paint()..color = const Color(0xFF102030));
+      canvas.drawRect(const Rect.fromLTWH(30, 20, 60, 40), Paint()..color = const Color(0xFF20E040));
+      final pic = recorder.endRecording();
+      final img = await pic.toImage(120, 80);
+      final bytes = (await img.toByteData(format: ui.ImageByteFormat.png))!.buffer.asUint8List();
+      img.dispose();
+
+      // Verify cropPngBytesNorm delegates to crop_image and produces exact 60x40 cropped PNG.
+      final croppedBytes =
+          await cropPngBytesNorm(bytes, const Rect.fromLTRB(0.25, 0.25, 0.75, 0.75));
+      expect(croppedBytes, isNotNull);
+      final decCodec = await ui.instantiateImageCodec(croppedBytes!);
+      final decImg = (await decCodec.getNextFrame()).image;
+      expect(decImg.width, 60);
+      expect(decImg.height, 40);
+      decImg.dispose();
+      return bytes;
+    }))!;
+
+    final clipPath = p.join(tmpDir.path, 'tardigrade_clip.mp4');
+    final previewPng = p.join(tmpDir.path, 'frame_preview.png');
+    File(clipPath).writeAsStringSync('vid');
+    File(previewPng).writeAsBytesSync(rawPng);
+
+    final engine = _FakeOpenScopyEngine();
+    final controller = WorkbenchController(
+      engine: engine,
+      workRootDir: p.join(tmpDir.path, 'ws'),
+      sampleDataDir: '',
+    );
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      OpenScopyStudioApp(controller: controller, enableEmbeddedVideoPlayer: false),
+    );
+    await controller.loadMedia(clipPath);
+    await tester.pumpAndSettle();
+
+    // Zoom button toggles 1.0x -> 2.0x, key 0 resets to 1.0x.
+    final zoomBtn = find.byKey(const Key('btn_zoom_reset'));
+    expect(find.byKey(const Key('video_zoom_viewer')), findsOneWidget);
+    expect(find.descendant(of: zoomBtn, matching: find.text('1.0×')), findsOneWidget);
+    await tester.tap(zoomBtn);
+    await tester.pump();
+    expect(find.descendant(of: zoomBtn, matching: find.text('2.0×')), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.digit0);
+    await tester.pump();
+    expect(find.descendant(of: zoomBtn, matching: find.text('1.0×')), findsOneWidget);
+
+    // Supply a preview PNG so FovCropDialog opens crop_image cleanly without live mpv.
+    controller.activeClip!.instantPreview = FrameIspPreview(
+      beforePngPath: previewPng,
+      afterPngPath: previewPng,
+    );
+    await tester.tap(find.byKey(const Key('btn_open_fov_crop')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.byKey(const Key('fov_crop_image_widget')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('btn_fov_dialog_apply')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(controller.hasManualCrop, isTrue);
+    expect(controller.manualCropNorm!.width, closeTo(0.8, 0.02));
+
+    // Export quick clip passes trim range + manual FOV crop to engine.runPipeline.
+    controller.setTrimRange(1.0, 3.0);
+    final outClip = p.join(tmpDir.path, 'exported_clip.mp4');
+    expect(await tester.runAsync(() => controller.exportQuickClip(outClip)), isTrue);
+    expect(File(outClip).existsSync(), isTrue);
+    expect(engine.lastPipelineOpts?.trimStartSec, closeTo(1.0, 1e-6));
+    expect(engine.lastPipelineOpts?.trimEndSec, closeTo(3.0, 1e-6));
+    expect(engine.lastPipelineOpts?.manualCropNorm, isNotNull);
   });
 }

@@ -59,11 +59,16 @@ class ProPipelineNodeStrip extends StatelessWidget {
                         numLabel: '01',
                         icon: Icons.crop_free,
                         title: zh ? '裁切' : 'Crop',
-                        subtitle: showSubtitles && c.stage1AutoCrop
-                            ? (zh ? '去黑圈' : 'Auto')
+                        subtitle: showSubtitles
+                            ? (c.hasManualCrop
+                                ? 'FOV'
+                                : (c.stage1AutoCrop ? (zh ? '去黑圈' : 'Auto') : null))
                             : null,
                         selected: c.activeProNode == ProPipelineNode.cropTrim,
-                        enabled: c.stage1AutoCrop || c.trimStartSec > 0 || c.trimEndSec > 0,
+                        enabled: c.hasManualCrop ||
+                            c.stage1AutoCrop ||
+                            c.trimStartSec > 0 ||
+                            c.trimEndSec > 0,
                         zh: zh,
                         onTap: () => c.setActiveProNode(ProPipelineNode.cropTrim),
                       ),
@@ -458,40 +463,71 @@ class _ProCameraRawPanelState extends State<ProCameraRawPanel> {
                       value: c.stage1AutoCrop,
                       onChanged: (v) => c.updateInstantIspConfig(autoCrop: v),
                     ),
-                    child: (isVidMedia && maxDur > 1.0)
+                    child: (c.hasManualCrop || (isVidMedia && maxDur > 1.0))
                         ? Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Row(
-                                children: [
-                                  const Icon(
-                                    Icons.content_cut,
-                                    size: 13,
-                                    color: UiTokens.textMuted,
-                                  ),
-                                  const SizedBox(width: 4),
-                                  Text(
-                                    '${c.trimStartSec.toStringAsFixed(1)}s – ${(c.trimEndSec > 0 ? c.trimEndSec : maxDur).toStringAsFixed(1)}s',
-                                    style: UiTokens.monoStyle(
-                                      fontSize: UiTokens.fsXs,
-                                      color: UiTokens.textSecondary,
+                              if (c.hasManualCrop) ...[
+                                Row(
+                                  children: [
+                                    const Icon(Icons.crop, size: 13, color: UiTokens.accent),
+                                    const SizedBox(width: 4),
+                                    Expanded(
+                                      child: Text(
+                                        zh
+                                            ? '已设自定义 FOV (${(c.manualCropNorm!.width * 100).round()}%×${(c.manualCropNorm!.height * 100).round()}%)'
+                                            : 'Custom FOV (${(c.manualCropNorm!.width * 100).round()}%x${(c.manualCropNorm!.height * 100).round()}%)',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: UiTokens.monoStyle(
+                                          fontSize: UiTokens.fsXs,
+                                          color: UiTokens.accentBright,
+                                        ),
+                                      ),
                                     ),
-                                  ),
-                                ],
-                              ),
-                              SizedBox(
-                                height: 26,
-                                child: RangeSlider(
-                                  min: 0.0,
-                                  max: maxDur,
-                                  values: RangeValues(
-                                    c.trimStartSec.clamp(0.0, maxDur),
-                                    (c.trimEndSec > c.trimStartSec ? c.trimEndSec : maxDur)
-                                        .clamp(0.0, maxDur),
-                                  ),
-                                  onChanged: (rv) => c.setTrimRange(rv.start, rv.end),
+                                    TextButton(
+                                      key: const Key('btn_pro_clear_fov'),
+                                      onPressed: c.clearManualCrop,
+                                      child: Text(
+                                        zh ? '清除' : 'Clear',
+                                        style: const TextStyle(fontSize: UiTokens.fsXs),
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                              ),
+                              ],
+                              if (isVidMedia && maxDur > 1.0) ...[
+                                Row(
+                                  children: [
+                                    const Icon(
+                                      Icons.content_cut,
+                                      size: 13,
+                                      color: UiTokens.textMuted,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      '${c.trimStartSec.toStringAsFixed(1)}s – ${(c.trimEndSec > 0 ? c.trimEndSec : maxDur).toStringAsFixed(1)}s',
+                                      style: UiTokens.monoStyle(
+                                        fontSize: UiTokens.fsXs,
+                                        color: UiTokens.textSecondary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                SizedBox(
+                                  height: 26,
+                                  child: RangeSlider(
+                                    min: 0.0,
+                                    max: maxDur,
+                                    values: RangeValues(
+                                      c.trimStartSec.clamp(0.0, maxDur),
+                                      (c.trimEndSec > c.trimStartSec ? c.trimEndSec : maxDur)
+                                          .clamp(0.0, maxDur),
+                                    ),
+                                    onChanged: (rv) => c.setTrimRange(rv.start, rv.end),
+                                  ),
+                                ),
+                              ],
                             ],
                           )
                         : null,

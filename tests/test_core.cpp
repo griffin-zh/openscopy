@@ -1977,6 +1977,61 @@ void TestMetrologyTiffEdgeSnapAndMorphometry() {
   fs::remove_all(tmp, ec);
 }
 
+void TestManualFovCropAndTrimPipeline() {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  const fs::path tmp = fs::current_path() / "qa_tmp_manual_fov";
+  fs::remove_all(tmp, ec);
+  fs::create_directories(tmp, ec);
+
+  const fs::path src_vid = tmp / "input_20f.avi";
+  cv::VideoWriter vw(src_vid.string(), cv::VideoWriter::fourcc('M', 'J', 'P', 'G'), 20.0,
+                     cv::Size(320, 240));
+  Check(vw.isOpened(), "TestManualFovCropAndTrimPipeline opens synthetic MJPG input video");
+  if (vw.isOpened()) {
+    for (int i = 0; i < 20; ++i) {
+      cv::Mat f(240, 320, CV_8UC3, cv::Scalar(30, 50, 80));
+      cv::rectangle(f, cv::Rect(80, 60, 160, 120), cv::Scalar(20, 220, 40), cv::FILLED);
+      vw.write(f);
+    }
+    vw.release();
+
+    const fs::path out_dir = tmp / "clip_out";
+    os_pipeline_options_t popts{};
+    popts.trim_start_sec = 0.25;
+    popts.trim_end_sec = 0.75;
+    popts.enable_visual_isp = 0;
+    popts.use_manual_crop = 1;
+    popts.manual_crop_x_norm = 0.25;
+    popts.manual_crop_y_norm = 0.25;
+    popts.manual_crop_w_norm = 0.50;
+    popts.manual_crop_h_norm = 0.50;
+
+    std::string json(32768, '\0');
+    int32_t written = 0;
+    const os_status_t st = os_run_pipeline(src_vid.string().c_str(), out_dir.string().c_str(),
+                                           &popts, nullptr, nullptr, json.data(),
+                                           static_cast<int32_t>(json.size()), &written);
+    const fs::path out_mp4 = out_dir / "clean_output.mp4";
+    cv::VideoCapture cap(out_mp4.string());
+    const int out_w = static_cast<int>(cap.get(cv::CAP_PROP_FRAME_WIDTH));
+    const int out_h = static_cast<int>(cap.get(cv::CAP_PROP_FRAME_HEIGHT));
+    const int out_f = static_cast<int>(cap.get(cv::CAP_PROP_FRAME_COUNT));
+    cv::Mat sample;
+    cap.read(sample);
+    cap.release();
+
+    Check(st == OS_OK && fs::exists(out_mp4) && out_w == 160 && out_h == 120 &&
+              (out_w % 2 == 0) && (out_h % 2 == 0) && out_f >= 8 && out_f <= 13 &&
+              !sample.empty() && sample.at<cv::Vec3b>(60, 80)[1] > 180,
+          "os_run_pipeline manual FOV crop + trim outputs exact even cropped segment",
+          "st=" + std::to_string(st) + " " + std::to_string(out_w) + "x" +
+              std::to_string(out_h) + " f=" + std::to_string(out_f));
+  }
+
+  fs::remove_all(tmp, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -1996,6 +2051,7 @@ int main() {
   TestGpuAcceleratorParityAndAsyncPipeline();
   TestBilingualTriageAndSideBySideExport();
   TestMetrologyTiffEdgeSnapAndMorphometry();
+  TestManualFovCropAndTrimPipeline();
 
   if (g_failures == 0) {
     std::cout << "\nALL OPENSCOPY CORE TESTS PASSED.\n";

@@ -639,6 +639,63 @@ openscopy::EyepieceCrop ProbeEyepieceCrop(const fs::path& in_path) {
   return crop;
 }
 
+openscopy::EyepieceCrop BuildManualFovCrop(const fs::path& in_path,
+                                           const os_pipeline_options_t& opt,
+                                           bool align_even) {
+  openscopy::EyepieceCrop crop;
+  if (opt.use_manual_crop == 0) return crop;
+  if (opt.manual_crop_w_norm <= 1e-3 || opt.manual_crop_h_norm <= 1e-3) return crop;
+
+  int w = 0;
+  int h = 0;
+  if (fs::is_directory(in_path)) {
+    openscopy::ImageSequenceSource seq(PathToU8(in_path), 60.0);
+    openscopy::FramePacket pkt;
+    if (seq.Open() && seq.NextFrame(pkt)) {
+      w = pkt.bgr.cols;
+      h = pkt.bgr.rows;
+    }
+    seq.Close();
+  } else if (IsImageFileExt(in_path)) {
+    cv::Mat img = cv::imread(PathToU8(in_path), cv::IMREAD_COLOR);
+    w = img.cols;
+    h = img.rows;
+  } else {
+    openscopy::VideoFileSource src(PathToU8(in_path));
+    if (src.Open()) {
+      const auto meta = src.Metadata();
+      w = meta.width;
+      h = meta.height;
+    }
+    src.Close();
+  }
+  if (w < 16 || h < 16) return crop;
+
+  const double nx = std::clamp(opt.manual_crop_x_norm, 0.0, 0.99);
+  const double ny = std::clamp(opt.manual_crop_y_norm, 0.0, 0.99);
+  const double nw = std::clamp(opt.manual_crop_w_norm, 0.01, 1.0 - nx);
+  const double nh = std::clamp(opt.manual_crop_h_norm, 0.01, 1.0 - ny);
+
+  int x = std::clamp(static_cast<int>(std::llround(nx * w)), 0, w - 16);
+  int y = std::clamp(static_cast<int>(std::llround(ny * h)), 0, h - 16);
+  int cw = std::clamp(static_cast<int>(std::llround(nw * w)), 16, w - x);
+  int ch = std::clamp(static_cast<int>(std::llround(nh * h)), 16, h - y);
+
+  if (align_even) {
+    // Windows Media Foundation H.264 encoder requires even dimensions.
+    cw = std::max(16, cw & ~1);
+    ch = std::max(16, ch & ~1);
+    if (x + cw > w) x = std::max(0, w - cw);
+    if (y + ch > h) y = std::max(0, h - ch);
+  }
+
+  crop.roi = cv::Rect(x, y, cw, ch);
+  crop.center = cv::Point2f(x + cw * 0.5f, y + ch * 0.5f);
+  crop.radius = 0.5f * static_cast<float>(std::min(cw, ch));
+  crop.valid = (cw < w || ch < h);
+  return crop;
+}
+
 openscopy::SimpleIspConfig BuildSimpleIspConfig(int32_t fallback_preset,
                                                 int32_t fallback_global_3a,
                                                 const os_isp_params_t* p) {
@@ -1009,10 +1066,18 @@ os_status_t os_run_pipeline(const char* input_path,
   if (opt.objective_label) cal.objective_label = opt.objective_label;
   if (opt.illumination_label) cal.illumination_label = opt.illumination_label;
 
-  // Stage 1: Deterministic geometric eyepiece ROI probe (shared upstream by both ISP and AI branches).
+  // Stage 1: Deterministic geometric crop (manual FOV overrides auto eyepiece detection).
   notify(0.05, "几何视野检测与对齐");
   openscopy::EyepieceCrop crop;
-  if (opt.auto_crop_eyepiece != 0) crop = ProbeEyepieceCrop(fs_in);
+  const bool produces_video = (!is_img && opt.recon_mode != 2);
+  const bool manual_crop_req =
+      opt.use_manual_crop != 0 && opt.manual_crop_w_norm > 1e-3 && opt.manual_crop_h_norm > 1e-3;
+  if (manual_crop_req) {
+    crop = BuildManualFovCrop(fs_in, opt, produces_video);
+  } else if (opt.auto_crop_eyepiece != 0) {
+    crop = ProbeEyepieceCrop(fs_in);
+  }
+  const bool manual_crop_applied = manual_crop_req && crop.valid;
   const int64_t est_in_frames =
       (opt.recon_mode == 2 || opt.recon_mode == 3) ? EstimateInputFrameCount(fs_in) : 1;
   int64_t pre_frames_seen = 0;
@@ -1028,7 +1093,7 @@ os_status_t os_run_pipeline(const char* input_path,
     }
     return crop.valid ? openscopy::MicroIsp::CropFrame(m, crop) : m;
   };
-  if (opt.auto_crop_eyepiece != 0) ++cur_step;
+  if (opt.auto_crop_eyepiece != 0 || manual_crop_applied) ++cur_step;
 
   const openscopy::SimpleIspConfig isp_cfg =
       BuildSimpleIspConfig(opt.isp_preset, opt.enable_global_3a, &opt.isp_params);
@@ -1623,11 +1688,11 @@ os_status_t os_run_pipeline(const char* input_path,
 
     is_video_out = true;
     metrics_zh << "已渲染 " << frames_proc << " 帧 (" << out_w << "×" << out_h << ")";
-    if (crop.valid) metrics_zh << " · 已去目镜黑圈";
+    if (crop.valid) metrics_zh << (manual_crop_applied ? " · 已手动裁切视野" : " · 已去目镜黑圈");
     if (opt.recon_mode == 1) metrics_zh << " · 相位稳像";
     if (ai_pipe) metrics_zh << " · 跟踪个体 " << unique_tracks << " 个";
     metrics_en << "Rendered " << frames_proc << " frames (" << out_w << "x" << out_h << ")";
-    if (crop.valid) metrics_en << " · eyepiece cropped";
+    if (crop.valid) metrics_en << (manual_crop_applied ? " · FOV cropped" : " · eyepiece cropped");
     if (opt.recon_mode == 1) metrics_en << " · stabilized";
     if (ai_pipe) metrics_en << " · " << unique_tracks << " tracked specimens";
   }

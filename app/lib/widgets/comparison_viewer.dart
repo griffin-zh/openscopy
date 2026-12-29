@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/services.dart'
+    show HardwareKeyboard, KeyDownEvent, KeyEvent, KeyRepeatEvent, LogicalKeyboardKey;
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
@@ -12,6 +15,7 @@ import '../models/triage_models.dart';
 import '../state/live_color_matrix.dart';
 import '../state/workbench_controller.dart';
 import '../theme/ui_tokens.dart';
+import 'fov_crop_dialog.dart';
 import 'metrology_overlay.dart';
 
 export 'metrology_overlay.dart'
@@ -49,6 +53,9 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
   double _split = 0.5;
   double _speed = 1.0;
   bool _loop = true;
+
+  final TransformationController _zoomCtrl = TransformationController();
+  double _zoomScale = 1.0;
 
   Player? _rawPlayer;
   VideoController? _rawVideoCtrl;
@@ -128,8 +135,84 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
         enhPl.stream.error.listen(_onMpvError),
       ]);
     }
+    _zoomCtrl.addListener(_onZoomChanged);
+    HardwareKeyboard.instance.addHandler(_handleKeyEvent);
     widget.controller.addListener(_syncMediaSources);
     _syncMediaSources();
+  }
+
+  void _onZoomChanged() {
+    final s = _zoomCtrl.value.getMaxScaleOnAxis();
+    if ((s - _zoomScale).abs() > 0.01 && mounted) {
+      setState(() => _zoomScale = s);
+    }
+  }
+
+  void _setZoomScale(double nextScale) {
+    final clamped = nextScale.clamp(1.0, 8.0);
+    if (clamped <= 1.01) {
+      _zoomCtrl.value = Matrix4.identity();
+      if (_zoomScale != 1.0 && mounted) setState(() => _zoomScale = 1.0);
+      return;
+    }
+    _zoomCtrl.value = Matrix4.diagonal3Values(clamped, clamped, 1.0);
+    if (mounted) setState(() => _zoomScale = clamped);
+  }
+
+  void _resetZoom() => _setZoomScale(1.0);
+
+  void _toggleDoubleTapZoom() {
+    _setZoomScale(_zoomScale > 1.2 ? 1.0 : 2.5);
+  }
+
+  bool _handleKeyEvent(KeyEvent event) {
+    if (_disposed || !mounted) return false;
+    final isDown = event is KeyDownEvent;
+    final isRepeat = event is KeyRepeatEvent;
+    if (!isDown && !isRepeat) return false;
+
+    final hw = HardwareKeyboard.instance;
+    if (hw.isControlPressed || hw.isAltPressed || hw.isMetaPressed) return false;
+
+    // Never hijack typing inside TextFields or when a modal dialog covers the stage.
+    final focusWidget = FocusManager.instance.primaryFocus?.context?.widget;
+    if (focusWidget is EditableText) return false;
+    if (widget.controller.showStaticResultModal) return false;
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) return false;
+
+    final c = widget.controller;
+    final canPlayVideo =
+        c.originalPlayableVideoPath.isNotEmpty || c.hasEnhancedVideoOutput;
+    final key = event.logicalKey;
+
+    if (key == LogicalKeyboardKey.digit0 && isDown) {
+      _resetZoom();
+      return true;
+    }
+    if (!canPlayVideo) return false;
+
+    if (key == LogicalKeyboardKey.space && isDown) {
+      unawaited(_togglePlayPause());
+      return true;
+    }
+    if (key == LogicalKeyboardKey.keyF || key == LogicalKeyboardKey.arrowRight) {
+      unawaited(_stepFrame(1));
+      return true;
+    }
+    if (key == LogicalKeyboardKey.keyB || key == LogicalKeyboardKey.arrowLeft) {
+      unawaited(_stepFrame(-1));
+      return true;
+    }
+    if (key == LogicalKeyboardKey.keyI && isDown) {
+      c.setTrimInAtCurrent();
+      return true;
+    }
+    if (key == LogicalKeyboardKey.keyO && isDown) {
+      c.setTrimOutAtCurrent();
+      return true;
+    }
+    return false;
   }
 
   void _onMpvError(String err) {
@@ -176,6 +259,7 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
     if (_exportNotice.isNotEmpty && mounted) {
       setState(() => _exportNotice = '');
     }
+    _resetZoom();
 
     _loadedRawPath = rawTarget;
     _loadedEnhPath = enhTarget;
@@ -338,6 +422,9 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
     _reopenPending = false;
     _shaderSyncPending = false;
     _shaderDebounce?.cancel();
+    HardwareKeyboard.instance.removeHandler(_handleKeyEvent);
+    _zoomCtrl.removeListener(_onZoomChanged);
+    _zoomCtrl.dispose();
     widget.controller.removeListener(_syncMediaSources);
     for (final s in _subs) {
       s.cancel();
@@ -351,17 +438,25 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
 
   Future<void> _pauseAll() async {
     if (_disposed) return;
+    if (_rawPlayer == null) {
+      if (_playing && mounted) setState(() => _playing = false);
+      return;
+    }
     await Future.wait([
-      if (_rawPlayer != null) _rawPlayer!.pause(),
+      _rawPlayer!.pause(),
       if (_enhPlayer != null) _enhPlayer!.pause(),
     ]);
   }
 
   Future<void> _playAll() async {
     if (_disposed) return;
+    if (_rawPlayer == null) {
+      if (!_playing && mounted) setState(() => _playing = true);
+      return;
+    }
     if (_isDualActive) {
       await Future.wait([
-        if (_rawPlayer != null) _rawPlayer!.play(),
+        _rawPlayer!.play(),
         if (_enhPlayer != null) _enhPlayer!.play(),
       ]);
     } else {
@@ -415,12 +510,28 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
   }
 
   Future<void> _stepFrame(int deltaFrames) async {
-    final seq = widget.controller.activeSequencePreview;
+    final c = widget.controller;
+    if (c.displayMode != ViewportDisplayMode.videoPlayer &&
+        (c.originalPlayableVideoPath.isNotEmpty || c.hasEnhancedVideoOutput)) {
+      c.setDisplayMode(ViewportDisplayMode.videoPlayer);
+    }
+
+    // Reuse libmpv native frame-step commands for single-stream playback.
+    if (!_isDualActive && _rawPlayer?.platform is NativePlayer) {
+      final native = _rawPlayer!.platform! as NativePlayer;
+      try {
+        await _rawPlayer!.pause();
+        await native.command([deltaFrames > 0 ? 'frame-step' : 'frame-back-step']);
+        return;
+      } catch (_) {
+        // Fallback to timestamp seek below if mpv rejects frame stepping.
+      }
+    }
+
+    final seq = c.activeSequencePreview;
     final fps = (!_isDualActive && seq != null && seq.fps > 0.1)
         ? seq.fps
-        : ((widget.controller.triage?.fps ?? 30.0) > 1.0
-            ? widget.controller.triage!.fps
-            : 30.0);
+        : ((c.triage?.fps ?? 30.0) > 1.0 ? c.triage!.fps : 30.0);
     final totalMs = _masterDurationMs;
     if (totalMs <= 0) return;
     final curMs = _masterPositionMs;
@@ -428,6 +539,153 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
     final nextMs = (curMs + stepMs).clamp(0, totalMs);
     await _pauseAll();
     _seekSharedProgress(nextMs / totalMs);
+  }
+
+  Future<Uint8List?> _grabCurrentFramePngBytes() async {
+    final c = widget.controller;
+    final activePlayer = _isDualActive && c.videoCompareLayout != VideoCompareLayout.singleOriginal
+        ? _enhPlayer
+        : _rawPlayer;
+    if (c.displayMode == ViewportDisplayMode.videoPlayer && activePlayer != null) {
+      try {
+        final bytes = await activePlayer.screenshot(format: 'image/png');
+        if (bytes != null && bytes.isNotEmpty) return bytes;
+      } catch (_) {}
+    }
+
+    for (final candidate in [
+      c.compareAfterPath,
+      c.compareBeforePath,
+      if (c.currentInputPath != null && File(c.currentInputPath!).existsSync())
+        c.currentInputPath!,
+    ]) {
+      if (candidate.isEmpty || !File(candidate).existsSync()) continue;
+      final ext = p.extension(candidate).toLowerCase();
+      if (const {'.png', '.jpg', '.jpeg', '.bmp', '.webp'}.contains(ext)) {
+        return File(candidate).readAsBytesSync();
+      }
+    }
+
+    final vidPath = c.enhancedPlayableVideoPath.isNotEmpty
+        ? c.enhancedPlayableVideoPath
+        : c.originalPlayableVideoPath;
+    if (vidPath.isNotEmpty) {
+      final totalMs = _masterDurationMs;
+      final norm = totalMs > 0 ? (_masterPositionMs / totalMs).clamp(0.0, 1.0) : 0.0;
+      final tmpPng = p.join(
+        c.workRootDir,
+        'tmp_snapshot_${DateTime.now().millisecondsSinceEpoch}.png',
+      );
+      final saved = await c.engine.extractVideoFramePng(
+        videoPath: vidPath,
+        normalizedPos: norm,
+        outPngPath: tmpPng,
+      );
+      if (saved != null && File(saved).existsSync()) {
+        final bytes = await File(saved).readAsBytes();
+        try {
+          File(saved).deleteSync();
+        } catch (_) {}
+        return bytes;
+      }
+    }
+    return null;
+  }
+
+  Future<void> _openFovCropDialog() async {
+    final c = widget.controller;
+    final zh = c.isZh;
+    await _pauseAll();
+    final bytes = await _grabCurrentFramePngBytes();
+    if (!mounted) return;
+    if (bytes == null || bytes.isEmpty) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(
+          content: Text(zh ? '当前无可用画面帧进行 FOV 裁切' : 'No frame available for FOV crop'),
+        ),
+      );
+      return;
+    }
+
+    final result = await showDialog<FovCropDialogResult>(
+      context: context,
+      builder: (_) => FovCropDialog(
+        framePngBytes: bytes,
+        zh: zh,
+        initialCrop: c.manualCropNorm,
+        sourceWidth: c.rawSensorWidth,
+        sourceHeight: c.rawSensorHeight,
+        umPerPixel: c.effectiveUmPerPixel,
+      ),
+    );
+    if (result != null && mounted) {
+      c.setManualCropNorm(result.cropNorm);
+    }
+  }
+
+  Future<void> _captureCurrentFramePng() async {
+    final c = widget.controller;
+    final zh = c.isZh;
+    await _pauseAll();
+    final rawBytes = await _grabCurrentFramePngBytes();
+    if (!mounted) return;
+    if (rawBytes == null || rawBytes.isEmpty) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(content: Text(zh ? '截取当前帧失败' : 'Failed to capture current frame')),
+      );
+      return;
+    }
+
+    final loc = await getSaveLocation(
+      suggestedName: 'openscopy_frame_${DateTime.now().millisecondsSinceEpoch}.png',
+      acceptedTypeGroups: [
+        XTypeGroup(
+          label: zh ? 'PNG 图像帧' : 'PNG Frame Snapshot',
+          extensions: const ['png'],
+        ),
+      ],
+    );
+    if (loc == null || loc.path.isEmpty) return;
+
+    final outBytes = await cropPngBytesNorm(rawBytes, c.manualCropNorm);
+    if (outBytes == null || outBytes.isEmpty) return;
+    final file = File(loc.path);
+    file.parent.createSync(recursive: true);
+    await file.writeAsBytes(outBytes, flush: true);
+    if (!mounted) return;
+    final msg = c.hasManualCrop
+        ? (zh ? '已保存 FOV 局部帧：${loc.path}' : 'Saved cropped frame: ${loc.path}')
+        : (zh ? '已保存当前帧：${loc.path}' : 'Saved frame: ${loc.path}');
+    setState(() => _exportNotice = msg);
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  Future<void> _exportQuickClipMp4() async {
+    final c = widget.controller;
+    final zh = c.isZh;
+    if (c.exportingClip || c.busy) return;
+    await _pauseAll();
+    final loc = await getSaveLocation(
+      suggestedName: 'openscopy_clip_${DateTime.now().millisecondsSinceEpoch}.mp4',
+      acceptedTypeGroups: [
+        XTypeGroup(
+          label: zh ? 'MP4 局部剪辑片段' : 'MP4 Video Clip',
+          extensions: const ['mp4'],
+        ),
+      ],
+    );
+    if (loc == null || loc.path.isEmpty) return;
+    final ok = await c.exportQuickClip(
+      loc.path,
+      applyIsp: c.stage3aEnableIsp && (c.isProMode || c.ispParams.useCustomParams),
+      drawScaleBar: c.activeProfile.isCalibrated,
+    );
+    if (!mounted) return;
+    final msg = ok
+        ? (zh ? '已导出视频片段：${loc.path}' : 'Exported video clip: ${loc.path}')
+        : (zh ? '视频片段导出失败' : 'Failed to export video clip');
+    setState(() => _exportNotice = msg);
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(msg)));
   }
 
   void _seekToSequenceFrame(SequencePreviewBundle seq, int frameIndex) {
@@ -650,6 +908,63 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                             const SizedBox(width: 6),
                           ],
                           FilterChip(
+                            key: const Key('btn_open_fov_crop'),
+                            selected: c.hasManualCrop,
+                            label: Text(
+                              c.hasManualCrop
+                                  ? 'FOV ✓'
+                                  : (compactBar ? 'FOV' : (zh ? 'FOV 裁切' : 'FOV Crop')),
+                              style: const TextStyle(fontSize: UiTokens.fsXs),
+                            ),
+                            visualDensity: VisualDensity.compact,
+                            onSelected: (_) => _openFovCropDialog(),
+                          ),
+                          const SizedBox(width: 4),
+                          IconButton(
+                            key: const Key('btn_capture_frame'),
+                            tooltip: zh
+                                ? '截取当前帧保存 PNG（若已设 FOV 则截局部）'
+                                : 'Capture Frame PNG (cropped if FOV set)',
+                            onPressed: _captureCurrentFramePng,
+                            icon: const Icon(Icons.photo_camera_outlined, size: 16),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          const SizedBox(width: 2),
+                          Tooltip(
+                            message: zh ? '点击缩放 / 重置 (快捷键 0)' : 'Zoom / Reset (Key 0)',
+                            child: InkWell(
+                              key: const Key('btn_zoom_reset'),
+                              borderRadius: BorderRadius.circular(UiTokens.rMd),
+                              onTap: _zoomScale > 1.05 ? _resetZoom : () => _setZoomScale(2.0),
+                              child: Container(
+                                constraints: const BoxConstraints(minWidth: 42, minHeight: 28),
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  color: _zoomScale > 1.05
+                                      ? UiTokens.bgAccentSubtle
+                                      : UiTokens.bgElevated,
+                                  borderRadius: BorderRadius.circular(UiTokens.rMd),
+                                  border: Border.all(
+                                    color: _zoomScale > 1.05
+                                        ? UiTokens.borderActive
+                                        : UiTokens.borderSubtle,
+                                  ),
+                                ),
+                                child: Text(
+                                  '${_zoomScale.toStringAsFixed(1)}×',
+                                  style: UiTokens.monoStyle(
+                                    fontSize: UiTokens.fsXs,
+                                    color: _zoomScale > 1.05
+                                        ? UiTokens.accentBright
+                                        : UiTokens.textSecondary,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          FilterChip(
                             key: const Key('btn_toggle_ruler'),
                             selected: c.rulerActive,
                             label: Text(
@@ -753,11 +1068,28 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
   }) {
     final zh = c.isZh;
     if (mode == ViewportDisplayMode.videoPlayer && canPlayVideo) {
+      Widget wrapVideoZoom(Widget stageChild) {
+        if (c.rulerActive) return stageChild;
+        final isWipe = dualVideoReady && c.videoCompareLayout == VideoCompareLayout.splitWipe;
+        return GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          onDoubleTap: _toggleDoubleTapZoom,
+          child: InteractiveViewer(
+            key: const Key('video_zoom_viewer'),
+            transformationController: _zoomCtrl,
+            minScale: 1.0,
+            maxScale: 8.0,
+            panEnabled: !isWipe || _zoomScale > 1.05,
+            child: stageChild,
+          ),
+        );
+      }
+
       if (_rawVideoCtrl != null && _enhVideoCtrl != null) {
         return Stack(
           fit: StackFit.expand,
           children: [
-            _buildVideoLayout(c, dualVideoReady, activeBoxes),
+            wrapVideoZoom(_buildVideoLayout(c, dualVideoReady, activeBoxes)),
             if (_playerError.isNotEmpty)
               Positioned(
                 left: 12,
@@ -789,7 +1121,7 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
       final testMatrix =
           (dualVideoReady ? c.liveEnhancedVideoDeltaMatrix : c.liveRawVideoColorMatrix) ??
               kIdentityColorMatrix;
-      return Stack(
+      return wrapVideoZoom(Stack(
         fit: StackFit.expand,
         children: [
           ColorFiltered(
@@ -825,7 +1157,7 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
               },
             ),
         ],
-      );
+      ));
     }
 
     if (!hasBefore && !hasAfter) {
@@ -1336,26 +1668,31 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           IconButton(
-                            tooltip: zh ? '上一帧（同步步进）' : 'Previous frame (synced step)',
+                            key: const Key('btn_step_prev_frame'),
+                            tooltip: zh ? '上一帧 (B / ←)' : 'Previous frame (B / Left)',
                             onPressed: () => _stepFrame(-1),
                             icon: const Icon(Icons.skip_previous_outlined, size: 18),
                             visualDensity: VisualDensity.compact,
                           ),
-                          FilledButton.tonalIcon(
-                            key: const Key('btn_play_pause'),
-                            onPressed: _togglePlayPause,
-                            icon: Icon(_playing ? Icons.pause : Icons.play_arrow, size: 17),
-                            label: Text(
-                              dualVideoReady
-                                  ? (_playing
-                                      ? (zh ? '同步暂停' : 'Sync Pause')
-                                      : (zh ? '同步播放' : 'Sync Play'))
-                                  : (_playing ? (zh ? '暂停' : 'Pause') : (zh ? '播放' : 'Play')),
-                              style: const TextStyle(fontSize: UiTokens.fsXs),
+                          Tooltip(
+                            message: zh ? '播放 / 暂停 (Space)' : 'Play / Pause (Space)',
+                            child: FilledButton.tonalIcon(
+                              key: const Key('btn_play_pause'),
+                              onPressed: _togglePlayPause,
+                              icon: Icon(_playing ? Icons.pause : Icons.play_arrow, size: 17),
+                              label: Text(
+                                dualVideoReady
+                                    ? (_playing
+                                        ? (zh ? '同步暂停' : 'Sync Pause')
+                                        : (zh ? '同步播放' : 'Sync Play'))
+                                    : (_playing ? (zh ? '暂停' : 'Pause') : (zh ? '播放' : 'Play')),
+                                style: const TextStyle(fontSize: UiTokens.fsXs),
+                              ),
                             ),
                           ),
                           IconButton(
-                            tooltip: zh ? '下一帧（同步步进）' : 'Next frame (synced step)',
+                            key: const Key('btn_step_next_frame'),
+                            tooltip: zh ? '下一帧 (F / →)' : 'Next frame (F / Right)',
                             onPressed: () => _stepFrame(1),
                             icon: const Icon(Icons.skip_next_outlined, size: 18),
                             visualDensity: VisualDensity.compact,
@@ -1400,6 +1737,48 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                       Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
+                          IconButton(
+                            key: const Key('btn_set_trim_in'),
+                            tooltip: zh
+                                ? '设入点 In (I) · 当前 ${c.trimStartSec.toStringAsFixed(1)}s'
+                                : 'Set In-point (I) · ${c.trimStartSec.toStringAsFixed(1)}s',
+                            onPressed: c.setTrimInAtCurrent,
+                            icon: const Icon(Icons.first_page_rounded, size: 17),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          IconButton(
+                            key: const Key('btn_set_trim_out'),
+                            tooltip: zh
+                                ? '设出点 Out (O) · 当前 ${(c.trimEndSec > 0 ? c.trimEndSec : totalMs / 1000.0).toStringAsFixed(1)}s'
+                                : 'Set Out-point (O) · ${(c.trimEndSec > 0 ? c.trimEndSec : totalMs / 1000.0).toStringAsFixed(1)}s',
+                            onPressed: c.setTrimOutAtCurrent,
+                            icon: const Icon(Icons.last_page_rounded, size: 17),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          Tooltip(
+                            message: zh
+                                ? '按当前入出点与 FOV 裁切导出局部视频 MP4'
+                                : 'Export trimmed / FOV-cropped MP4 clip',
+                            child: OutlinedButton.icon(
+                              key: const Key('btn_export_clip_mp4'),
+                              onPressed:
+                                  (c.exportingClip || c.busy) ? null : _exportQuickClipMp4,
+                              icon: c.exportingClip
+                                  ? const SizedBox(
+                                      width: 12,
+                                      height: 12,
+                                      child: CircularProgressIndicator(strokeWidth: 1.8),
+                                    )
+                                  : const Icon(Icons.content_cut, size: 14),
+                              label: Text(
+                                c.exportingClip
+                                    ? (zh ? '导出中' : 'Saving')
+                                    : (zh ? '导片段' : 'Clip'),
+                                style: const TextStyle(fontSize: UiTokens.fsXs),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
                           PopupMenuButton<double>(
                             key: const Key('btn_playback_speed'),
                             tooltip: zh ? '播放倍速' : 'Playback Speed',
@@ -1477,6 +1856,20 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                   Positioned.fill(
                     child: CustomPaint(
                       painter: _SharpnessSparklinePainter(tr.sharpnessCurve),
+                    ),
+                  ),
+                if (c.hasCustomTrimRange && totalMs > 0)
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: CustomPaint(
+                        painter: _TrimSpanOverlayPainter(
+                          startNorm: (c.trimStartSec * 1000.0 / totalMs).clamp(0.0, 1.0),
+                          endNorm: ((c.trimEndSec > 0 ? c.trimEndSec : totalMs / 1000.0) *
+                                  1000.0 /
+                                  totalMs)
+                              .clamp(0.0, 1.0),
+                        ),
+                      ),
                     ),
                   ),
                 Slider(
@@ -1650,6 +2043,30 @@ class _SharpnessSparklinePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _SharpnessSparklinePainter old) => old.curve != curve;
+}
+
+class _TrimSpanOverlayPainter extends CustomPainter {
+  const _TrimSpanOverlayPainter({required this.startNorm, required this.endNorm});
+  final double startNorm;
+  final double endNorm;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (endNorm <= startNorm) return;
+    final x1 = startNorm * size.width;
+    final x2 = endNorm * size.width;
+    final fill = Paint()..color = const Color(0x3838BDF8);
+    final edge = Paint()
+      ..color = UiTokens.accentBright
+      ..strokeWidth = 2.0;
+    canvas.drawRect(Rect.fromLTRB(x1, 4, x2, size.height - 4), fill);
+    canvas.drawLine(Offset(x1, 2), Offset(x1, size.height - 2), edge);
+    canvas.drawLine(Offset(x2, 2), Offset(x2, size.height - 2), edge);
+  }
+
+  @override
+  bool shouldRepaint(covariant _TrimSpanOverlayPainter old) =>
+      old.startNorm != startNorm || old.endNorm != endNorm;
 }
 
 class LeftFractionClipper extends CustomClipper<Rect> {
