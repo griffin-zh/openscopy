@@ -44,6 +44,9 @@ struct TrackerConfig {
   double iou = 0.25;
   int max_missed = 10;
   double ema_alpha = 0.45;
+  int vote_window = 7;
+  double switch_hysteresis = 0.10;
+  int min_confirm_frames = 1;
 };
 
 // Single-stage detect+classify package (model_manifest.json schema_version 2).

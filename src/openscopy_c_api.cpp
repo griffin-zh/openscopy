@@ -1745,31 +1745,80 @@ os_status_t os_run_pipeline(const char* input_path,
 
 namespace {
 
-// 3-layer temporal ROI stabilizer: velocity-adaptive box EMA, brief missed-frame coasting,
-// and single-frame marginal-confidence flash filtering.
+// Multi-frame ROI stabilizer: 7-frame sliding majority vote + 0.10 hysteresis switching,
+// min_confirm_frames gate, ByteTrack two-tier continuation, dormant re-ID memory, and track NMS.
 class StabilizedRoiTracker {
  public:
   void Reset() {
     next_id_ = 1;
+    steps_since_reset_ = 0;
     last_ts_ms_ = -1.0;
     tracks_.clear();
   }
 
-  std::vector<os_live_roi_v2_t> Update(const std::vector<openscopy::SpecimenDetection>& dets,
+  bool HasConfirmedTracks(int min_confirm) const {
+    for (const auto& tr : tracks_) {
+      if (tr.hits >= min_confirm && tr.missed <= 6) return true;
+    }
+    return false;
+  }
+
+  std::vector<os_live_roi_v2_t> Update(const std::vector<openscopy::SpecimenDetection>& high_dets,
+                                       const std::vector<openscopy::SpecimenDetection>& low_dets,
                                        double ts_ms,
                                        int frame_w,
                                        int frame_h,
-                                       double um_per_pixel) {
+                                       double um_per_pixel,
+                                       int min_confirm_frames = 2,
+                                       int vote_window = 7,
+                                       double switch_hysteresis = 0.10) {
     const double fw = std::max(1, frame_w);
     const double fh = std::max(1, frame_h);
+    const int min_confirm = std::max(1, min_confirm_frames);
+    const int win_cap = std::max(1, vote_window);
+    const float hyst = static_cast<float>(std::max(0.0, switch_hysteresis));
     const double dt_sec =
         (last_ts_ms_ >= 0.0 && ts_ms > last_ts_ms_)
             ? std::clamp((ts_ms - last_ts_ms_) * 0.001, 0.016, 0.50)
-            : (1.0 / 12.0);
+            : (1.0 / 15.0);
     last_ts_ms_ = ts_ms;
 
-    std::vector<bool> track_used(tracks_.size(), false);
-    for (const auto& d : dets) {
+    auto score_pair = [&](const Track& tr, const openscopy::SpecimenDetection& d,
+                          bool strict_tier) -> double {
+      const double rcx = d.bbox_px.x + d.bbox_px.width * 0.5;
+      const double rcy = d.bbox_px.y + d.bbox_px.height * 0.5;
+      const double rw = std::max(2.0, d.bbox_px.width);
+      const double rh = std::max(2.0, d.bbox_px.height);
+      const double lead = tr.missed == 0 ? 0.75 : 0.40;
+      const double pcx = tr.cx + tr.vx * dt_sec * lead;
+      const double pcy = tr.cy + tr.vy * dt_sec * lead;
+      const cv::Rect2d pred_box(pcx - tr.w * 0.5, pcy - tr.h * 0.5, tr.w, tr.h);
+      const cv::Rect2d cur_box(tr.cx - tr.w * 0.5, tr.cy - tr.h * 0.5, tr.w, tr.h);
+      const double iou = std::max(openscopy::MicroPipeline::BoxIoU(d.bbox_px, pred_box),
+                                  openscopy::MicroPipeline::BoxIoU(d.bbox_px, cur_box));
+      const double diag = std::max(12.0, std::hypot(tr.w, tr.h));
+      const double dist_ratio = std::hypot(rcx - pcx, rcy - pcy) / diag;
+      const double d_area = rw * rh;
+      const double t_area = std::max(4.0, tr.w * tr.h);
+      const double area_ratio = std::min(d_area, t_area) / std::max(d_area, t_area);
+      const double cls_bonus = (d.class_id == tr.committed_class) ? 0.08 : 0.0;
+
+      if (strict_tier) {
+        if (iou >= 0.28) return iou + cls_bonus;
+        if (dist_ratio < 0.36 && area_ratio >= 0.45) {
+          return 0.24 * (1.0 - dist_ratio / 0.36) + cls_bonus;
+        }
+        return 0.0;
+      }
+      if (iou >= 0.16) return iou + cls_bonus;
+      const double max_dist = (tr.missed <= 3) ? 0.82 : 0.55;
+      if (dist_ratio < max_dist && area_ratio >= 0.30) {
+        return 0.24 * (1.0 - dist_ratio / max_dist) + cls_bonus;
+      }
+      return 0.0;
+    };
+
+    auto apply_match = [&](Track& tr, const openscopy::SpecimenDetection& d, bool is_high_tier) {
       const double rcx = d.bbox_px.x + d.bbox_px.width * 0.5;
       const double rcy = d.bbox_px.y + d.bbox_px.height * 0.5;
       const double rw = std::max(2.0, d.bbox_px.width);
@@ -1780,182 +1829,295 @@ class StabilizedRoiTracker {
       const double rcirc = d.morph.circularity > 0.0 ? d.morph.circularity : 0.75;
       const double rang_rad = d.morph.angle_deg * (CV_PI / 180.0);
 
-      int best_ti = -1;
-      double best_score = 0.0;
-      for (size_t ti = 0; ti < tracks_.size(); ++ti) {
-        if (track_used[ti]) continue;
-        const auto& tr = tracks_[ti];
-        const double pcx = tr.cx + tr.vx * dt_sec * 0.5;
-        const double pcy = tr.cy + tr.vy * dt_sec * 0.5;
-        const cv::Rect2d pred_box(pcx - tr.w * 0.5, pcy - tr.h * 0.5, tr.w, tr.h);
-        const double iou = openscopy::MicroPipeline::BoxIoU(d.bbox_px, pred_box);
-        const double diag = std::max(12.0, std::hypot(tr.w, tr.h));
-        const double dist_ratio = std::hypot(rcx - pcx, rcy - pcy) / diag;
-        double match_s = iou;
-        if (iou < 0.18 && tr.class_id == d.class_id && dist_ratio < 0.40) {
-          match_s = 0.22 * (1.0 - dist_ratio / 0.40);
-        }
-        if (match_s > 0.16 && match_s > best_score) {
-          best_score = match_s;
-          best_ti = static_cast<int>(ti);
+      const double prev_cx = tr.cx;
+      const double prev_cy = tr.cy;
+      const double disp = std::hypot(rcx - tr.cx, rcy - tr.cy);
+      const double diag = std::max(12.0, std::hypot(tr.w, tr.h));
+      const double disp_ratio = disp / diag;
+      const double a_pos = std::clamp(0.40 + 1.35 * disp_ratio, 0.40, 0.90);
+      const double a_sz = std::clamp(0.26 + 0.75 * disp_ratio, 0.26, 0.70);
+      const double eff_dt = dt_sec * std::max(1, tr.missed + 1);
+      const double inst_vx = (rcx - tr.cx) / eff_dt;
+      const double inst_vy = (rcy - tr.cy) / eff_dt;
+      tr.vx = 0.50 * inst_vx + 0.50 * tr.vx;
+      tr.vy = 0.50 * inst_vy + 0.50 * tr.vy;
+      tr.cx = a_pos * rcx + (1.0 - a_pos) * tr.cx;
+      tr.cy = a_pos * rcy + (1.0 - a_pos) * tr.cy;
+      tr.w = a_sz * rw + (1.0 - a_sz) * tr.w;
+      tr.h = a_sz * rh + (1.0 - a_sz) * tr.h;
+      tr.speed_px_s = std::hypot(tr.vx, tr.vy);
+
+      tr.path_len_px += std::hypot(tr.cx - prev_cx, tr.cy - prev_cy);
+      tr.elapsed_sec += dt_sec;
+
+      tr.major_px = 0.36 * rmaj + 0.64 * tr.major_px;
+      tr.minor_px = 0.36 * rmin + 0.64 * tr.minor_px;
+      tr.area_px2 = 0.36 * rarea + 0.64 * tr.area_px2;
+      tr.circularity = 0.32 * rcirc + 0.68 * tr.circularity;
+      tr.cos2a = 0.38 * std::cos(2.0 * rang_rad) + 0.62 * tr.cos2a;
+      tr.sin2a = 0.38 * std::sin(2.0 * rang_rad) + 0.62 * tr.sin2a;
+
+      AppendTrailPoint(tr, tr.cx, tr.cy, ts_ms, false);
+
+      int obs_cls = d.class_id;
+      if (!d.scores.empty()) {
+        obs_cls = static_cast<int>(std::max_element(d.scores.begin(), d.scores.end()) -
+                                   d.scores.begin());
+      }
+      if (tr.scores.size() == d.scores.size() && !d.scores.empty()) {
+        const float alpha = is_high_tier ? 0.38f : 0.18f;
+        for (size_t k = 0; k < tr.scores.size(); ++k) {
+          tr.scores[k] = alpha * d.scores[k] + (1.0f - alpha) * tr.scores[k];
         }
       }
 
-      if (best_ti >= 0) {
-        auto& tr = tracks_[best_ti];
-        track_used[best_ti] = true;
-        const double prev_cx = tr.cx;
-        const double prev_cy = tr.cy;
-        const double disp = std::hypot(rcx - tr.cx, rcy - tr.cy);
-        const double diag = std::max(12.0, std::hypot(tr.w, tr.h));
-        const double disp_ratio = disp / diag;
-        const double a_pos = std::clamp(0.38 + 1.40 * disp_ratio, 0.38, 0.88);
-        const double a_sz = std::clamp(0.28 + 0.80 * disp_ratio, 0.28, 0.72);
-        const double inst_vx = (rcx - tr.cx) / dt_sec;
-        const double inst_vy = (rcy - tr.cy) / dt_sec;
-        tr.vx = 0.55 * inst_vx + 0.45 * tr.vx;
-        tr.vy = 0.55 * inst_vy + 0.45 * tr.vy;
-        tr.cx = a_pos * rcx + (1.0 - a_pos) * tr.cx;
-        tr.cy = a_pos * rcy + (1.0 - a_pos) * tr.cy;
-        tr.w = a_sz * rw + (1.0 - a_sz) * tr.w;
-        tr.h = a_sz * rh + (1.0 - a_sz) * tr.h;
-        tr.speed_px_s = std::hypot(tr.vx, tr.vy);
+      if (is_high_tier || obs_cls == tr.committed_class) {
+        tr.vote_ring.push_back(obs_cls);
+        while (static_cast<int>(tr.vote_ring.size()) > win_cap) tr.vote_ring.pop_front();
+      }
+      if (is_high_tier) tr.hits++;
+      tr.missed = 0;
 
-        const double step_px = std::hypot(tr.cx - prev_cx, tr.cy - prev_cy);
-        tr.path_len_px += step_px;
-        tr.elapsed_sec += dt_sec;
-
-        // Smooth headless axis angle in doubled-angle vector space to prevent +-90 deg wrap jumps.
-        tr.major_px = 0.38 * rmaj + 0.62 * tr.major_px;
-        tr.minor_px = 0.38 * rmin + 0.62 * tr.minor_px;
-        tr.area_px2 = 0.38 * rarea + 0.62 * tr.area_px2;
-        tr.circularity = 0.35 * rcirc + 0.65 * tr.circularity;
-        tr.cos2a = 0.42 * std::cos(2.0 * rang_rad) + 0.58 * tr.cos2a;
-        tr.sin2a = 0.42 * std::sin(2.0 * rang_rad) + 0.58 * tr.sin2a;
-
-        AppendTrailPoint(tr, tr.cx, tr.cy, ts_ms, false);
-
-        if (tr.scores.size() == d.scores.size() && !d.scores.empty()) {
-          for (size_t k = 0; k < tr.scores.size(); ++k) {
-            tr.scores[k] = 0.55f * d.scores[k] + 0.45f * tr.scores[k];
+      // 7-frame sliding majority vote + 0.10 hysteresis switching.
+      if (!tr.vote_ring.empty()) {
+        std::map<int, int> counts;
+        for (int c_id : tr.vote_ring) counts[c_id]++;
+        int cand_cls = tr.committed_class;
+        int best_votes = -1;
+        float best_ema = -1.0f;
+        for (const auto& [c_id, cnt] : counts) {
+          const float s = (c_id >= 0 && c_id < static_cast<int>(tr.scores.size()))
+                              ? tr.scores[static_cast<size_t>(c_id)]
+                              : 0.0f;
+          if (cnt > best_votes || (cnt == best_votes && s > best_ema)) {
+            best_votes = cnt;
+            best_ema = s;
+            cand_cls = c_id;
           }
-          const auto it = std::max_element(tr.scores.begin(), tr.scores.end());
-          tr.class_id = static_cast<int>(it - tr.scores.begin());
-          tr.conf = *it;
-        } else {
-          tr.class_id = d.class_id;
-          tr.conf = 0.6f * d.conf + 0.4f * tr.conf;
         }
-        tr.hits++;
-        tr.missed = 0;
+        if (cand_cls != tr.committed_class) {
+          const int cur_votes = counts[tr.committed_class];
+          const float cur_ema =
+              (tr.committed_class >= 0 && tr.committed_class < static_cast<int>(tr.scores.size()))
+                  ? tr.scores[static_cast<size_t>(tr.committed_class)]
+                  : 0.0f;
+          if (tr.hits <= 2) {
+            if (best_votes > cur_votes || (best_votes == cur_votes && best_ema > cur_ema)) {
+              tr.committed_class = cand_cls;
+            }
+          } else {
+            const int min_maj = (static_cast<int>(tr.vote_ring.size()) + 1) / 2;
+            if (best_votes > cur_votes && best_votes >= min_maj && best_ema >= cur_ema + hyst) {
+              tr.committed_class = cand_cls;
+            }
+          }
+        }
+      }
+      if (!tr.scores.empty() && tr.committed_class >= 0 &&
+          tr.committed_class < static_cast<int>(tr.scores.size())) {
+        tr.conf = tr.scores[static_cast<size_t>(tr.committed_class)];
       } else {
-        Track nt;
-        nt.id = next_id_++;
-        nt.cx = rcx;
-        nt.cy = rcy;
-        nt.origin_cx = rcx;
-        nt.origin_cy = rcy;
-        nt.w = rw;
-        nt.h = rh;
-        nt.major_px = rmaj;
-        nt.minor_px = rmin;
-        nt.area_px2 = rarea;
-        nt.circularity = rcirc;
-        nt.cos2a = std::cos(2.0 * rang_rad);
-        nt.sin2a = std::sin(2.0 * rang_rad);
-        nt.scores = d.scores;
-        nt.class_id = d.class_id;
-        nt.conf = d.conf;
-        nt.hits = 1;
-        nt.missed = 0;
-        AppendTrailPoint(nt, rcx, rcy, ts_ms, true);
-        tracks_.push_back(std::move(nt));
-        track_used.push_back(true);
+        tr.conf = 0.5f * d.conf + 0.5f * tr.conf;
+      }
+    };
+
+    // Stage 1: Greedy global-best association against high-confidence detections.
+    struct CandPair {
+      double score;
+      size_t ti;
+      size_t di;
+    };
+    std::vector<CandPair> hi_pairs;
+    for (size_t ti = 0; ti < tracks_.size(); ++ti) {
+      for (size_t di = 0; di < high_dets.size(); ++di) {
+        const double sc = score_pair(tracks_[ti], high_dets[di], false);
+        if (sc > 0.16) hi_pairs.push_back({sc, ti, di});
+      }
+    }
+    std::sort(hi_pairs.begin(), hi_pairs.end(),
+              [](const CandPair& a, const CandPair& b) { return a.score > b.score; });
+
+    std::vector<bool> track_used(tracks_.size(), false);
+    std::vector<bool> hi_used(high_dets.size(), false);
+    for (const auto& cp : hi_pairs) {
+      if (track_used[cp.ti] || hi_used[cp.di]) continue;
+      track_used[cp.ti] = true;
+      hi_used[cp.di] = true;
+      apply_match(tracks_[cp.ti], high_dets[cp.di], true);
+    }
+
+    // Stage 2: ByteTrack continuation for unmatched already-confirmed tracks on brief blur/focus dips.
+    if (!low_dets.empty()) {
+      std::vector<CandPair> lo_pairs;
+      for (size_t ti = 0; ti < tracks_.size(); ++ti) {
+        if (track_used[ti]) continue;
+        if (tracks_[ti].hits < min_confirm || tracks_[ti].missed > 5) continue;
+        for (size_t di = 0; di < low_dets.size(); ++di) {
+          const double sc = score_pair(tracks_[ti], low_dets[di], true);
+          if (sc > 0.20) lo_pairs.push_back({sc, ti, di});
+        }
+      }
+      std::sort(lo_pairs.begin(), lo_pairs.end(),
+                [](const CandPair& a, const CandPair& b) { return a.score > b.score; });
+      std::vector<bool> lo_used(low_dets.size(), false);
+      for (const auto& cp : lo_pairs) {
+        if (track_used[cp.ti] || lo_used[cp.di]) continue;
+        track_used[cp.ti] = true;
+        lo_used[cp.di] = true;
+        apply_match(tracks_[cp.ti], low_dets[cp.di], false);
       }
     }
 
-    std::vector<os_live_roi_v2_t> out;
+    // Spawn tentative tracks only from unmatched high-tier detections (never from low_dets).
+    for (size_t di = 0; di < high_dets.size(); ++di) {
+      if (hi_used[di]) continue;
+      const auto& d = high_dets[di];
+      const double rcx = d.bbox_px.x + d.bbox_px.width * 0.5;
+      const double rcy = d.bbox_px.y + d.bbox_px.height * 0.5;
+      const double rw = std::max(2.0, d.bbox_px.width);
+      const double rh = std::max(2.0, d.bbox_px.height);
+      const double rmaj = d.morph.major_px > 1.0 ? d.morph.major_px : std::max(rw, rh);
+      const double rmin = d.morph.minor_px > 1.0 ? d.morph.minor_px : std::min(rw, rh);
+      const double rarea = d.morph.area_px2 > 1.0 ? d.morph.area_px2 : (0.7854 * rmaj * rmin);
+      const double rcirc = d.morph.circularity > 0.0 ? d.morph.circularity : 0.75;
+      const double rang_rad = d.morph.angle_deg * (CV_PI / 180.0);
+
+      Track nt;
+      nt.cx = rcx;
+      nt.cy = rcy;
+      nt.origin_cx = rcx;
+      nt.origin_cy = rcy;
+      nt.w = rw;
+      nt.h = rh;
+      nt.major_px = rmaj;
+      nt.minor_px = rmin;
+      nt.area_px2 = rarea;
+      nt.circularity = rcirc;
+      nt.cos2a = std::cos(2.0 * rang_rad);
+      nt.sin2a = std::sin(2.0 * rang_rad);
+      nt.scores = d.scores;
+      nt.committed_class = d.class_id;
+      nt.vote_ring.push_back(d.class_id);
+      nt.conf = d.conf;
+      // Bootstrap initial paused/seek frame for clear targets while requiring strict multi-frame confirmation during playback.
+      nt.hits = (steps_since_reset_ == 0 && d.conf >= 0.62f) ? min_confirm : 1;
+      nt.missed = 0;
+      AppendTrailPoint(nt, rcx, rcy, ts_ms, true);
+      tracks_.push_back(std::move(nt));
+      track_used.push_back(true);
+    }
+    ++steps_since_reset_;
+
+    for (auto& tr : tracks_) {
+      if (tr.hits >= min_confirm && tr.id == 0) tr.id = next_id_++;
+    }
+
+    // Stage 3: Two-stage coasting (visible hold <= 3 ticks; dormant re-ID memory <= 14 ticks).
     for (size_t i = 0; i < tracks_.size();) {
       auto& tr = tracks_[i];
       if (!track_used[i]) {
         tr.missed++;
-        const bool confirmed = (tr.hits >= 2 || tr.conf >= 0.58f);
-        if (!confirmed || tr.missed > 2) {
+        const int max_keep = (tr.hits >= min_confirm) ? 14 : 1;
+        if (tr.missed > max_keep) {
           tracks_.erase(tracks_.begin() + static_cast<std::ptrdiff_t>(i));
           track_used.erase(track_used.begin() + static_cast<std::ptrdiff_t>(i));
           continue;
         }
-        // Gently coast across 1-2 missed inference ticks so valid organisms never blink out.
-        tr.cx = std::clamp(tr.cx + tr.vx * dt_sec * 0.35, tr.w * 0.25, fw - tr.w * 0.25);
-        tr.cy = std::clamp(tr.cy + tr.vy * dt_sec * 0.35, tr.h * 0.25, fh - tr.h * 0.25);
-      }
-
-      if (tr.hits >= 2 || tr.conf >= 0.53f) {
-        const float x1 = static_cast<float>(std::clamp((tr.cx - tr.w * 0.5) / fw, 0.0, 1.0));
-        const float y1 = static_cast<float>(std::clamp((tr.cy - tr.h * 0.5) / fh, 0.0, 1.0));
-        const float x2 = static_cast<float>(std::clamp((tr.cx + tr.w * 0.5) / fw, 0.0, 1.0));
-        const float y2 = static_cast<float>(std::clamp((tr.cy + tr.h * 0.5) / fh, 0.0, 1.0));
-        if (x2 > x1 + 1e-4f && y2 > y1 + 1e-4f) {
-          const float decay = tr.missed == 0 ? 1.0f : (tr.missed == 1 ? 0.90f : 0.78f);
-          const double net_disp_px = std::hypot(tr.cx - tr.origin_cx, tr.cy - tr.origin_cy);
-          const double mean_spd_px =
-              tr.elapsed_sec > 1e-3 ? (tr.path_len_px / tr.elapsed_sec) : tr.speed_px_s;
-          const double lin =
-              tr.path_len_px > 2.0 ? std::clamp(net_disp_px / tr.path_len_px, 0.0, 1.0) : 1.0;
-          const double ang_deg = 0.5 * std::atan2(tr.sin2a, tr.cos2a) * (180.0 / CV_PI);
-
-          os_live_roi_v2_t r{};
-          r.x1_norm = x1;
-          r.y1_norm = y1;
-          r.x2_norm = x2;
-          r.y2_norm = y2;
-          r.conf = tr.conf * decay;
-          r.major_px = static_cast<float>(tr.major_px);
-          r.minor_px = static_cast<float>(std::min(tr.major_px, tr.minor_px));
-          r.angle_deg = static_cast<float>(ang_deg);
-          r.area_px2 = static_cast<float>(tr.area_px2);
-          r.circularity = static_cast<float>(std::clamp(tr.circularity, 0.01, 1.0));
-          r.speed_px_s = static_cast<float>(tr.speed_px_s);
-          r.mean_speed_px_s = static_cast<float>(mean_spd_px);
-          r.path_len_px = static_cast<float>(tr.path_len_px);
-          r.net_disp_px = static_cast<float>(net_disp_px);
-          r.linearity = static_cast<float>(lin);
-
-          if (um_per_pixel > 0.0) {
-            const double u = um_per_pixel;
-            r.major_um = static_cast<float>(r.major_px * u);
-            r.minor_um = static_cast<float>(r.minor_px * u);
-            r.area_um2 = static_cast<float>(r.area_px2 * u * u);
-            r.speed_um_s = static_cast<float>(r.speed_px_s * u);
-            r.mean_speed_um_s = static_cast<float>(r.mean_speed_px_s * u);
-            r.path_len_um = static_cast<float>(r.path_len_px * u);
-            r.net_disp_um = static_cast<float>(r.net_disp_px * u);
-          }
-
-          r.track_id = tr.id;
-          r.class_id = tr.class_id;
-          r.coasting = tr.missed;
-
-          const int n_trail =
-              std::min(static_cast<int>(tr.trail.size()), OS_LIVE_TRAIL_MAX);
-          r.trail_count = n_trail;
-          const size_t base = tr.trail.size() - static_cast<size_t>(n_trail);
-          for (int k = 0; k < n_trail; ++k) {
-            r.trail_x_norm[k] =
-                static_cast<float>(std::clamp(tr.trail[base + k].x / fw, 0.0, 1.0));
-            r.trail_y_norm[k] =
-                static_cast<float>(std::clamp(tr.trail[base + k].y / fh, 0.0, 1.0));
-          }
-          if (r.trail_count > 0) {
-            r.trail_x_norm[r.trail_count - 1] =
-                static_cast<float>(std::clamp(tr.cx / fw, 0.0, 1.0));
-            r.trail_y_norm[r.trail_count - 1] =
-                static_cast<float>(std::clamp(tr.cy / fh, 0.0, 1.0));
-          }
-          out.push_back(r);
+        if (tr.missed <= 3) {
+          tr.cx = std::clamp(tr.cx + tr.vx * dt_sec * 0.35, tr.w * 0.25, fw - tr.w * 0.25);
+          tr.cy = std::clamp(tr.cy + tr.vy * dt_sec * 0.35, tr.h * 0.25, fh - tr.h * 0.25);
         }
       }
       ++i;
+    }
+
+    // Stage 4: Track-level NMS deduplication when two tracks converge onto the same organism.
+    for (size_t i = 0; i < tracks_.size(); ++i) {
+      for (size_t j = i + 1; j < tracks_.size();) {
+        const cv::Rect2d bi(tracks_[i].cx - tracks_[i].w * 0.5, tracks_[i].cy - tracks_[i].h * 0.5,
+                            tracks_[i].w, tracks_[i].h);
+        const cv::Rect2d bj(tracks_[j].cx - tracks_[j].w * 0.5, tracks_[j].cy - tracks_[j].h * 0.5,
+                            tracks_[j].w, tracks_[j].h);
+        const double iou = openscopy::MicroPipeline::BoxIoU(bi, bj);
+        if (iou > 0.52) {
+          const bool keep_i = (tracks_[i].hits > tracks_[j].hits) ||
+                              (tracks_[i].hits == tracks_[j].hits && tracks_[i].id < tracks_[j].id);
+          if (keep_i) {
+            tracks_.erase(tracks_.begin() + static_cast<std::ptrdiff_t>(j));
+            continue;
+          } else {
+            tracks_.erase(tracks_.begin() + static_cast<std::ptrdiff_t>(i));
+            --i;
+            break;
+          }
+        }
+        ++j;
+      }
+    }
+
+    std::vector<os_live_roi_v2_t> out;
+    for (const auto& tr : tracks_) {
+      // Strictly enforce min_confirm_frames and hide dormant tracks (missed > 3).
+      if (tr.hits < min_confirm || tr.missed > 3) continue;
+      const float x1 = static_cast<float>(std::clamp((tr.cx - tr.w * 0.5) / fw, 0.0, 1.0));
+      const float y1 = static_cast<float>(std::clamp((tr.cy - tr.h * 0.5) / fh, 0.0, 1.0));
+      const float x2 = static_cast<float>(std::clamp((tr.cx + tr.w * 0.5) / fw, 0.0, 1.0));
+      const float y2 = static_cast<float>(std::clamp((tr.cy + tr.h * 0.5) / fh, 0.0, 1.0));
+      if (x2 > x1 + 1e-4f && y2 > y1 + 1e-4f) {
+        const float decay =
+            tr.missed == 0 ? 1.0f : (tr.missed == 1 ? 0.94f : (tr.missed == 2 ? 0.86f : 0.78f));
+        const double net_disp_px = std::hypot(tr.cx - tr.origin_cx, tr.cy - tr.origin_cy);
+        const double mean_spd_px =
+            tr.elapsed_sec > 1e-3 ? (tr.path_len_px / tr.elapsed_sec) : tr.speed_px_s;
+        const double lin =
+            tr.path_len_px > 2.0 ? std::clamp(net_disp_px / tr.path_len_px, 0.0, 1.0) : 1.0;
+        const double ang_deg = 0.5 * std::atan2(tr.sin2a, tr.cos2a) * (180.0 / CV_PI);
+
+        os_live_roi_v2_t r{};
+        r.x1_norm = x1;
+        r.y1_norm = y1;
+        r.x2_norm = x2;
+        r.y2_norm = y2;
+        r.conf = tr.conf * decay;
+        r.major_px = static_cast<float>(tr.major_px);
+        r.minor_px = static_cast<float>(std::min(tr.major_px, tr.minor_px));
+        r.angle_deg = static_cast<float>(ang_deg);
+        r.area_px2 = static_cast<float>(tr.area_px2);
+        r.circularity = static_cast<float>(std::clamp(tr.circularity, 0.01, 1.0));
+        r.speed_px_s = static_cast<float>(tr.speed_px_s);
+        r.mean_speed_px_s = static_cast<float>(mean_spd_px);
+        r.path_len_px = static_cast<float>(tr.path_len_px);
+        r.net_disp_px = static_cast<float>(net_disp_px);
+        r.linearity = static_cast<float>(lin);
+
+        if (um_per_pixel > 0.0) {
+          const double u = um_per_pixel;
+          r.major_um = static_cast<float>(r.major_px * u);
+          r.minor_um = static_cast<float>(r.minor_px * u);
+          r.area_um2 = static_cast<float>(r.area_px2 * u * u);
+          r.speed_um_s = static_cast<float>(r.speed_px_s * u);
+          r.mean_speed_um_s = static_cast<float>(r.mean_speed_px_s * u);
+          r.path_len_um = static_cast<float>(r.path_len_px * u);
+          r.net_disp_um = static_cast<float>(r.net_disp_px * u);
+        }
+
+        r.track_id = tr.id;
+        r.class_id = tr.committed_class;
+        r.coasting = tr.missed;
+
+        const int n_trail = std::min(static_cast<int>(tr.trail.size()), OS_LIVE_TRAIL_MAX);
+        r.trail_count = n_trail;
+        const size_t base = tr.trail.size() - static_cast<size_t>(n_trail);
+        for (int k = 0; k < n_trail; ++k) {
+          r.trail_x_norm[k] = static_cast<float>(std::clamp(tr.trail[base + k].x / fw, 0.0, 1.0));
+          r.trail_y_norm[k] = static_cast<float>(std::clamp(tr.trail[base + k].y / fh, 0.0, 1.0));
+        }
+        if (r.trail_count > 0) {
+          r.trail_x_norm[r.trail_count - 1] = static_cast<float>(std::clamp(tr.cx / fw, 0.0, 1.0));
+          r.trail_y_norm[r.trail_count - 1] = static_cast<float>(std::clamp(tr.cy / fh, 0.0, 1.0));
+        }
+        out.push_back(r);
+      }
     }
     return out;
   }
@@ -1974,7 +2136,8 @@ class StabilizedRoiTracker {
     double last_trail_ts_ms = -1e9;
     std::vector<cv::Point2d> trail;
     std::vector<float> scores;
-    int class_id = 0;
+    std::deque<int> vote_ring;
+    int committed_class = 0;
     float conf = 0.0f;
     int hits = 0;
     int missed = 0;
@@ -1994,6 +2157,7 @@ class StabilizedRoiTracker {
   }
 
   int next_id_ = 1;
+  int steps_since_reset_ = 0;
   double last_ts_ms_ = -1.0;
   std::vector<Track> tracks_;
 };
@@ -2322,25 +2486,46 @@ os_status_t os_live_video_session_step_v2(os_live_video_session_t* session,
     const cv::Mat roi_bgr = session->crop.valid
                                 ? openscopy::MicroIsp::CropFrame(session->decoded_bgr, session->crop)
                                 : session->decoded_bgr;
-    std::vector<openscopy::SpecimenDetection> raw_dets;
+    std::vector<openscopy::SpecimenDetection> high_dets;
+    std::vector<openscopy::SpecimenDetection> low_dets;
+    int min_confirm = session->is_static_image ? 1 : 2;
+    int vote_win = 7;
+    double switch_hyst = 0.10;
     bool ran = false;
     {
       std::unique_lock<std::mutex> pipe_lk;
       if (auto* pipe =
               AcquireSharedPipelineLocked(session->model_dir, session->device_pref, pipe_lk)) {
-        ran = pipe->RunFrame(roi_bgr, raw_dets, nullptr, session->fps, um_per_pixel, &infer_ms);
+        const auto& tcfg = pipe->Package().tracker;
+        if (!session->is_static_image) {
+          min_confirm = std::max(2, tcfg.min_confirm_frames);
+        }
+        vote_win = std::max(1, tcfg.vote_window);
+        switch_hyst = std::max(0.0, tcfg.switch_hysteresis);
+        if (session->stabilizer.HasConfirmedTracks(min_confirm)) {
+          ran = pipe->RunFrameTwoTier(roi_bgr, high_dets, low_dets, 0.25, 0.08, um_per_pixel,
+                                      &infer_ms);
+        } else {
+          ran = pipe->RunFrame(roi_bgr, high_dets, nullptr, session->fps, um_per_pixel, &infer_ms);
+        }
         session->SyncMetadataFromPipe(pipe);
       }
     }
     if (ran) {
       if (session->crop.valid) {
-        for (auto& d : raw_dets) {
+        for (auto& d : high_dets) {
+          d.bbox_px.x += session->crop.roi.x;
+          d.bbox_px.y += session->crop.roi.y;
+        }
+        for (auto& d : low_dets) {
           d.bbox_px.x += session->crop.roi.x;
           d.bbox_px.y += session->crop.roi.y;
         }
       }
-      session->cached_rois = session->stabilizer.Update(raw_dets, clamped_ms, session->width,
-                                                        session->height, um_per_pixel);
+      session->cached_rois =
+          session->stabilizer.Update(high_dets, low_dets, clamped_ms, session->width,
+                                     session->height, um_per_pixel, min_confirm, vote_win,
+                                     switch_hyst);
     }
   } else {
     session->cached_rois.clear();

@@ -1248,7 +1248,7 @@ class WorkbenchController extends ChangeNotifier {
     }
   }
 
-  // Called on every libmpv clock tick (~60ms): drives non-blocking live ROI stepping without UI rebuild spam.
+  // Driven at ~20Hz during playback: steps live ROI tracking without triggering widget tree rebuilds.
   void onPlaybackClockTick(double sec) {
     playbackPositionSec = sec < 0.0 ? 0.0 : sec;
     if (showAiOverlay) {
@@ -1603,7 +1603,7 @@ class WorkbenchController extends ChangeNotifier {
     if (curPath.isEmpty || _liveOpenedPath != curPath) return;
 
     final now = DateTime.now();
-    if (!force && now.difference(_lastLiveStepWall).inMilliseconds < 75) return;
+    if (!force && now.difference(_lastLiveStepWall).inMilliseconds < 42) return;
 
     final sess = _liveSession;
     if (sess == null) return;

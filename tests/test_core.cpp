@@ -963,6 +963,52 @@ void TestRecognizerPureLogicAndPackageGates() {
     tr.Update(v3, 30.0);
     Check(v3[0].track_id == 2 && tr.UniqueTrackCount() == 2,
           "IoUTracker deletes expired tracks after max_missed frames");
+
+    // 7-frame majority vote + 0.10 hysteresis + min_confirm_frames=2 gate.
+    TrackerConfig vcfg;
+    vcfg.vote_window = 7;
+    vcfg.switch_hysteresis = 0.10;
+    vcfg.min_confirm_frames = 2;
+    IoUTracker vtr(vcfg);
+
+    auto mk_det = [](double x, int cls, float s0, float s1) {
+      SpecimenDetection d;
+      d.bbox_px = cv::Rect2d(x, 100.0, 90.0, 90.0);
+      d.class_id = cls;
+      d.conf = cls == 0 ? s0 : s1;
+      d.scores = {s0, s1};
+      return d;
+    };
+
+    // Frame 1: unconfirmed track must stay hidden until 2nd hit.
+    std::vector<SpecimenDetection> g1 = {mk_det(100.0, 0, 0.82f, 0.12f)};
+    vtr.Update(g1, 30.0);
+    Check(g1.empty() && vtr.UniqueTrackCount() == 0,
+          "IoUTracker withholds unconfirmed 1-frame track when min_confirm_frames=2");
+
+    // Frame 2..4: confirmed as class 0.
+    for (int step = 0; step < 3; ++step) {
+      std::vector<SpecimenDetection> gk = {mk_det(104.0 + step * 2.0, 0, 0.82f, 0.12f)};
+      vtr.Update(gk, 30.0);
+      Check(gk.size() == 1 && gk[0].track_id == 1 && gk[0].class_id == 0,
+            "IoUTracker emits confirmed track #1 with stable class 0");
+    }
+
+    // Frame 5: single-frame adversarial spike for class 1 must not flip committed class 0.
+    std::vector<SpecimenDetection> spike = {mk_det(112.0, 1, 0.18f, 0.88f)};
+    vtr.Update(spike, 30.0);
+    Check(spike.size() == 1 && spike[0].track_id == 1 && spike[0].class_id == 0,
+          "IoUTracker 7-frame majority vote suppresses single-frame class flip");
+
+    // Sustained 4 consecutive strong class-1 observations overcome majority + 0.10 hysteresis.
+    int final_cls = 0;
+    for (int step = 0; step < 4; ++step) {
+      std::vector<SpecimenDetection> sw = {mk_det(114.0 + step * 2.0, 1, 0.10f, 0.90f)};
+      vtr.Update(sw, 30.0);
+      final_cls = sw[0].class_id;
+    }
+    Check(final_cls == 1 && vtr.UniqueTrackCount() == 1,
+          "IoUTracker switches class only after sustained majority exceeds hysteresis");
   }
 
   // 6. SceneObservation + SimpleMicroIsp roundtrip.
@@ -1149,11 +1195,25 @@ void TestOrtRecognizerEndToEndAndFallback() {
       Check(std::string(os_recognizer_active_provider(h)) == "CPU",
             "C ABI reports active provider CPU");
       os_specimen_t items[32]{};
+      int32_t single_count = 0;
+      const os_status_t single_st = os_recognizer_run_bgr(
+          h, bgr.data, bgr.cols, bgr.rows, static_cast<int32_t>(bgr.step), 0, 0.0, 0.5, items, 32,
+          &single_count);
+      Check(single_st == OS_OK && single_count > 0,
+            "C ABI os_recognizer_run_bgr untracked single-frame returns detections");
+
+      int32_t f1_count = 0;
+      const os_status_t f1_st = os_recognizer_run_bgr(
+          h, bgr.data, bgr.cols, bgr.rows, static_cast<int32_t>(bgr.step), 1, 0.0, 0.5, items, 32,
+          &f1_count);
+      Check(f1_st == OS_OK && f1_count == 0,
+            "C ABI tracked frame 1 respects manifest min_confirm_frames=2 gate");
+
       int32_t count = 0;
       const os_status_t rst = os_recognizer_run_bgr(
-          h, bgr.data, bgr.cols, bgr.rows, static_cast<int32_t>(bgr.step), 1, 0.0, 0.5, items, 32,
+          h, bgr.data, bgr.cols, bgr.rows, static_cast<int32_t>(bgr.step), 1, 33.3, 0.5, items, 32,
           &count);
-      Check(rst == OS_OK && count > 0, "C ABI os_recognizer_run_bgr returns detections",
+      Check(rst == OS_OK && count > 0, "C ABI os_recognizer_run_bgr confirms tracked detections on frame 2",
             "count=" + std::to_string(count));
       if (count > 0) {
         Check(items[0].size_um > 0.0f, "Calibrated C ABI detection reports positive size_um");

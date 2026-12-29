@@ -216,6 +216,7 @@ class DetectionBox {
     this.meanSpeedUmS = 0.0,
     this.pathLenUm = 0.0,
     this.netDispUm = 0.0,
+    this.coasting = false,
     this.trailNorm = const [],
   });
 
@@ -244,6 +245,7 @@ class DetectionBox {
   final double meanSpeedUmS;
   final double pathLenUm;
   final double netDispUm;
+  final bool coasting;
   final List<Offset> trailNorm;
 
   String displayLabel(bool zh) =>

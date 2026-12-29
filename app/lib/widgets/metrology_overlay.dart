@@ -1124,6 +1124,10 @@ class AiBoxesOverlayPainter extends CustomPainter {
       ..color = UiTokens.success
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.8;
+    final coastingBoxPaint = Paint()
+      ..color = UiTokens.success.withValues(alpha: 0.72)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.6;
     final caliperMajorPaint = Paint()
       ..color = UiTokens.accentBright.withValues(alpha: 0.88)
       ..style = PaintingStyle.stroke
@@ -1159,10 +1163,11 @@ class AiBoxesOverlayPainter extends CustomPainter {
         dstRect.left + b.x2Norm * dstRect.width,
         dstRect.top + b.y2Norm * dstRect.height,
       );
-      canvas.drawRect(rect, boxPaint);
+      canvas.drawRect(rect, b.coasting ? coastingBoxPaint : boxPaint);
 
-      // 2. Internal rotated Feret major/minor caliper crosshair.
-      if (showMorphCalipers && (b.majorPx > 2.0 || b.sizeUm > 0.0)) {
+      // Suppress internal Feret crosshair on full-field texture ROIs (e.g. birefringent crystals) to avoid spinning viewport clutter.
+      final boxAreaNorm = (b.x2Norm - b.x1Norm).abs() * (b.y2Norm - b.y1Norm).abs();
+      if (showMorphCalipers && boxAreaNorm <= 0.48 && (b.majorPx > 2.0 || b.sizeUm > 0.0)) {
         final majPx = b.majorPx > 2.0
             ? b.majorPx
             : (umPerPixel > 0.0 ? (b.sizeUm / umPerPixel) : 0.0);

@@ -471,6 +471,12 @@ PackageStatus LoadDetectorPackage(const std::string& dir_utf8,
   pkg.tracker.iou = tr.Num("iou", pkg.tracker.iou);
   pkg.tracker.max_missed = static_cast<int>(tr.Num("max_missed", pkg.tracker.max_missed));
   pkg.tracker.ema_alpha = tr.Num("ema_alpha", pkg.tracker.ema_alpha);
+  pkg.tracker.vote_window =
+      std::max(1, static_cast<int>(tr.Num("vote_window", pkg.tracker.vote_window)));
+  pkg.tracker.switch_hysteresis =
+      std::max(0.0, tr.Num("switch_hysteresis", pkg.tracker.switch_hysteresis));
+  pkg.tracker.min_confirm_frames =
+      std::max(1, static_cast<int>(tr.Num("min_confirm_frames", pkg.tracker.min_confirm_frames)));
 
   Json tax;
   if (auto st = ReadJson(base / Utf8Path(root.Str("taxonomy", "taxonomy.json")), tax, err);

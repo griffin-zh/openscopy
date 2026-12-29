@@ -2,6 +2,7 @@
 
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -77,27 +78,33 @@ struct OfflineRecognizeReport {
   std::map<std::string, int> class_counts;  // per-frame detection counts
 };
 
-// Mirrors SimpleMicroTracker in ml/infer_v5_1stage.py.
+// Mirrors SimpleMicroTracker in ml/infer_v5_1stage.py (sliding majority vote + hysteresis).
 class IoUTracker {
  public:
   explicit IoUTracker(const TrackerConfig& cfg = {}) : cfg_(cfg) {}
 
   void Reset();
-  // Assigns track ids, replaces class/conf with the EMA-smoothed scores and updates speed.
   void Update(std::vector<SpecimenDetection>& dets, double fps);
-  int UniqueTrackCount() const { return next_id_ - 1; }
+  int UniqueTrackCount() const { return next_confirmed_id_ - 1; }
 
  private:
   struct Track {
+    int public_id = 0;
     cv::Rect2d bbox;
+    double vx = 0.0;
+    double vy = 0.0;
     std::vector<float> scores;
+    std::deque<int> vote_ring;
+    int committed_class = 0;
     double speed_px_s = 0.0;
+    int hits = 0;
     int missed = 0;
   };
 
   TrackerConfig cfg_;
   int next_id_ = 1;
-  std::map<int, Track> tracks_;  // ordered by id, matching the reference dict iteration order
+  int next_confirmed_id_ = 1;
+  std::map<int, Track> tracks_;
 };
 
 // V5 single-stage detect+classify engine (one ONNX session, mirrors SingleStageMicroPipeline).
@@ -133,6 +140,16 @@ class MicroPipeline {
                 double um_per_pixel = 0.0,
                 double* infer_ms = nullptr,
                 std::string* err = nullptr);
+
+  // Single-pass inference returning high-confidence detections plus low-threshold track-continuation candidates.
+  bool RunFrameTwoTier(const cv::Mat& bgr,
+                       std::vector<SpecimenDetection>& high_dets,
+                       std::vector<SpecimenDetection>& low_dets,
+                       double low_conf_thr,
+                       double low_margin_thr,
+                       double um_per_pixel = 0.0,
+                       double* infer_ms = nullptr,
+                       std::string* err = nullptr);
 
   static SceneObservation BuildSceneObservation(int64_t frame_idx,
                                                 const cv::Size& frame_size,

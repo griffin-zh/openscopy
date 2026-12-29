@@ -85,6 +85,8 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
   Duration _enhPos = Duration.zero;
   Duration _enhDur = Duration.zero;
   DateTime _lastSyncCheck = DateTime.fromMillisecondsSinceEpoch(0);
+  DateTime _lastPosSyncWall = DateTime.fromMillisecondsSinceEpoch(0);
+  Timer? _liveAiTicker;
 
   final List<StreamSubscription<dynamic>> _subs = [];
 
@@ -103,6 +105,7 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
         rawPl.stream.position.listen((d) {
           _rawPos = d;
           if (!widget.controller.canDualCompareVideos && mounted) {
+            _lastPosSyncWall = DateTime.now();
             setState(() {});
             widget.controller.onPlaybackClockTick(d.inMilliseconds * 0.001);
           }
@@ -112,6 +115,7 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
         }),
         rawPl.stream.playing.listen((p) {
           if (!widget.controller.canDualCompareVideos && mounted) {
+            _lastPosSyncWall = DateTime.now();
             setState(() => _playing = p);
           }
         }),
@@ -119,6 +123,7 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
         enhPl.stream.position.listen((d) {
           _enhPos = d;
           if (widget.controller.canDualCompareVideos && mounted) {
+            _lastPosSyncWall = DateTime.now();
             setState(() {});
             widget.controller.onPlaybackClockTick(d.inMilliseconds * 0.001);
             _guardDualSync();
@@ -129,11 +134,28 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
         }),
         enhPl.stream.playing.listen((p) {
           if (widget.controller.canDualCompareVideos && mounted) {
+            _lastPosSyncWall = DateTime.now();
             setState(() => _playing = p);
           }
         }),
         enhPl.stream.error.listen(_onMpvError),
       ]);
+
+      // media_kit emits position updates only every ~200ms; interpolate at 20Hz so temporal tracking sees consecutive frames.
+      _liveAiTicker = Timer.periodic(const Duration(milliseconds: 50), (_) {
+        if (_disposed || !mounted || !_playing) return;
+        final c = widget.controller;
+        if (!c.showAiOverlay || c.busy) return;
+        final baseMs = (_isDualActive ? _enhPos : _rawPos).inMilliseconds;
+        final elapsedMs = _lastPosSyncWall.millisecondsSinceEpoch > 0
+            ? DateTime.now().difference(_lastPosSyncWall).inMilliseconds.clamp(0, 260)
+            : 0;
+        final maxMs = _masterDurationMs;
+        var estMs = baseMs + (elapsedMs * _speed).round();
+        if (maxMs > 0 && estMs > maxMs) estMs = maxMs;
+        if (estMs < 0) estMs = 0;
+        c.onPlaybackClockTick(estMs * 0.001);
+      });
     }
     _zoomCtrl.addListener(_onZoomChanged);
     HardwareKeyboard.instance.addHandler(_handleKeyEvent);
@@ -421,6 +443,7 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
     _disposed = true;
     _reopenPending = false;
     _shaderSyncPending = false;
+    _liveAiTicker?.cancel();
     _shaderDebounce?.cancel();
     HardwareKeyboard.instance.removeHandler(_handleKeyEvent);
     _zoomCtrl.removeListener(_onZoomChanged);
@@ -497,6 +520,7 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
     } else {
       _rawPlayer?.seek(Duration(milliseconds: masterMs));
     }
+    _lastPosSyncWall = DateTime.now();
     widget.controller.updatePlaybackPositionSec(masterMs * 0.001);
     if (_rawPlayer == null && mounted) {
       setState(() {});

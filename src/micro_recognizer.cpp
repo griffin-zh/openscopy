@@ -250,54 +250,159 @@ OfflineRecognizeReport RunImages(const std::vector<fs::path>& images, const std:
 
 void IoUTracker::Reset() {
   next_id_ = 1;
+  next_confirmed_id_ = 1;
   tracks_.clear();
 }
 
 void IoUTracker::Update(std::vector<SpecimenDetection>& dets, double fps) {
   fps = std::max(1.0, fps);
+  const double dt = 1.0 / fps;
   const float keep_new = static_cast<float>(cfg_.ema_alpha);
   const float keep_old = static_cast<float>(1.0 - cfg_.ema_alpha);
-  std::set<int> matched;
-  for (auto& d : dets) {
-    int tid = 0;
-    double best_iou = cfg_.iou;
+  const int win_cap = std::max(1, cfg_.vote_window);
+  const float hyst = static_cast<float>(std::max(0.0, cfg_.switch_hysteresis));
+  const int min_confirm = std::max(1, cfg_.min_confirm_frames);
+
+  struct MatchPair {
+    double score;
+    int tid;
+    size_t det_idx;
+  };
+  std::vector<MatchPair> pairs;
+  for (size_t di = 0; di < dets.size(); ++di) {
+    const auto& d = dets[di];
+    const cv::Point2d dc = (d.bbox_px.tl() + d.bbox_px.br()) * 0.5;
+    const double d_area = std::max(1.0, d.bbox_px.area());
     for (const auto& [id, tr] : tracks_) {
-      if (matched.count(id)) continue;
-      const double iou = MicroPipeline::BoxIoU(d.bbox_px, tr.bbox);
-      if (iou > best_iou) {
-        best_iou = iou;
-        tid = id;
+      const cv::Rect2d pred_box(tr.bbox.x + tr.vx * dt * 0.6, tr.bbox.y + tr.vy * dt * 0.6,
+                                tr.bbox.width, tr.bbox.height);
+      const double iou = std::max(MicroPipeline::BoxIoU(d.bbox_px, tr.bbox),
+                                  MicroPipeline::BoxIoU(d.bbox_px, pred_box));
+      double match_s = iou;
+      if (match_s <= cfg_.iou) {
+        const cv::Point2d pc = (pred_box.tl() + pred_box.br()) * 0.5;
+        const double diag = std::max(12.0, std::hypot(tr.bbox.width, tr.bbox.height));
+        const double dist_ratio = std::hypot(dc.x - pc.x, dc.y - pc.y) / diag;
+        const double t_area = std::max(1.0, tr.bbox.area());
+        const double area_ratio = std::min(d_area, t_area) / std::max(d_area, t_area);
+        if (dist_ratio < 0.72 && area_ratio >= 0.35) {
+          match_s = cfg_.iou + 0.16 * (1.0 - dist_ratio / 0.72) +
+                    (d.class_id == tr.committed_class ? 0.05 : 0.0);
+        }
+      }
+      if (match_s > cfg_.iou) {
+        pairs.push_back({match_s, id, di});
       }
     }
+  }
+  std::sort(pairs.begin(), pairs.end(),
+            [](const MatchPair& a, const MatchPair& b) { return a.score > b.score; });
+
+  std::set<int> matched_tracks;
+  std::vector<int> det_tid(dets.size(), 0);
+  for (const auto& mp : pairs) {
+    if (det_tid[mp.det_idx] > 0 || matched_tracks.count(mp.tid)) continue;
+    det_tid[mp.det_idx] = mp.tid;
+    matched_tracks.insert(mp.tid);
+  }
+
+  std::vector<SpecimenDetection> confirmed_out;
+  confirmed_out.reserve(dets.size());
+  for (size_t di = 0; di < dets.size(); ++di) {
+    auto& d = dets[di];
+    int obs_cls = d.class_id;
+    if (!d.scores.empty()) {
+      obs_cls = static_cast<int>(std::max_element(d.scores.begin(), d.scores.end()) -
+                                 d.scores.begin());
+    }
+    int tid = det_tid[di];
     if (tid > 0) {
       auto& tr = tracks_[tid];
       const cv::Point2d c = (d.bbox_px.tl() + d.bbox_px.br()) * 0.5;
       const cv::Point2d o = (tr.bbox.tl() + tr.bbox.br()) * 0.5;
-      tr.speed_px_s = 0.6 * std::hypot(c.x - o.x, c.y - o.y) * fps + 0.4 * tr.speed_px_s;
+      const double inst_vx = (c.x - o.x) * fps;
+      const double inst_vy = (c.y - o.y) * fps;
+      tr.vx = 0.55 * inst_vx + 0.45 * tr.vx;
+      tr.vy = 0.55 * inst_vy + 0.45 * tr.vy;
+      tr.speed_px_s = 0.6 * std::hypot(inst_vx, inst_vy) + 0.4 * tr.speed_px_s;
       tr.bbox = d.bbox_px;
       for (size_t k = 0; k < tr.scores.size() && k < d.scores.size(); ++k) {
         tr.scores[k] = keep_new * d.scores[k] + keep_old * tr.scores[k];
       }
+      tr.vote_ring.push_back(obs_cls);
+      while (static_cast<int>(tr.vote_ring.size()) > win_cap) tr.vote_ring.pop_front();
+      tr.hits++;
       tr.missed = 0;
+
+      // 7-frame sliding majority vote gated by hysteresis to prevent 1-3 frame class flips.
+      std::map<int, int> counts;
+      for (int c_id : tr.vote_ring) counts[c_id]++;
+      int cand_cls = tr.committed_class;
+      int best_votes = -1;
+      float best_ema = -1.0f;
+      for (const auto& [c_id, cnt] : counts) {
+        const float ema_s = (c_id >= 0 && c_id < static_cast<int>(tr.scores.size()))
+                                ? tr.scores[static_cast<size_t>(c_id)]
+                                : 0.0f;
+        if (cnt > best_votes || (cnt == best_votes && ema_s > best_ema)) {
+          best_votes = cnt;
+          best_ema = ema_s;
+          cand_cls = c_id;
+        }
+      }
+      if (cand_cls != tr.committed_class) {
+        const int cur_votes = counts[tr.committed_class];
+        const float cur_ema =
+            (tr.committed_class >= 0 && tr.committed_class < static_cast<int>(tr.scores.size()))
+                ? tr.scores[static_cast<size_t>(tr.committed_class)]
+                : 0.0f;
+        if (tr.hits <= 2) {
+          if (best_votes > cur_votes || (best_votes == cur_votes && best_ema > cur_ema)) {
+            tr.committed_class = cand_cls;
+          }
+        } else {
+          const int min_maj = (static_cast<int>(tr.vote_ring.size()) + 1) / 2;
+          if (best_votes > cur_votes && best_votes >= min_maj && best_ema >= cur_ema + hyst) {
+            tr.committed_class = cand_cls;
+          }
+        }
+      }
     } else {
       tid = next_id_++;
-      tracks_[tid] = {d.bbox_px, d.scores, 0.0, 0};
+      Track nt;
+      nt.bbox = d.bbox_px;
+      nt.scores = d.scores;
+      nt.vote_ring.push_back(obs_cls);
+      nt.committed_class = obs_cls;
+      nt.hits = 1;
+      tracks_[tid] = std::move(nt);
+      matched_tracks.insert(tid);
     }
-    matched.insert(tid);
 
-    const auto& tr = tracks_[tid];
-    const auto top1 = std::max_element(tr.scores.begin(), tr.scores.end()) - tr.scores.begin();
-    d.track_id = tid;
-    d.class_id = static_cast<int>(top1);
-    d.conf = tr.scores.empty() ? 0.0f : tr.scores[top1];
-    d.speed_px_s = tr.speed_px_s;
-  }
-  for (auto it = tracks_.begin(); it != tracks_.end();) {
-    if (!matched.count(it->first) && ++it->second.missed > cfg_.max_missed) {
-      it = tracks_.erase(it);
-    } else {
-      ++it;
+    auto& tr = tracks_[tid];
+    if (tr.hits < min_confirm) continue;
+    if (tr.public_id == 0) tr.public_id = next_confirmed_id_++;
+    d.track_id = tr.public_id;
+    d.class_id = tr.committed_class;
+    if (!tr.scores.empty() && tr.committed_class >= 0 &&
+        tr.committed_class < static_cast<int>(tr.scores.size())) {
+      d.conf = tr.scores[static_cast<size_t>(tr.committed_class)];
     }
+    d.speed_px_s = tr.speed_px_s;
+    confirmed_out.push_back(std::move(d));
+  }
+  dets = std::move(confirmed_out);
+
+  for (auto it = tracks_.begin(); it != tracks_.end();) {
+    if (!matched_tracks.count(it->first)) {
+      ++it->second.missed;
+      const int max_m = (it->second.hits < min_confirm) ? 1 : cfg_.max_missed;
+      if (it->second.missed > max_m) {
+        it = tracks_.erase(it);
+        continue;
+      }
+    }
+    ++it;
   }
 }
 
@@ -541,6 +646,76 @@ bool MicroPipeline::RunFrame(const cv::Mat& bgr,
       d.minor_um = d.morph.minor_px * um_per_pixel;
       d.area_um2 = d.morph.area_px2 * um_per_pixel * um_per_pixel;
       d.speed_um_s = d.speed_px_s * um_per_pixel;
+    }
+  }
+  if (infer_ms) *infer_ms = MsSince(t0);
+  return true;
+}
+
+bool MicroPipeline::RunFrameTwoTier(const cv::Mat& bgr,
+                                    std::vector<SpecimenDetection>& high_dets,
+                                    std::vector<SpecimenDetection>& low_dets,
+                                    double low_conf_thr,
+                                    double low_margin_thr,
+                                    double um_per_pixel,
+                                    double* infer_ms,
+                                    std::string* err) {
+  high_dets.clear();
+  low_dets.clear();
+  if (!IsLoaded() || bgr.empty() || bgr.type() != CV_8UC3) {
+    if (err) *err = "Pipeline not loaded or input is not 8-bit BGR";
+    return false;
+  }
+  const auto t0 = std::chrono::steady_clock::now();
+  const int sz = pkg_.input_size;
+  LetterboxInfo lb;
+  const cv::Mat canvas = Letterbox(bgr, sz, pkg_.pad_value, &lb);
+
+  const size_t plane = static_cast<size_t>(sz) * sz;
+  thread_local std::vector<float> input;
+  input.resize(3 * plane);
+  float* dst_r = input.data();
+  float* dst_g = dst_r + plane;
+  float* dst_b = dst_g + plane;
+  cv::parallel_for_(cv::Range(0, sz), [&](const cv::Range& range) {
+    for (int y = range.start; y < range.end; ++y) {
+      const auto* row = canvas.ptr<cv::Vec3b>(y);
+      const size_t row_off = static_cast<size_t>(y) * sz;
+      for (int x = 0; x < sz; ++x) {
+        const size_t i = row_off + x;
+        dst_r[i] = row[x][2] / 255.0f;
+        dst_g[i] = row[x][1] / 255.0f;
+        dst_b[i] = row[x][0] / 255.0f;
+      }
+    }
+  });
+
+  std::vector<TensorBuffer> outs;
+  const TensorView tv{pkg_.input_name, {1, 3, sz, sz}, input.data(), input.size()};
+  if (!session_.Run({tv}, outs, err) || outs.empty()) return false;
+
+  PostprocessConfig loose_pp = pkg_.postprocess;
+  loose_pp.conf = std::min(pkg_.postprocess.conf, low_conf_thr);
+  loose_pp.margin = std::min(pkg_.postprocess.margin, low_margin_thr);
+  std::vector<SpecimenDetection> all_dets;
+  if (!Postprocess(outs[0], static_cast<int>(pkg_.taxonomy.size()), lb, bgr.size(),
+                   loose_pp, all_dets, err)) {
+    return false;
+  }
+
+  const float hi_c = static_cast<float>(pkg_.postprocess.conf);
+  const float hi_m = static_cast<float>(pkg_.postprocess.margin);
+  for (auto& d : all_dets) {
+    d.morph = ExtractRoiMorphometry(bgr, d.bbox_px);
+    if (um_per_pixel > 0.0) {
+      d.size_um = d.morph.major_px * um_per_pixel;
+      d.minor_um = d.morph.minor_px * um_per_pixel;
+      d.area_um2 = d.morph.area_px2 * um_per_pixel * um_per_pixel;
+    }
+    if (d.conf >= hi_c && d.margin >= hi_m) {
+      high_dets.push_back(std::move(d));
+    } else {
+      low_dets.push_back(std::move(d));
     }
   }
   if (infer_ms) *infer_ms = MsSince(t0);

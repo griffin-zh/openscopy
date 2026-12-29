@@ -1633,6 +1633,7 @@ void _liveWorkerMain(_LiveIsoInit init) {
             meanSpeedUmS: r.meanSpeedUmS,
             pathLenUm: r.pathLenUm,
             netDispUm: r.netDispUm,
+            coasting: r.coasting != 0,
             trailNorm: trail,
           ));
         }
@@ -1662,6 +1663,7 @@ void _liveWorkerMain(_LiveIsoInit init) {
             sizeUm: r.sizeUm,
             speedPxS: r.speedPxS,
             speedUmS: ump > 0.0 ? r.speedPxS * ump : 0.0,
+            coasting: r.coasting != 0,
           ));
         }
       }
