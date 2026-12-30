@@ -112,7 +112,7 @@ class MicroIspParams {
     this.useCustomParams = false,
     this.preset = 1,
     this.enableDpc = true,
-    this.lscStrength = 0.85,
+    this.lscStrength = 0.75,
     this.cacFringeStrength = 0.70,
     this.enableAe = true,
     this.enableAwb = true,
@@ -120,27 +120,63 @@ class MicroIspParams {
     this.exposureEv = 0.0,
     this.wbTemperature = 0.0,
     this.wbTint = 0.0,
-    this.ldciStrength = 0.28,
-    this.textureStrength = 0.45,
+    this.contrast = 12.0,
+    this.highlights = -10.0,
+    this.shadows = 10.0,
+    this.whites = 8.0,
+    this.blacks = -6.0,
+    this.clarity = 18.0,
     this.enablePseudoPhase = false,
-    this.lumaDenoiseStrength = 0.45,
-    this.chromaDenoiseStrength = 0.60,
-    this.saturationGain = 1.08,
+    this.lumaDenoiseStrength = 0.35,
+    this.chromaDenoiseStrength = 0.55,
+    this.vibrance = 12.0,
+    this.saturation = 0.0,
     this.enableDarkfieldBlackFloor = false,
-    this.darkfieldBlackFloor = 0.06,
+    this.darkfieldBlackFloor = 0.04,
   });
 
-  // Mirrors C++ SimpleIspConfig::FromPreset defaults so sliders match each preset accurately.
+  const MicroIspParams.neutral({
+    this.useCustomParams = true,
+    this.preset = 0,
+    this.enableDpc = false,
+    this.lscStrength = 0.0,
+    this.cacFringeStrength = 0.0,
+    this.enableAe = false,
+    this.enableAwb = false,
+    this.global3aLock = true,
+    this.exposureEv = 0.0,
+    this.wbTemperature = 0.0,
+    this.wbTint = 0.0,
+    this.contrast = 0.0,
+    this.highlights = 0.0,
+    this.shadows = 0.0,
+    this.whites = 0.0,
+    this.blacks = 0.0,
+    this.clarity = 0.0,
+    this.enablePseudoPhase = false,
+    this.lumaDenoiseStrength = 0.0,
+    this.chromaDenoiseStrength = 0.0,
+    this.vibrance = 0.0,
+    this.saturation = 0.0,
+    this.enableDarkfieldBlackFloor = false,
+    this.darkfieldBlackFloor = 0.04,
+  });
+
+  // Mirrors C++ MicroIspConfig::FromPreset defaults so sliders match each preset accurately.
   factory MicroIspParams.fromPreset(int preset, {bool global3aLock = true}) {
     switch (preset) {
+      case 0: // Custom neutral
+        return MicroIspParams.neutral(global3aLock: global3aLock);
       case 2: // Pseudo-Phase
         return MicroIspParams(
           preset: 2,
           global3aLock: global3aLock,
-          ldciStrength: 0.48,
-          textureStrength: 0.55,
+          contrast: 20.0,
+          highlights: -15.0,
+          shadows: 18.0,
+          clarity: 45.0,
           enablePseudoPhase: true,
-          saturationGain: 1.04,
+          vibrance: 6.0,
         );
       case 3: // Darkfield
         return MicroIspParams(
@@ -149,22 +185,29 @@ class MicroIspParams {
           lscStrength: 0.0,
           cacFringeStrength: 0.55,
           enableAwb: false,
-          ldciStrength: 0.18,
-          textureStrength: 0.40,
-          lumaDenoiseStrength: 0.50,
+          contrast: 16.0,
+          highlights: -22.0,
+          shadows: 6.0,
+          whites: 5.0,
+          blacks: -16.0,
+          clarity: 16.0,
+          lumaDenoiseStrength: 0.45,
           chromaDenoiseStrength: 0.70,
-          saturationGain: 1.12,
+          vibrance: 15.0,
+          saturation: 5.0,
           enableDarkfieldBlackFloor: true,
-          darkfieldBlackFloor: 0.065,
+          darkfieldBlackFloor: 0.04,
         );
       case 4: // Virtual Rheinberg
         return MicroIspParams(
           preset: 4,
           global3aLock: global3aLock,
-          ldciStrength: 0.48,
-          textureStrength: 0.55,
+          contrast: 20.0,
+          highlights: -15.0,
+          shadows: 18.0,
+          clarity: 45.0,
           enablePseudoPhase: true,
-          saturationGain: 1.04,
+          vibrance: 6.0,
         );
       case 5: // Virtual GFP
         return MicroIspParams(preset: 5, global3aLock: global3aLock);
@@ -184,12 +227,17 @@ class MicroIspParams {
   final double exposureEv;
   final double wbTemperature;
   final double wbTint;
-  final double ldciStrength;
-  final double textureStrength;
+  final double contrast;
+  final double highlights;
+  final double shadows;
+  final double whites;
+  final double blacks;
+  final double clarity;
   final bool enablePseudoPhase;
   final double lumaDenoiseStrength;
   final double chromaDenoiseStrength;
-  final double saturationGain;
+  final double vibrance;
+  final double saturation;
   final bool enableDarkfieldBlackFloor;
   final double darkfieldBlackFloor;
 
@@ -205,12 +253,17 @@ class MicroIspParams {
     double? exposureEv,
     double? wbTemperature,
     double? wbTint,
-    double? ldciStrength,
-    double? textureStrength,
+    double? contrast,
+    double? highlights,
+    double? shadows,
+    double? whites,
+    double? blacks,
+    double? clarity,
     bool? enablePseudoPhase,
     double? lumaDenoiseStrength,
     double? chromaDenoiseStrength,
-    double? saturationGain,
+    double? vibrance,
+    double? saturation,
     bool? enableDarkfieldBlackFloor,
     double? darkfieldBlackFloor,
   }) {
@@ -226,12 +279,17 @@ class MicroIspParams {
       exposureEv: exposureEv ?? this.exposureEv,
       wbTemperature: wbTemperature ?? this.wbTemperature,
       wbTint: wbTint ?? this.wbTint,
-      ldciStrength: ldciStrength ?? this.ldciStrength,
-      textureStrength: textureStrength ?? this.textureStrength,
+      contrast: contrast ?? this.contrast,
+      highlights: highlights ?? this.highlights,
+      shadows: shadows ?? this.shadows,
+      whites: whites ?? this.whites,
+      blacks: blacks ?? this.blacks,
+      clarity: clarity ?? this.clarity,
       enablePseudoPhase: enablePseudoPhase ?? this.enablePseudoPhase,
       lumaDenoiseStrength: lumaDenoiseStrength ?? this.lumaDenoiseStrength,
       chromaDenoiseStrength: chromaDenoiseStrength ?? this.chromaDenoiseStrength,
-      saturationGain: saturationGain ?? this.saturationGain,
+      vibrance: vibrance ?? this.vibrance,
+      saturation: saturation ?? this.saturation,
       enableDarkfieldBlackFloor:
           enableDarkfieldBlackFloor ?? this.enableDarkfieldBlackFloor,
       darkfieldBlackFloor: darkfieldBlackFloor ?? this.darkfieldBlackFloor,
@@ -252,12 +310,17 @@ void _writeOsIspParams(OsIspParams dst, MicroIspParams src) {
     ..exposureEv = src.exposureEv
     ..wbTemperature = src.wbTemperature
     ..wbTint = src.wbTint
-    ..ldciStrength = src.ldciStrength
-    ..textureStrength = src.textureStrength
+    ..contrast = src.contrast
+    ..highlights = src.highlights
+    ..shadows = src.shadows
+    ..whites = src.whites
+    ..blacks = src.blacks
+    ..clarity = src.clarity
     ..enablePseudoPhase = src.enablePseudoPhase ? 1 : 0
     ..lumaDenoiseStrength = src.lumaDenoiseStrength
     ..chromaDenoiseStrength = src.chromaDenoiseStrength
-    ..saturationGain = src.saturationGain
+    ..vibrance = src.vibrance
+    ..saturation = src.saturation
     ..enableDarkfieldBlackFloor = src.enableDarkfieldBlackFloor ? 1 : 0
     ..darkfieldBlackFloor = src.darkfieldBlackFloor;
 }
@@ -1135,7 +1198,7 @@ class NativeOpenScopyEngine implements OpenScopyEngine {
   }) async {
     final libPath = _libraryPath;
     final effectiveParams = ispParams ?? MicroIspParams.fromPreset(ispPreset);
-    final runIsp = enableVisualIsp && ispPreset > 0;
+    final runIsp = enableVisualIsp && (ispPreset > 0 || effectiveParams.useCustomParams);
     return Isolate.run<FrameIspPreview?>(() {
       final b = _openBindings(libPath);
       final inPtr = inputPath.toNativeUtf8();

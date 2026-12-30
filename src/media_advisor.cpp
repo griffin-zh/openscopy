@@ -112,6 +112,11 @@ std::string MediaTriageReport::ToJson() const {
      << "    \"g3a_ae_gain\": " << std::setprecision(4) << g3a_ae_gain << ",\n"
      << "    \"g3a_awb_gains\": [" << g3a_awb_gains[0] << ", " << g3a_awb_gains[1] << ", "
      << g3a_awb_gains[2] << "],\n"
+     << "    \"gtm_p98\": " << gtm_p98 << ",\n"
+     << "    \"gtm_mean\": " << gtm_mean << ",\n"
+     << "    \"gtm_p95_pre\": " << gtm_p95_pre << ",\n"
+     << "    \"gtm_shadow10\": " << gtm_shadow10 << ",\n"
+     << "    \"gtm_stdev\": " << gtm_stdev << ",\n"
      << "    \"color_cast_strength\": " << std::setprecision(3) << color_cast_strength << ",\n"
      << "    \"vignette_drop\": " << vignette_drop << ",\n"
      << "    \"flicker_dl\": " << flicker_dl << ",\n"
@@ -319,12 +324,17 @@ MediaTriageReport MediaAdvisor::Analyze(const std::string& input_path_utf8,
     }
   }
 
-  // 2. Optics & quality probe (reusing SimpleMicroIsp Global 3A stats).
-  SimpleIspConfig probe_cfg = SimpleIspConfig::FromPreset(IspPreset::kBrightfieldClean);
-  const Global3AStats g3a = SimpleMicroIsp::EstimateGlobal3AFromFrames(roi_frames, probe_cfg);
+  // 2. Optics & quality probe (reusing MicroIsp Global 3A stats).
+  MicroIspConfig probe_cfg = MicroIspConfig::FromPreset(IspPreset::kBrightfieldClean);
+  const Global3AStats g3a = MicroIsp::EstimateGlobal3AFromFrames(roi_frames, probe_cfg);
   rep.is_darkfield = g3a.is_darkfield;
   rep.g3a_ae_gain = g3a.ae_gain;
   rep.g3a_awb_gains = {g3a.awb_gains[0], g3a.awb_gains[1], g3a.awb_gains[2]};
+  rep.gtm_p98 = g3a.gtm_stats.p98;
+  rep.gtm_mean = g3a.gtm_stats.mean;
+  rep.gtm_p95_pre = g3a.gtm_stats.p95_pre;
+  rep.gtm_shadow10 = g3a.gtm_stats.shadow10;
+  rep.gtm_stdev = g3a.gtm_stats.stdev;
   rep.color_cast_strength = std::abs(g3a.awb_gains[0] - g3a.awb_gains[1]) +
                             std::abs(g3a.awb_gains[2] - g3a.awb_gains[1]);
 
@@ -999,9 +1009,9 @@ MediaTriageReport MediaAdvisor::Analyze(const std::string& input_path_utf8,
     cv::imwrite(PathToUtf8(p_raw), raw_k);
     rep.preview_raw_path = PathToUtf8(p_raw);
 
-    SimpleMicroIsp isp;
-    SimpleIspConfig enh_cfg =
-        SimpleIspConfig::FromPreset(SimpleIspConfig::ParsePreset(rep.recommended_isp_preset));
+    MicroIsp isp;
+    MicroIspConfig enh_cfg =
+        MicroIspConfig::FromPreset(MicroIspConfig::ParsePreset(rep.recommended_isp_preset));
     isp.SetGlobal3A(g3a);
     cv::Mat enh_k = isp.ProcessFrame(raw_k, enh_cfg);
     cv::imwrite(PathToUtf8(p_enh), enh_k);

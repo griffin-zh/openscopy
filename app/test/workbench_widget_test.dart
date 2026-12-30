@@ -607,7 +607,7 @@ void main() {
     await tester.tap(find.byKey(const Key('btn_pro_render_pipeline')));
     await tester.pumpAndSettle();
     expect(controller.canDualCompareVideos, isTrue);
-    expect(find.text('双视频并排同步'), findsOneWidget);
+    expect(find.text('双屏并排'), findsOneWidget);
     expect(find.byKey(const Key('shared_video_seek_slider')), findsOneWidget);
   });
 
@@ -737,24 +737,48 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
 
-    // Pure math checks matching C++ SimpleMicroIsp Stage 4 & Stage 6 sign conventions.
+    // Pure math checks matching C++ MicroIsp Stage 4 & Stage 6 sign conventions.
     final mBrightWarm = buildLiveVideoColorMatrix(
       enableIsp: true,
-      params: const MicroIspParams(exposureEv: 1.0, wbTemperature: 0.8, saturationGain: 1.0),
+      params: const MicroIspParams.neutral(exposureEv: 1.0, wbTemperature: 0.8),
     )!;
     final mDarkCool = buildLiveVideoColorMatrix(
       enableIsp: true,
-      params: const MicroIspParams(exposureEv: -1.0, wbTemperature: -0.8, saturationGain: 1.0),
+      params: const MicroIspParams.neutral(exposureEv: -1.0, wbTemperature: -0.8),
     )!;
-    // Diagonal R, G, B gains are at indices 0, 6, 12.
-    expect(mBrightWarm[0], greaterThan(mBrightWarm[12]));
-    expect(mDarkCool[12], greaterThan(mDarkCool[0]));
-    expect(mBrightWarm[6], greaterThan(mDarkCool[6] * 1.5));
+    // Row sums for neutral gray R, G, B output are at [0..2], [5..7], [10..12].
+    final warmR = mBrightWarm[0] + mBrightWarm[1] + mBrightWarm[2];
+    final warmB = mBrightWarm[10] + mBrightWarm[11] + mBrightWarm[12];
+    final coolR = mDarkCool[0] + mDarkCool[1] + mDarkCool[2];
+    final coolB = mDarkCool[10] + mDarkCool[11] + mDarkCool[12];
+    expect(warmR, greaterThan(warmB));
+    expect(coolB, greaterThan(coolR));
+    expect(mBrightWarm[5] + mBrightWarm[6] + mBrightWarm[7],
+        greaterThan((mDarkCool[5] + mDarkCool[6] + mDarkCool[7]) * 1.5));
 
-    // Post-render delta matrix is null when unchanged, non-null when EV changes.
-    const ren = MicroIspParams(exposureEv: 0.2, wbTemperature: 0.1);
+    // Strict neutral config produces null matrix and null GLSL shader.
+    expect(
+      buildLiveVideoColorMatrix(enableIsp: true, params: const MicroIspParams.neutral()),
+      isNull,
+    );
+    expect(
+      buildLiveMpvMicroIspShader(enableIsp: true, params: const MicroIspParams.neutral()),
+      isNull,
+    );
+
+    // Post-render delta matrix & delta GLSL shader are null when unchanged, non-null when sliders change.
+    const ren = MicroIspParams(exposureEv: 0.2, wbTemperature: 0.1, contrast: 20.0);
     expect(
       buildLiveVideoColorMatrix(
+        enableIsp: true,
+        params: ren,
+        renderedEnableIsp: true,
+        renderedParams: ren,
+      ),
+      isNull,
+    );
+    expect(
+      buildLiveMpvMicroIspShader(
         enableIsp: true,
         params: ren,
         renderedEnableIsp: true,
@@ -769,7 +793,7 @@ void main() {
       renderedParams: ren,
     );
     expect(delta, isNotNull);
-    expect(delta![6], greaterThan(1.2));
+    expect(delta![5] + delta[6] + delta[7], greaterThan(1.2));
 
     // Widget integration: adjusting Exposure & WB in Pro Pipeline video playback keeps videoPlayer mode.
     final tmpDir = Directory.systemTemp.createTempSync('openscopy_ui_live_wb_');
@@ -812,40 +836,75 @@ void main() {
     tester.widget<Slider>(wbSliderFinder).onChanged!(0.7);
     await tester.pumpAndSettle();
 
-    // Must remain in live videoPlayer mode without noisy extra emphasis labels.
+    // Must remain in live videoPlayer A/B split-wipe mode during grading without requiring full render.
     expect(controller.displayMode, ViewportDisplayMode.videoPlayer);
-    expect(find.text('原视频实时预览'), findsOneWidget);
+    expect(controller.canLiveAbGradeVideo, isTrue);
+    expect(controller.hasVideoAbCompare, isTrue);
+    expect(controller.videoCompareLayout, VideoCompareLayout.splitWipe);
+    expect(find.byKey(const Key('video_ab_compare_switcher')), findsOneWidget);
     expect(find.textContaining('光影 / 白平衡生效中'), findsNothing);
-    final liveMat = controller.liveRawVideoColorMatrix!;
-    expect(liveMat[0], greaterThan(liveMat[12]));
-    expect(liveMat[6], greaterThan(1.2));
+    final liveMat = controller.activeEnhPlayerColorMatrix!;
+    expect(liveMat[0] + liveMat[1] + liveMat[2],
+        greaterThan(liveMat[10] + liveMat[11] + liveMat[12]));
+    expect(liveMat[5] + liveMat[6] + liveMat[7], greaterThan(1.2));
     final cf = tester.widget<ColorFiltered>(find.byKey(const Key('live_video_color_filter')));
     expect(cf.colorFilter, ColorFilter.matrix(liveMat));
 
-    // Adjusting Detail & Contrast, Optics, and Denoise must also stay in live playback (not split-compare)
-    // and update the real-time mpv GPU Micro-ISP shader.
-    final contrastFinder = find.byKey(const Key('slider_contrast'));
-    await tester.ensureVisible(contrastFinder);
+    // Switching A/B layout to Original Only shows identity color; back to Split-Wipe restores live grade.
+    controller.setVideoCompareLayout(VideoCompareLayout.singleOriginal);
     await tester.pumpAndSettle();
-    tester.widget<Slider>(contrastFinder).onChanged!(0.72);
+    final cfOrig = tester.widget<ColorFiltered>(find.byKey(const Key('live_video_color_filter')));
+    expect(cfOrig.colorFilter, const ColorFilter.matrix(kIdentityColorMatrix));
+    controller.setVideoCompareLayout(VideoCompareLayout.splitWipe);
     await tester.pumpAndSettle();
 
-    final textureFinder = find.byKey(const Key('slider_texture'));
-    await tester.ensureVisible(textureFinder);
-    await tester.pumpAndSettle();
-    tester.widget<Slider>(textureFinder).onChanged!(0.88);
-    await tester.pumpAndSettle();
+    // Record CNN inference call count & opened media path BEFORE grading adjustments:
+    // CNN detection in A/B grading must run strictly on the original raw media only.
+    final rawOpenedBeforeGrading = engine.liveSession.openedPath;
+    final cnnStepCallsBeforeGrading = engine.liveSession.stepCalls;
+    expect(p.equals(rawOpenedBeforeGrading, clipPath), isTrue);
+
+    // Adjusting Tone (Contrast, Highlights, Shadows, Whites, Blacks), Color (Vibrance, Saturation),
+    // and Detail (Clarity) must stay in live playback and update the mpv GPU Micro-ISP shader.
+    for (final entry in const <(String, double)>[
+      ('slider_contrast', 42.0),
+      ('slider_highlights', -48.0),
+      ('slider_shadows', 36.0),
+      ('slider_whites', 20.0),
+      ('slider_blacks', -18.0),
+      ('slider_vibrance', 30.0),
+      ('slider_saturation', -15.0),
+      ('slider_clarity', 55.0),
+    ]) {
+      final f = find.byKey(Key(entry.$1));
+      await tester.ensureVisible(f);
+      await tester.pumpAndSettle();
+      tester.widget<Slider>(f).onChanged!(entry.$2);
+      await tester.pumpAndSettle();
+    }
+
+    // CNN inference session must remain bound strictly to the original raw file and never re-run on slider drags.
+    expect(p.equals(engine.liveSession.openedPath, clipPath), isTrue);
+    expect(engine.liveSession.stepCalls, equals(cnnStepCallsBeforeGrading));
 
     expect(controller.displayMode, ViewportDisplayMode.videoPlayer);
     final shaderSrc = controller.liveRawMpvIspShader;
     expect(shaderSrc, isNotNull);
     expect(shaderSrc!, contains('//!HOOK MAIN'));
-    expect(shaderSrc, contains('kLdciW = 0.72000'));
-    expect(shaderSrc, contains('kTexStr = 0.88000'));
+    expect(shaderSrc, contains('const int kHasGtm = 1;'));
+    expect(shaderSrc, contains('const vec4 kGtmD0 ='));
+    expect(shaderSrc, isNot(contains('if (t < 8.0)')));
+    expect(shaderSrc, contains('const float kClarity = 55.00000;'));
+    expect(shaderSrc, contains('const float kVibrance = 30.00000;'));
+    expect(shaderSrc, contains('const float kSaturation = -15.00000;'));
+    // Must stay strict GLSL ES 1.00 (no array constructors / dynamic indexing) for Windows ANGLE GLES 2.0.
+    expect(shaderSrc, isNot(contains('float[65](')));
+    expect(shaderSrc, isNot(contains('float[8](')));
+    expect(shaderSrc, isNot(contains('kGtmLut[')));
     expect(
       buildLiveMpvMicroIspShader(
         enableIsp: false,
-        params: const MicroIspParams(ldciStrength: 0.7, textureStrength: 0.8),
+        params: const MicroIspParams(contrast: 45.0, clarity: 60.0),
       ),
       isNull,
     );
@@ -1207,7 +1266,7 @@ void main() {
     await tester.tap(find.byKey(const Key('btn_toggle_locale')));
     await tester.pumpAndSettle();
     expect(controller.locale, AppLocale.zh);
-    expect(find.text('双视频并排同步'), findsOneWidget);
+    expect(find.text('双屏并排'), findsOneWidget);
   });
 
   test(

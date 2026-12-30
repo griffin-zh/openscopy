@@ -144,6 +144,7 @@ class WorkbenchController extends ChangeNotifier {
   int _proNodeScrollSeq = 0;
   ViewportDisplayMode displayMode = ViewportDisplayMode.videoPlayer;
   VideoCompareLayout videoCompareLayout = VideoCompareLayout.sideBySide;
+  bool _userPickedCompareLayout = false;
   bool showStaticResultModal = false;
 
   // Real-time ML ROI overlay is enabled by default whenever a video plays.
@@ -309,6 +310,20 @@ class WorkbenchController extends ChangeNotifier {
       renderedEnableIsp: clip.renderedEnableIsp,
       renderedParams: clip.renderedIspParams,
     );
+  }
+
+  // Color matrix applied to the B (graded) player: delta after render, or full live grade before render.
+  List<double>? get activeEnhPlayerColorMatrix {
+    if (canDualCompareVideos) return liveEnhancedVideoDeltaMatrix;
+    if (canLiveAbGradeVideo) return liveRawVideoColorMatrix;
+    return null;
+  }
+
+  // GLSL shader applied to the B (graded) player: delta after render, or full live grade before render.
+  String? get activeEnhPlayerMpvShader {
+    if (canDualCompareVideos) return liveEnhancedMpvIspDeltaShader;
+    if (canLiveAbGradeVideo) return liveRawMpvIspShader;
+    return null;
   }
 
   // Standalone clips that do not belong to any imported recursive folder tree.
@@ -607,6 +622,15 @@ class WorkbenchController extends ChangeNotifier {
   bool get canDualCompareVideos =>
       originalPlayableVideoPath.isNotEmpty && enhancedPlayableVideoPath.isNotEmpty;
 
+  // Live A/B video comparison while grading in Pro mode before a full render exists.
+  bool get canLiveAbGradeVideo =>
+      isProMode &&
+      stage3aEnableIsp &&
+      originalPlayableVideoPath.isNotEmpty &&
+      !canDualCompareVideos;
+
+  bool get hasVideoAbCompare => canDualCompareVideos || canLiveAbGradeVideo;
+
   // Uncropped source frame dimensions; cropping an eyepiece ROI must never alter sensor um/px.
   int get rawSensorWidth {
     final trW = triage?.width ?? 0;
@@ -892,6 +916,9 @@ class WorkbenchController extends ChangeNotifier {
 
   void setWorkspaceTab(WorkspaceTab tab) {
     workspaceTab = tab;
+    if (tab == WorkspaceTab.proPipeline && !canDualCompareVideos && !_userPickedCompareLayout) {
+      videoCompareLayout = VideoCompareLayout.splitWipe;
+    }
     notifyListeners();
   }
 
@@ -908,6 +935,7 @@ class WorkbenchController extends ChangeNotifier {
 
   void setVideoCompareLayout(VideoCompareLayout layout) {
     videoCompareLayout = layout;
+    _userPickedCompareLayout = true;
     displayMode = ViewportDisplayMode.videoPlayer;
     notifyListeners();
   }

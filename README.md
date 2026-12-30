@@ -50,7 +50,7 @@ Measured on **NVIDIA GeForce RTX 5060 Ti + AMD Ryzen 7 7800X3D** (`720x1280` bri
 
 | Benchmark | CPU Serial Baseline | OpenCL GPU + 4-Stage Async Pipeline | Speedup |
 | --- | ---: | ---: | ---: |
-| **6-Stage `SimpleMicroIsp` (`720x1280` per frame)** | `26.83 ms` (P50) / `31.56 ms` (P95) | **`1.32 ms` (P50) / `1.43 ms` (P95)** | **20.3x – 22.1x** |
+| **6-Stage `MicroIsp` (`720x1280` per frame)** | `26.83 ms` (P50) / `31.56 ms` (P95) | **`1.32 ms` (P50) / `1.43 ms` (P95)** | **20.3x – 22.1x** |
 | **1,246-Frame Clip (`41.5 s`, Stabilize + Micro-ISP + H.264)** | `~49.0 s` | **`12.79 s`** (`~97 fps` end-to-end) | **~3.8x – 4.0x** |
 
 All GPU kernels are continuously gated against the C++20 reference implementation (`MAE <= 1.5 / 255` across all presets and fusion modes).
@@ -146,7 +146,7 @@ pwsh -NoProfile -File scripts/verify_installer_win64.ps1 -InstallerPath dist/Ope
 
 - [Product & Functional Design](docs/functional-design.md)
 - [System Architecture & C ABI Boundary](docs/architecture.md)
-- [Simple Micro-ISP 6-Stage Pipeline Design](docs/simple-isp-design.md)
+- [Micro-ISP 6-Stage Pipeline Design](docs/micro-isp-design.md)
 - [Video Focus Stacking v3 Design](docs/focus-stacking-v3-design.md)
 - [Microscopy Time-Lapse Deflicker & Drift Design](docs/timelapse-design.md)
 - [Optional Local ONNX Model Package Schema](models/README.md)

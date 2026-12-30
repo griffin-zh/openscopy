@@ -1,14 +1,14 @@
-# Simple Micro-ISP — 中低端显微镜轻量级画质增强引擎工程方案（LIVE · 2026-12-23）
+# Micro-ISP — 显微线性亮色管线与画质增强引擎工程方案（LIVE · 2026-12-29）
 
-> **TL;DR**：参考 `inf-isp` 的模块化管线范式（统一 Stage 基类 + 上下文 + 逐级 Debug Dump），在 OpenScopy 内构建纯 C++20、零重依赖的 6 级轻量级显微画质引擎 `SimpleMicroIsp`，严格按 **`DPC → LSC → CAC → AE-AWB → Contrast-Texture Enhance → Chroma Enhance`** 顺序在线性光域完成光学与传感器退化还原，在 `YCrCb` 域完成亮度/色度解耦增强与显微特效叠加，满足 720p 60 fps 实时预算（P95 `≤ 16.67 ms`）。
+> **TL;DR**：遵循业界标准图像信号处理（Image Signal Processing, ISP）与开源非线性编辑器（OpenCut / Adobe Camera Raw）因果顺序，直接复用 `dng_sdk_1_7_1` 验证成熟的 `dng_gtm` 全局影调叶库、普朗克黑体轨迹 + Bradford 锥体色适应白平衡与快速导向滤波 `Base + Detail` 局部影调范式，将 OpenScopy `MicroIsp` 升级为全 32-bit 浮点线性光域的 **6 级标准亮色管线（`01_dpc → 02_lsc → 03_cac → 04_wb_gtm → 05_local_tone → 06_color_output`）**，并打通 **C++ CPU、OpenCL GPU 与 mpv 实时 GLSL 着色器**三端统一数学核（零参数严格 `0 LSB` 恒等直通，CPU/GPU 平均绝对误差 `≤ 1.5 / 255`）。
 
 > **专业术语说明**：
-> - **动态坏点校正（Dynamic Dead Pixel Correction, DPC）**：不依赖出厂坏点表，逐帧检测并修复传感器在高增益/暗场下冒出的孤立热噪点（亮点）与死点（黑点），同时保护 1 像素宽的细小鞭毛与纤毛。
-> - **镜头阴影校正（Lens Shading Correction, LSC）**：补偿物镜暗角、聚光镜偏心斜照明阴影与固定灰尘；支持空视野平场标定图与盲估计双线性阴影网格（类似 `inf-isp` Shading Table）。
-> - **色差校正（Chromatic Aberration Correction, CAC）**：修复廉价消色差物镜（Achromat）造成的横向色差（红蓝通道相对绿通道径向错位）与轴向边缘紫绿边（Purple/Green Fringing）。
-> - **全局自动曝光 / 自动白平衡（Global AE / AWB）**：通过低成本抽样扫描整段视频锁定统一曝光与色温基准（或实时流指数滑动阻尼 3A），消除逐帧 3A 导致的画面闪烁与游动生物引起的亮度呼吸。
-> - **快速导向滤波（Fast Guided Filter）**：复杂度 `O(N)` 的保边平滑滤波器，一次分解得到「保边去噪基底层」与「高频细节层」，同时复用亮度引导图做色度联合保边降噪。
-> - **局部动态对比度增强（Local Dynamic Contrast Improvement, LDCI）**：在去噪后的亮度基底层上执行限幅自适应直方图均衡（CLAHE），拉开透明未染色生物的内部细胞器灰阶而不放大背景噪声。
+> - **动态坏点校正（Dynamic Dead Pixel Correction, DPC）**：不依赖出厂坏点表，逐帧检测并修复传感器在高增益或暗场下冒出的孤立热噪点（亮点）与死点（黑点），同时保护 1 像素宽的细小鞭毛与纤毛。
+> - **镜头阴影校正（Lens Shading Correction, LSC）**：补偿物镜暗角、聚光镜偏心斜照明阴影与固定灰尘；支持空视野平场标定图与盲估计双线性阴影网格。
+> - **色差校正（Chromatic Aberration Correction, CAC）**：修复廉价消色差物镜造成的横向色差（红蓝通道相对绿通道径向错位）与轴向边缘紫绿边。
+> - **普朗克黑体轨迹与 Bradford 色适应白平衡**：基于 Wyszecki & Stiles 黑体色温表与 Bradford 视锥细胞响应矩阵计算 `3×3` 线性色适应矩阵，并对中性灰做国际电信联盟 BT.709 亮度归一化，保证调节色温/色调时只改冷暖与绿品偏色、绝不改变中性亮度。
+> - **全局影调映射（Global Tone Mapping, `dng_gtm`）**：复刻自 `dng_sdk_1_7_1/dng_gtm` 的单调全局影调曲线库，依次串联暗部 BetaDev 端点调制（黑阶 `Blacks`）、四分区 Wendland 平滑混合三次贝塞尔曲线（对比度 `Contrast`）与亮部软限幅 BetaDev 调制（白阶 `Whites`），通过 `ACR3` 逆曲线共轭保证全 `0` 滑块严格恒等。
+> - **快速导向滤波（Fast Guided Filter）与基底层/细节层分解（`Base + Detail`）**：复杂度 `O(N)` 的保边平滑滤波器，在线性亮度与感知平方根域分解出大尺度照明基底层（独立调节高光 `Highlights` 与阴影 `Shadows`）、中频结构层（双向清晰度 `Clarity`）与高频纹理层（自适应噪声死区明度降噪 `Luma NR`），彻底消除旧版直方图均衡（CLAHE）造成的明场背景发灰和光晕。
 
 ---
 
@@ -27,25 +27,25 @@
 
 ## 1. 对 `inf-isp` 的工程借鉴与取舍（MADR 备选对照）
 
-| 决策点 | 选定方案（Simple Micro-ISP） | 参考原型（`inf-isp`）与取舍原因 |
+| 决策点 | 选定方案（Micro-ISP） | 参考原型（`inf-isp`）与取舍原因 |
 |---|---|---|
-| **管线架构** | 统一 `IIspStage` 基类 + `IspFrameContext` + `SimpleMicroIsp` 编排器 + `stage_timings_ms` + `debug_dump_dir` | 直接吸收 `inf-isp` 的 `ISPModuleBase` 与 `debug_dump` 范式，零外部重依赖（用纯 C++20 结构体与 `IspPreset` 替代 `yaml-cpp`） |
+| **管线架构** | 统一 `IIspStage` 基类 + `IspFrameContext` + `MicroIsp` 编排器 + `stage_timings_ms` + `debug_dump_dir` | 直接吸收 `inf-isp` 的 `ISPModuleBase` 与 `debug_dump` 范式，零外部重依赖（用纯 C++20 结构体与 `IspPreset` 替代 `yaml-cpp`） |
 | **输入信号域** | 8-bit sRGB 查表线性化（`Linear RGB f32`）为默认入口，保留 `LinearInput` 钩子供未来 Mode 1 RAW 接入 | `inf-isp` 强绑定 16-bit Bayer RAW / DNG；OpenScopy Mode 2 面向 MP4/UVC 视频，必须先去伽马再做 DPC/LSC/CAC/3A |
 | **主序定序** | **`DPC → LSC → CAC → AE-AWB → Contrast-Texture → Chroma`** | 把 `CAC` 前置到 `LSC` 之后、`AE-AWB` 与纹理增强之前：先修镜头光学色差，防止锐化放大紫边，且不污染白平衡统计；亮度降噪内聚于 Stage 5，色度降噪内聚于 Stage 6 |
 | **降噪与对比度** | 1/2 尺度 `O(N)` 快速导向滤波（基底层 CLAHE + 细节层噪声门控锐化 + 联合色度滤波） | 否定 `inf-isp` 的手写双层 NLM（实时不可用）与 `// TODO` 空壳 LDCI/DPC，保证 720p 60 fps |
 
 ---
 
-## 2. 6 级管线架构与数据流（已通过 `spec_check` & `pipeline_dag_check`）
+## 2. 6 级线性亮色管线架构与数据流（已通过 `spec_check` & `pipeline_dag_check`）
 
 ```mermaid
 flowchart LR
-    IN["Stage 0 · 预处理<br/>可选目镜裁切 + sRGB→Linear LUT"] --> S1["Stage 1 · DPC<br/>3×3八邻域脉冲检测<br/>最小梯度方向插值"]
-    S1 --> S2["Stage 2 · LSC<br/>空视野平场标定表 /<br/>形态学闭运算盲阴影网格"]
-    S2 --> S3["Stage 3 · CAC<br/>横向R/B径向对齐 +<br/>强边缘 R-G/B-G 紫边抑制"]
-    S3 --> S4["Stage 4 · AE-AWB<br/>Global 3A / EMA 阻尼<br/>+ 软肩部Gamma→YCrCb"]
-    S4 --> S5["Stage 5 · Contrast-Texture<br/>Y通道: 快速导向分解 +<br/>基底层LDCI + 门控纹理/伪相衬"]
-    S5 --> S6["Stage 6 · Chroma Enhance<br/>CrCb联合导向去彩噪 + 饱和度 +<br/>暗场纯黑 / 可选虚拟染色 / 峰值"]
+    IN["Stage 0 · 输入解码<br/>可选目镜裁切 + IEC sRGB→Linear f32"] --> S1["Stage 1 · 01_dpc<br/>3×3八邻域脉冲检测<br/>最小梯度方向插值"]
+    S1 --> S2["Stage 2 · 02_lsc<br/>空视野平场标定表 /<br/>形态学闭运算盲阴影网格"]
+    S2 --> S3["Stage 3 · 03_cac<br/>横向R/B径向对齐 +<br/>强边缘 R-G/B-G 紫边抑制"]
+    S3 --> S4["Stage 4 · 04_wb_gtm<br/>Planck+Bradford 3×3 白平衡 + 2^EV 曝光<br/>+ dng_gtm 全局曲线 (黑阶/对比度/白阶)"]
+    S4 --> S5["Stage 5 · 05_local_tone<br/>双层导向滤波 Base+Detail 分解<br/>高光/阴影 + 双向清晰度 + 明度降噪"]
+    S5 --> S6["Stage 6 · 06_color_output<br/>亮度引导联合去彩噪 + BT.709 自然饱和度/饱和度<br/>+ 暗场纯黑门控 + IEC sRGB 编码"]
     S6 --> OUT["输出 BGR + 比例尺<br/>+ 逐级 Dump 与耗时报告"]
 ```
 
@@ -55,12 +55,12 @@ flowchart LR
 
 | 阶段 | 核心实现细节 | 显微边界保护 |
 |---|---|---|
-| **Stage 1 · DPC** | 仅当像素严格超出 8 邻域 `[min - th, max + th]` 时，选 4 方向最小梯度对均值替换 | 任意 1px 细线/鞭毛/端点至少有 1 个邻域相似，天然免误伤 |
-| **Stage 2 · LSC** | 标定模式：沿用样本污染拒收逻辑生成增益表；盲模式：1/8 尺度形态学闭运算抹除深色样本再高斯拟合 `17×13` 阴影网格 | 检测到背景中位线性亮度 `< 0.04`（暗场/偏振黑底）自动旁路盲提亮 |
-| **Stage 3 · CAC** | 3a 横向色差：外环边缘自动搜索 R/B 相对 G 最佳径向微缩放 `[0.994, 1.006]`；3b 轴向紫边：仅在强亮度梯度边缘掩码内对 `R-G / B-G` 做 3×3 中值滤波融合 | 平坦内部区域掩码为 0，100% 保护叶绿体与偏振晶体真实色彩 |
-| **Stage 4 · AE-AWB** | `EstimateGlobal3A()` 抽样 24–36 帧按照明极性（明场 `[55%, 88%]` 背景带 / 暗场 95% 前景分位）锁定全局增益，高光区 `> 0.85` 经 `tanh` 软滚降 | 暗场下白平衡增益严格收紧 `[0.88, 1.15]`，不破坏莱因伯格与激光照明色彩 |
-| **Stage 5 · Contrast-Texture** | 1/2 尺度快速导向滤波分解 `Y = Y_base + Y_detail`；`Y_base` 做限幅 CLAHE，`Y_detail` 按背景噪声 MAD 死区抑噪并对强纹理做过冲限幅增强；`PseudoPhase` 额外叠加柔和浮雕折射层 | CLAHE 作用于去噪后的 `Y_base`，不放大背景雪花噪点 |
-| **Stage 6 · Chroma Enhance** | 复用 Stage 5 亮度引导图对 `Cr/Cb` 做联合保边去彩噪；自然饱和度增益在极暗与过曝端平滑衰减至 1.0；`DarkfieldCrisp` 启用 C1 黑位压灰门控；可选 `Rheinberg / GFP / Amber` 虚拟染色 LUT 与 Focus Peaking | 虚拟染色显式由预设/开关触发，默认关闭保持写实科学色彩 |
+| **Stage 1 · `01_dpc`** | 仅当像素严格超出 8 邻域 `[min - th, max + th]` 时，选 4 方向最小梯度对均值替换 | 任意 1px 细线/鞭毛/端点至少有 1 个邻域相似，天然免误伤 |
+| **Stage 2 · `02_lsc`** | 标定模式：沿用样本污染拒收逻辑生成增益表；盲模式：1/8 尺度形态学闭运算抹除深色样本再高斯拟合 `17×13` 阴影网格 | 检测到背景中位线性亮度 `< 0.04`（暗场/偏振黑底）自动旁路盲提亮 |
+| **Stage 3 · `03_cac`** | 3a 横向色差：外环边缘自动搜索 R/B 相对 G 最佳径向微缩放 `[0.994, 1.006]`；3b 轴向紫边：仅在强亮度梯度边缘掩码内对 `R-G / B-G` 做 3×3 中值滤波融合 | 平坦内部区域掩码为 0，100% 保护叶绿体与偏振晶体真实色彩 |
+| **Stage 4 · `04_wb_gtm`** | 串联 Global 3A 与 Planck/Bradford `3×3` 色适应矩阵（中性灰亮度严格守恒）、线性曝光增益 `2^EV`，以及 `1025` 点 `dng_gtm` 单调一维查找表（`Blacks → Contrast → Whites`） | 移除旧版强制 `0.85` 线性软肩部压暗；全 `0` 滑块严格恒等直通（`0 LSB` 误差），`> 1.0` 过曝余量线性保留供下级高光拉回 |
+| **Stage 5 · `05_local_tone`** | 1/2 尺度双层导向滤波（`r=3` 细尺度 + `r=12` 大尺度基底）在感知平方根域分解 `Base + Mid + Fine`：基底层做严格单调的高光/阴影独立重映射，中频层做双向清晰度（`-100..+100`），高频层按 MAD 死区抑噪 | 比例回乘线性 RGB 并附带色域软限幅（`GamutSoftClipRgb`），高光压暗与阴影提亮不发灰、不偏色、无反相 |
+| **Stage 6 · `06_color_output`** | 在线性 RGB 空间以 BT.709 亮度引导对 `R-Y / B-Y` 做联合导向滤波去彩噪；按通道饱和度自适应调节自然饱和度（`Vibrance`）与标准饱和度（`Saturation = -100` 严格纯黑白）；最后执行 `16384` 级精确 IEC 61966-2-1 sRGB 编码 | 全程零 8-bit `YCrCb` 中途量化损耗；虚拟染色显式由预设触发，默认保持写实科学色彩 |
 
 ### 内置 5 套显微场景预设
 

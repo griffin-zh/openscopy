@@ -25,7 +25,6 @@ namespace openscopy {
 
 namespace {
 
-// Minimal OpenCL 1.2 C ABI definitions so we require zero compile-time OpenCL SDK headers/libs.
 using cl_int = int32_t;
 using cl_uint = uint32_t;
 using cl_ulong = uint64_t;
@@ -51,7 +50,6 @@ constexpr cl_int CL_SUCCESS = 0;
 constexpr cl_bool CL_FALSE = 0;
 constexpr cl_bool CL_TRUE = 1;
 constexpr cl_device_type CL_DEVICE_TYPE_GPU = (1ULL << 2);
-constexpr cl_platform_info CL_PLATFORM_NAME = 0x0902;
 constexpr cl_device_info CL_DEVICE_NAME = 0x102B;
 constexpr cl_device_info CL_DEVICE_VENDOR = 0x102C;
 constexpr cl_device_info CL_DRIVER_VERSION = 0x102D;
@@ -60,7 +58,6 @@ constexpr cl_device_info CL_DEVICE_HOST_UNIFIED_MEMORY = 0x1035;
 constexpr cl_mem_flags CL_MEM_READ_WRITE = (1ULL << 0);
 constexpr cl_mem_flags CL_MEM_WRITE_ONLY = (1ULL << 1);
 constexpr cl_mem_flags CL_MEM_READ_ONLY = (1ULL << 2);
-constexpr cl_program_build_info CL_PROGRAM_BUILD_LOG = 0x1183;
 constexpr cl_uint CL_PROGRAM_BINARY_SIZES = 0x1165;
 constexpr cl_uint CL_PROGRAM_BINARIES = 0x1166;
 
@@ -146,7 +143,7 @@ bool IsCpuBackendForced() {
   return v == "cpu" || v == "off" || v == "0";
 }
 
-// Unified OpenCL 1.2 kernels split into two literals to stay under MSVC's 16 KB string limit.
+// Split OpenCL kernels into three literals well under MSVC's 16 KB string literal limit.
 const char* kOpenClKernelsPart1 = R"CL(
 inline int reflect_idx(int i, int n) {
   if (n <= 1) return 0;
@@ -171,13 +168,19 @@ inline float srgb_to_lin_f(float c) {
 }
 
 inline uchar lin_to_srgb_u8(float v) {
-  v = fmax(0.0f, v);
-  if (v > 0.85f) {
-    v = 0.85f + 0.15f * tanh((v - 0.85f) * (1.0f / 0.15f));
-  }
+  v = clamp(v, 0.0f, 1.0f);
   float s = (v <= 0.0031308f) ? (12.92f * v) : (1.055f * pow(v, 1.0f / 2.4f) - 0.055f);
   int iv = (int)(s * 255.0f + 0.5f);
   return (uchar)clamp(iv, 0, 255);
+}
+
+inline float eval_gtm_lut(__global const float* lut, float y) {
+  if (y <= 0.0f) return 0.0f;
+  if (y >= 1.0f) return lut[1024] + (y - 1.0f);
+  float pos = y * 1024.0f;
+  int idx = min((int)pos, 1023);
+  float frac = pos - (float)idx;
+  return lut[idx] + frac * (lut[idx + 1] - lut[idx]);
 }
 
 inline float3 sample_bgr_bilinear(__global const uchar* src, int w, int h, float fx, float fy, int border_reflect) {
@@ -222,7 +225,6 @@ inline float sample_f1_bilinear(__global const float* img, int sw, int sh, float
   return (1.0f - wy) * ((1.0f - wx) * v00 + wx * v10) + wy * ((1.0f - wx) * v01 + wx * v11);
 }
 
-// Pass 0: Optional fused stabilizer affine warp + sRGB -> Linear RGB (float4).
 __kernel void k_linearize_warp(
     __global const uchar* src_bgr,
     __global float4* dst_lin,
@@ -266,7 +268,6 @@ inline float dpc_channel(float p, float ul, float u, float ur, float l, float r,
   return repl;
 }
 
-// Pass 1: Fused Stage 1 (DPC) + Stage 2 (LSC bilinear gain).
 __kernel void k_dpc_lsc(
     __global const float4* src_lin,
     __global const float4* lsc_grid,
@@ -315,7 +316,6 @@ __kernel void k_dpc_lsc(
   dst_lin[idx] = p;
 }
 
-// Pass 2a: Lateral CA radial alignment + quantized (B-G, R-G) for 3x3 median + half-res G downsample.
 __kernel void k_cac_radial_prep(
     __global const float4* src_lin,
     __global float4* dst_lin,
@@ -365,7 +365,6 @@ __kernel void k_cac_radial_prep(
   dst_dbdr[idx] = (uchar2)((uchar)db, (uchar)dr);
 }
 
-// Pass 2b: Half-res green plane & Sobel edge magnitude for axial CA fringe gating.
 __kernel void k_cac_g_half(
     __global const float4* src_lin,
     __global float* g_half,
@@ -373,10 +372,8 @@ __kernel void k_cac_g_half(
   int x = get_global_id(0);
   int y = get_global_id(1);
   if (x >= sw || y >= sh) return;
-  float x0f = ((float)x) * ((float)w / (float)sw);
-  float y0f = ((float)y) * ((float)h / (float)sh);
-  int ix0 = clamp((int)x0f, 0, w - 1);
-  int iy0 = clamp((int)y0f, 0, h - 1);
+  int ix0 = clamp((int)((float)x * ((float)w / (float)sw)), 0, w - 1);
+  int iy0 = clamp((int)((float)y * ((float)h / (float)sh)), 0, h - 1);
   int ix1 = clamp(ix0 + 1, 0, w - 1);
   int iy1 = clamp(iy0 + 1, 0, h - 1);
   float g = 0.25f * (src_lin[iy0 * w + ix0].y + src_lin[iy0 * w + ix1].y +
@@ -415,14 +412,19 @@ inline uchar median9(uchar v0, uchar v1, uchar v2, uchar v3, uchar v4, uchar v5,
   return a[4];
 }
 
-// Pass 3: Fused Axial CAC 3x3 median + Stage 4 AE/AWB + Soft-Shoulder Gamma -> YCrCb (uchar4).
-__kernel void k_cac_ae_awb_ycrcb(
+// Pass 3: Axial CAC 3x3 median + Stage 4 Planck/Bradford 3x3 WB + Exposure + dng_gtm 1D LUT (Linear RGB).
+__kernel void k_cac_wb_gtm(
     __global const float4* src_lin,
     __global const uchar2* dbdr,
     __global const float* gmag_half,
-    __global uchar4* dst_ycrcb,
+    __global const float* gtm_lut,
+    __global float4* dst_lin,
     int w, int h, int sw, int sh,
-    float cac_str, float gb, float gg, float gr) {
+    float cac_str,
+    float m00, float m01, float m02,
+    float m10, float m11, float m12,
+    float m20, float m21, float m22,
+    float exp_gain, int has_gtm_lut) {
   int x = get_global_id(0);
   int y = get_global_id(1);
   if (x >= w || y >= h) return;
@@ -452,53 +454,81 @@ __kernel void k_cac_ae_awb_ycrcb(
     }
   }
 
-  uchar sb = lin_to_srgb_u8(b * gb);
-  uchar sg = lin_to_srgb_u8(g * gg);
-  uchar sr = lin_to_srgb_u8(r * gr);
+  float r1 = fmax(0.0f, (m00 * r + m01 * g + m02 * b) * exp_gain);
+  float g1 = fmax(0.0f, (m10 * r + m11 * g + m12 * b) * exp_gain);
+  float b1 = fmax(0.0f, (m20 * r + m21 * g + m22 * b) * exp_gain);
+  if (has_gtm_lut) {
+    r1 = eval_gtm_lut(gtm_lut, r1);
+    g1 = eval_gtm_lut(gtm_lut, g1);
+    b1 = eval_gtm_lut(gtm_lut, b1);
+  }
+  dst_lin[y * w + x] = (float4)(b1, g1, r1, 0.0f);
+}
+)CL";
 
-  float fb = (float)sb, fg = (float)sg, fr = (float)sr;
-  float yy = 0.299f * fr + 0.587f * fg + 0.114f * fb;
-  float cr = (fr - yy) * 0.713f + 128.0f;
-  float cb = (fb - yy) * 0.564f + 128.0f;
-  dst_ycrcb[y * w + x] = (uchar4)(
-      (uchar)clamp((int)(yy + 0.5f), 0, 255),
-      (uchar)clamp((int)(cr + 0.5f), 0, 255),
-      (uchar)clamp((int)(cb + 0.5f), 0, 255),
-      0);
+const char* kOpenClKernelsPart2 = R"CL(
+inline float calc_local_tone_lum(float4 bgr) {
+  return fmax(0.0f, 0.0722f * bgr.x + 0.7152f * bgr.y + 0.2126f * bgr.z);
 }
 
-// Pass 4a: Downsample YCrCb (uchar4) -> 1/2-scale planar float [0,1] (Y, Y*Y, Cr, Y*Cr, Cb, Y*Cb).
-__kernel void k_downsample_ycrcb_half(
-    __global const uchar4* ycrcb,
-    __global float* y_s,
-    __global float* yy_s,
-    __global float* cr_s,
-    __global float* ycr_s,
-    __global float* cb_s,
-    __global float* ycb_s,
+inline float remap_perceptual_base(float p_base, float s_norm, float h_norm) {
+  float pb = clamp(p_base, 0.0f, 1.0f);
+  float om = 1.0f - pb;
+  float ws = pb * om * om * om;
+  float delta_s = ((s_norm >= 0.0f) ? (1.35f * s_norm) : (0.78f * s_norm)) * ws;
+
+  float p3 = pb * pb * pb;
+  float delta_h = (h_norm >= 0.0f)
+      ? (0.85f * h_norm * p3 * om)
+      : (h_norm * (0.85f * p3 * om + 0.16f * p3 * pb));
+
+  float headroom = 0.0f;
+  if (p_base > 1.0f) {
+    float h_comp = (h_norm < 0.0f) ? (1.0f + 0.65f * h_norm) : 1.0f;
+    headroom = (p_base - 1.0f) * h_comp;
+  }
+  return fmax(0.0f, pb + delta_s + delta_h + headroom);
+}
+
+inline void gamut_soft_clip_rgb(float target_luma, float* r, float* g, float* b) {
+  float max_ch = fmax(*r, fmax(*g, *b));
+  if (max_ch > 1.0f && target_luma < 1.0f) {
+    float denom = max_ch - target_luma;
+    if (denom > 1e-6f) {
+      float t = clamp((max_ch - 1.0f) / denom, 0.0f, 1.0f);
+      *r += t * (target_luma - *r);
+      *g += t * (target_luma - *g);
+      *b += t * (target_luma - *b);
+    }
+  }
+}
+
+__kernel void k_downsample_lum_half(
+    __global const float4* src_lin,
+    __global float* lum_s,
+    __global float* lum2_s,
     int w, int h, int sw, int sh) {
   int x = get_global_id(0);
   int y = get_global_id(1);
   if (x >= sw || y >= sh) return;
   int ix0 = clamp((int)((float)x * ((float)w / (float)sw)), 0, w - 1);
   int iy0 = clamp((int)((float)y * ((float)h / (float)sh)), 0, h - 1);
-  int ix1 = clamp(ix0 + 1, 0, w - 1);
-  int iy1 = clamp(iy0 + 1, 0, h - 1);
-  uchar4 p00 = ycrcb[iy0 * w + ix0];
-  uchar4 p10 = ycrcb[iy0 * w + ix1];
-  uchar4 p01 = ycrcb[iy1 * w + ix0];
-  uchar4 p11 = ycrcb[iy1 * w + ix1];
-  const float inv = 0.25f / 255.0f;
-  float fy  = ((float)p00.x + p10.x + p01.x + p11.x) * inv;
-  float fcr = ((float)p00.y + p10.y + p01.y + p11.y) * inv;
-  float fcb = ((float)p00.z + p10.z + p01.z + p11.z) * inv;
+  int ix1 = min(ix0 + 1, w - 1);
+  int iy1 = min(iy0 + 1, h - 1);
+  float l = 0.25f * (calc_local_tone_lum(src_lin[iy0 * w + ix0]) +
+                     calc_local_tone_lum(src_lin[iy0 * w + ix1]) +
+                     calc_local_tone_lum(src_lin[iy1 * w + ix0]) +
+                     calc_local_tone_lum(src_lin[iy1 * w + ix1]));
   int i = y * sw + x;
-  y_s[i] = fy;
-  yy_s[i] = fy * fy;
-  cr_s[i] = fcr;
-  ycr_s[i] = fy * fcr;
-  cb_s[i] = fcb;
-  ycb_s[i] = fy * fcb;
+  lum_s[i] = l;
+  lum2_s[i] = l * l;
+}
+
+__kernel void k_square_f(__global const float* src, __global float* dst, int n) {
+  int i = get_global_id(0);
+  if (i >= n) return;
+  float v = src[i];
+  dst[i] = v * v;
 }
 
 __kernel void k_box_h(__global const float* src, __global float* dst, int sw, int sh, int r) {
@@ -523,175 +553,53 @@ __kernel void k_box_v(__global const float* src, __global float* dst, int sw, in
   }
   dst[y * sw + x] = sum / (float)(2 * r + 1);
 }
-)CL";
 
-const char* kOpenClKernelsPart2 = R"CL(
-// Compute guided filter linear coefficients (a, b) for Y, Cr, Cb simultaneously on 1/2-scale.
-__kernel void k_guided_ab(
+__kernel void k_guided_self_ab(
     __global const float* mean_i,
     __global const float* mean_ii,
-    __global const float* mean_cr,
-    __global const float* mean_icr,
-    __global const float* mean_cb,
-    __global const float* mean_icb,
-    __global float* ay, __global float* by_buf,
-    __global float* acr, __global float* bcr,
-    __global float* acb, __global float* bcb,
-    int n, float eps_y, float eps_c) {
+    __global float* a_out,
+    __global float* b_out,
+    int n, float eps) {
   int i = get_global_id(0);
   if (i >= n) return;
   float mi = mean_i[i];
   float vi = fmax(mean_ii[i] - mi * mi, 0.0f);
-  float a_y = vi / (vi + eps_y);
-  ay[i] = a_y;
-  by_buf[i] = mi - a_y * mi;
-
-  float denom_c = vi + eps_c;
-  float m_cr = mean_cr[i];
-  float a_cr = (mean_icr[i] - mi * m_cr) / denom_c;
-  acr[i] = a_cr;
-  bcr[i] = m_cr - a_cr * mi;
-
-  float m_cb = mean_cb[i];
-  float a_cb = (mean_icb[i] - mi * m_cb) / denom_c;
-  acb[i] = a_cb;
-  bcb[i] = m_cb - a_cb * mi;
+  float a = vi / (vi + eps);
+  a_out[i] = a;
+  b_out[i] = mi - a * mi;
 }
 
-__kernel void k_guided_apply(
-    __global const float* y_s,
-    __global const float* cr_s,
-    __global const float* cb_s,
-    __global const float* mean_ay, __global const float* mean_by,
-    __global const float* mean_acr, __global const float* mean_bcr,
-    __global const float* mean_acb, __global const float* mean_bcb,
-    __global float* y_base_s,
-    __global float* cr_out_s,
-    __global float* cb_out_s,
-    int n, float c_nr) {
+__kernel void k_guided_self_apply(
+    __global const float* guide_s,
+    __global const float* mean_a,
+    __global const float* mean_b,
+    __global float* q_out,
+    int n) {
   int i = get_global_id(0);
   if (i >= n) return;
-  float yi = y_s[i];
-  y_base_s[i] = mean_ay[i] * yi + mean_by[i];
-  float qcr = mean_acr[i] * yi + mean_bcr[i];
-  float qcb = mean_acb[i] * yi + mean_bcb[i];
-  cr_out_s[i] = (1.0f - c_nr) * cr_s[i] + c_nr * qcr;
-  cb_out_s[i] = (1.0f - c_nr) * cb_s[i] + c_nr * qcb;
+  q_out[i] = mean_a[i] * guide_s[i] + mean_b[i];
 }
 
-// 8x8 tile CLAHE LUT builder matching OpenCV clahe.cpp padding & clipping exactly.
-__kernel void k_clahe_lut(
-    __global const float* y_base_s,
-    __global uchar* tile_luts,
-    int sw, int sh, float clip_limit) {
-  int tx = get_group_id(0);
-  int ty = get_group_id(1);
-  int lid = get_local_id(0);
-  __local uint hist[256];
-  hist[lid] = 0;
-  barrier(CLK_LOCAL_MEM_FENCE);
-
-  int pw = ((sw % 8) == 0 && (sh % 8) == 0) ? sw : (sw + 8 - (sw % 8));
-  int ph = ((sw % 8) == 0 && (sh % 8) == 0) ? sh : (sh + 8 - (sh % 8));
-  int tw = pw / 8;
-  int th = ph / 8;
-  int x0 = tx * tw;
-  int y0 = ty * th;
-  int area = max(1, tw * th);
-
-  for (int idx = lid; idx < area; idx += 256) {
-    int lx = reflect101_idx(x0 + (idx % tw), sw);
-    int ly = reflect101_idx(y0 + (idx / tw), sh);
-    int bin = clamp((int)(y_base_s[ly * sw + lx] * 255.0f + 0.5f), 0, 255);
-    atomic_inc(&hist[bin]);
-  }
-  barrier(CLK_LOCAL_MEM_FENCE);
-
-  if (lid == 0) {
-    uint lim = max(1u, (uint)(clip_limit * (float)area / 256.0f));
-    uint clipped = 0;
-    for (int i = 0; i < 256; ++i) {
-      if (hist[i] > lim) {
-        clipped += (hist[i] - lim);
-        hist[i] = lim;
-      }
-    }
-    uint redist = clipped / 256;
-    uint rem = clipped % 256;
-    for (int i = 0; i < 256; ++i) hist[i] += redist;
-    if (rem > 0) {
-      uint step = max(1u, 256u / rem);
-      for (uint i = 0; i < 256 && rem > 0; i += step) {
-        hist[i] += 1;
-        --rem;
-      }
-    }
-    uint sum = 0;
-    int lut_off = (ty * 8 + tx) * 256;
-    float scale = 255.0f / (float)area;
-    for (int i = 0; i < 256; ++i) {
-      sum += hist[i];
-      tile_luts[lut_off + i] = (uchar)clamp((int)(sum * scale + 0.5f), 0, 255);
-    }
-  }
-}
-
-// Apply interpolated 8x8 CLAHE + optional pseudo-phase oblique relief on 1/2-scale.
-__kernel void k_clahe_apply_relief(
-    __global const float* y_base_s,
-    __global const uchar* tile_luts,
-    __global float* y_ldci_s,
+__kernel void k_sobel_relief(
+    __global const float* lum_fine_s,
     __global float* relief_s,
-    int sw, int sh, float ldci_w, int enable_pseudo_phase) {
+    int sw, int sh) {
   int x = get_global_id(0);
   int y = get_global_id(1);
   if (x >= sw || y >= sh) return;
-  int idx = y * sw + x;
-  float yb = y_base_s[idx];
-
-  if (ldci_w > 1e-3f) {
-    int pw = ((sw % 8) == 0 && (sh % 8) == 0) ? sw : (sw + 8 - (sw % 8));
-    int ph = ((sw % 8) == 0 && (sh % 8) == 0) ? sh : (sh + 8 - (sh % 8));
-    float tw = (float)(pw / 8);
-    float th = (float)(ph / 8);
-    int bin = clamp((int)(yb * 255.0f + 0.5f), 0, 255);
-    float tfx = ((float)x / tw) - 0.5f;
-    float tfy = ((float)y / th) - 0.5f;
-    int tx0 = (int)floor(tfx);
-    int ty0 = (int)floor(tfy);
-    float wx = tfx - (float)tx0;
-    float wy = tfy - (float)ty0;
-    int tx1 = clamp(tx0 + 1, 0, 7);
-    int ty1 = clamp(ty0 + 1, 0, 7);
-    tx0 = clamp(tx0, 0, 7);
-    ty0 = clamp(ty0, 0, 7);
-    float v00 = (float)tile_luts[(ty0 * 8 + tx0) * 256 + bin];
-    float v10 = (float)tile_luts[(ty0 * 8 + tx1) * 256 + bin];
-    float v01 = (float)tile_luts[(ty1 * 8 + tx0) * 256 + bin];
-    float v11 = (float)tile_luts[(ty1 * 8 + tx1) * 256 + bin];
-    float cl = ((1.0f - wy) * ((1.0f - wx) * v00 + wx * v10) +
-                wy * ((1.0f - wx) * v01 + wx * v11)) * (1.0f / 255.0f);
-    y_ldci_s[idx] = (1.0f - ldci_w) * yb + ldci_w * cl;
-  } else {
-    y_ldci_s[idx] = yb;
-  }
-
-  if (enable_pseudo_phase) {
-    int xm = reflect101_idx(x - 1, sw), xp = reflect101_idx(x + 1, sw);
-    int ym = reflect101_idx(y - 1, sh), yp = reflect101_idx(y + 1, sh);
-    float tl = y_base_s[ym * sw + xm], tc = y_base_s[ym * sw + x], tr = y_base_s[ym * sw + xp];
-    float ml = y_base_s[y  * sw + xm],                             mr = y_base_s[y  * sw + xp];
-    float bl = y_base_s[yp * sw + xm], bc = y_base_s[yp * sw + x], br = y_base_s[yp * sw + xp];
-    float gx = -tl + tr - 2.0f * ml + 2.0f * mr - bl + br;
-    float gy = -tl - 2.0f * tc - tr + bl + 2.0f * bc + br;
-    relief_s[idx] = (gx + gy) * 0.16f;
-  }
+  int xm = reflect101_idx(x - 1, sw), xp = reflect101_idx(x + 1, sw);
+  int ym = reflect101_idx(y - 1, sh), yp = reflect101_idx(y + 1, sh);
+  float tl = lum_fine_s[ym * sw + xm], tc = lum_fine_s[ym * sw + x], tr = lum_fine_s[ym * sw + xp];
+  float ml = lum_fine_s[y  * sw + xm],                               mr = lum_fine_s[y  * sw + xp];
+  float bl = lum_fine_s[yp * sw + xm], bc = lum_fine_s[yp * sw + x], br = lum_fine_s[yp * sw + xp];
+  float gx = -tl + tr - 2.0f * ml + 2.0f * mr - bl + br;
+  float gy = -tl - 2.0f * tc - tr + bl + 2.0f * bc + br;
+  relief_s[y * sw + x] = (gx + gy) * 0.08f;
 }
 
-// Single-workgroup strided MAD noise deadzone estimator (zero host-device sync).
-__kernel void k_mad_deadzone(
-    __global const uchar4* ycrcb,
-    __global const float* y_base_s,
+__kernel void k_mad_deadzone_lin(
+    __global const float4* src_lin,
+    __global const float* lum_fine_s,
     __global float* out_deadzone,
     int w, int h, int sw, int sh) {
   int lid = get_local_id(0);
@@ -709,11 +617,11 @@ __kernel void k_mad_deadzone(
   for (int i = lid; i < total; i += 256) {
     int gx = (i % nx) * step_x;
     int gy = (i / nx) * step_y;
-    float yv = (float)ycrcb[gy * w + gx].x * (1.0f / 255.0f);
+    float lum = calc_local_tone_lum(src_lin[gy * w + gx]);
     float fx = ((float)gx + 0.5f) * ((float)sw / (float)w) - 0.5f;
     float fy = ((float)gy + 0.5f) * ((float)sh / (float)h) - 0.5f;
-    float bv = sample_f1_bilinear(y_base_s, sw, sh, fx, fy);
-    float ad = fabs(yv - bv);
+    float bf = fmax(0.0f, sample_f1_bilinear(lum_fine_s, sw, sh, fx, fy));
+    float ad = fabs(sqrt(lum) - sqrt(bf));
     int bin = clamp((int)(ad * 2048.0f), 0, 511);
     atomic_inc(&hist[bin]);
   }
@@ -722,117 +630,238 @@ __kernel void k_mad_deadzone(
   if (lid == 0) {
     uint half_cnt = (uint)(total / 2);
     uint acc = 0;
-    int med_bin = 20;
+    int med_bin = 12;
     for (int b = 0; b < 512; ++b) {
       acc += hist[b];
       if (acc >= half_cnt) { med_bin = b; break; }
     }
     float sigma_n = 1.4826f * (((float)med_bin + 0.5f) / 2048.0f);
-    out_deadzone[0] = clamp(sigma_n * 2.5f, 0.010f, 0.080f);
+    out_deadzone[0] = clamp(sigma_n * 2.5f, 0.003f, 0.14f);
   }
 }
 
-// Pass 5: Final fused detail recomposition + chroma NR upsample + darkfield floor + saturation -> BGR.
-__kernel void k_recompose_output_bgr(
-    __global const uchar4* ycrcb,
-    __global const float* y_base_s,
-    __global const float* y_ldci_s,
+// Stage 5 full-res Base+Detail local tone, clarity, luma NR, and proportional color restoration.
+__kernel void k_apply_local_tone(
+    __global const float4* src_lin,
+    __global const float* lum_fine_s,
+    __global const float* lum_base_s,
     __global const float* relief_s,
-    __global const float* cr_out_s,
-    __global const float* cb_out_s,
     __global const float* deadzone_buf,
+    __global float4* dst_lin,
+    int w, int h, int sw, int sh,
+    int has_base, int has_sh,
+    float s_norm, float h_norm,
+    float clarity, float nr_str, int enable_pseudo_phase) {
+  int x = get_global_id(0);
+  int y = get_global_id(1);
+  if (x >= w || y >= h) return;
+
+  int idx = y * w + x;
+  float4 p = src_lin[idx];
+  float b = p.x, g = p.y, r = p.z;
+  float lum = calc_local_tone_lum(p);
+  float fx = ((float)x + 0.5f) * ((float)sw / (float)w) - 0.5f;
+  float fy = ((float)y + 0.5f) * ((float)sh / (float)h) - 0.5f;
+
+  float l_fine = fmax(0.0f, sample_f1_bilinear(lum_fine_s, sw, sh, fx, fy));
+  float l_base = has_base ? fmax(0.0f, sample_f1_bilinear(lum_base_s, sw, sh, fx, fy)) : l_fine;
+  float dz = deadzone_buf[0];
+
+  float p_lum = sqrt(lum);
+  float p_fine = sqrt(l_fine);
+  float p_base = sqrt(l_base);
+
+  float d_fine = p_lum - p_fine;
+  if (nr_str > 1e-3f) {
+    float nr_keep = 1.0f - 0.94f * nr_str;
+    float t_nr = clamp((fabs(d_fine) - dz) / fmax(dz, 1e-4f), 0.0f, 1.0f);
+    d_fine *= (nr_keep + t_nr * (1.0f - nr_keep));
+  }
+
+  float d_mid = p_fine - p_base;
+  if (clarity > 1e-3f) {
+    float gate = (nr_str > 1e-3f)
+        ? clamp((fabs(d_mid) - 0.55f * dz) / fmax(0.65f * dz, 1e-4f), 0.0f, 1.0f)
+        : 1.0f;
+    float pb_c = clamp(p_base, 0.0f, 1.0f);
+    float cap = 0.15f * clamp(4.0f * pb_c * (1.0f - pb_c), 0.18f, 1.0f);
+    float boost = d_mid * (clarity * 0.01f * 1.15f) * gate;
+    d_mid += cap * tanh(boost / fmax(cap, 1e-4f));
+  } else if (clarity < -1e-3f) {
+    d_mid *= (1.0f + (clarity * 0.01f) * 0.72f);
+  }
+
+  if (has_sh) {
+    p_base = remap_perceptual_base(p_base, s_norm, h_norm);
+  }
+
+  float rel_p = enable_pseudo_phase
+      ? clamp(sample_f1_bilinear(relief_s, sw, sh, fx, fy) * 0.65f, -0.045f, 0.045f)
+      : 0.0f;
+  float p_out = fmax(0.0f, p_base + d_mid + d_fine + rel_p);
+  float l_out = p_out * p_out;
+  float ratio = (lum > 1e-6f) ? (l_out / lum) : 1.0f;
+  r *= ratio;
+  g *= ratio;
+  b *= ratio;
+  if (ratio > 1.0f) {
+    gamut_soft_clip_rgb(fmin(l_out, 1.0f), &r, &g, &b);
+  }
+  dst_lin[idx] = (float4)(b, g, r, 0.0f);
+}
+)CL";
+
+const char* kOpenClKernelsPart3 = R"CL(
+__kernel void k_downsample_chroma_half(
+    __global const float4* src_lin,
+    __global float* y_s,
+    __global float* y2_s,
+    __global float* dr_s,
+    __global float* ydr_s,
+    __global float* db_s,
+    __global float* ydb_s,
+    int w, int h, int sw, int sh) {
+  int x = get_global_id(0);
+  int y = get_global_id(1);
+  if (x >= sw || y >= sh) return;
+  int ix0 = clamp((int)((float)x * ((float)w / (float)sw)), 0, w - 1);
+  int iy0 = clamp((int)((float)y * ((float)h / (float)sh)), 0, h - 1);
+  int ix1 = min(ix0 + 1, w - 1);
+  int iy1 = min(iy0 + 1, h - 1);
+  float4 avg = 0.25f * (src_lin[iy0 * w + ix0] + src_lin[iy0 * w + ix1] +
+                        src_lin[iy1 * w + ix0] + src_lin[iy1 * w + ix1]);
+  float y_bt = 0.0722f * avg.x + 0.7152f * avg.y + 0.2126f * avg.z;
+  float dr = avg.z - y_bt;
+  float db = avg.x - y_bt;
+  int i = y * sw + x;
+  y_s[i] = y_bt;
+  y2_s[i] = y_bt * y_bt;
+  dr_s[i] = dr;
+  ydr_s[i] = y_bt * dr;
+  db_s[i] = db;
+  ydb_s[i] = y_bt * db;
+}
+
+__kernel void k_guided_chroma_ab(
+    __global const float* mean_y,
+    __global const float* mean_yy,
+    __global const float* mean_dr,
+    __global const float* mean_ydr,
+    __global const float* mean_db,
+    __global const float* mean_ydb,
+    __global float* adr, __global float* bdr,
+    __global float* adb, __global float* bdb,
+    int n, float eps_c) {
+  int i = get_global_id(0);
+  if (i >= n) return;
+  float my = mean_y[i];
+  float vy = fmax(mean_yy[i] - my * my, 0.0f);
+  float denom = vy + eps_c;
+  float mdr = mean_dr[i];
+  float a_r = (mean_ydr[i] - my * mdr) / denom;
+  adr[i] = a_r;
+  bdr[i] = mdr - a_r * my;
+  float mdb = mean_db[i];
+  float a_b = (mean_ydb[i] - my * mdb) / denom;
+  adb[i] = a_b;
+  bdb[i] = mdb - a_b * my;
+}
+
+__kernel void k_guided_chroma_apply(
+    __global const float* y_s,
+    __global const float* mean_adr, __global const float* mean_bdr,
+    __global const float* mean_adb, __global const float* mean_bdb,
+    __global float* q_dr_s,
+    __global float* q_db_s,
+    int n) {
+  int i = get_global_id(0);
+  if (i >= n) return;
+  float yi = y_s[i];
+  q_dr_s[i] = mean_adr[i] * yi + mean_bdr[i];
+  q_db_s[i] = mean_adb[i] * yi + mean_bdb[i];
+}
+
+__kernel void k_color_output_bgr(
+    __global const float4* src_lin,
+    __global const float* q_dr_s,
+    __global const float* q_db_s,
     __global uchar* out_bgr,
     int w, int h, int sw, int sh,
-    int enable_contrast, float nr_keep, float tex_gain, int enable_pseudo_phase,
-    int enable_chroma, int use_chroma_nr,
-    int do_floor, float floor_lim,
-    int do_sat, float sat_gain,
+    int use_chroma_nr, float c_nr,
+    int do_floor, float floor_lin,
+    int do_color, float vibrance, float saturation,
     int stain_mode, int is_darkfield) {
   int x = get_global_id(0);
   int y = get_global_id(1);
   if (x >= w || y >= h) return;
 
   int idx = y * w + x;
-  uchar4 px = ycrcb[idx];
-  float fx = ((float)x + 0.5f) * ((float)sw / (float)w) - 0.5f;
-  float fy = ((float)y + 0.5f) * ((float)sh / (float)h) - 0.5f;
+  float4 p = src_lin[idx];
+  float b = p.x, g = p.y, r = p.z;
 
-  float l = (float)px.x;
-  if (enable_contrast) {
-    float orig = l * (1.0f / 255.0f);
-    float base = sample_f1_bilinear(y_base_s, sw, sh, fx, fy);
-    float ldci = sample_f1_bilinear(y_ldci_s, sw, sh, fx, fy);
-    float deadzone = deadzone_buf[0];
-    float d = orig - base;
-    float ad = fabs(d);
-    float d_enh;
-    if (ad <= deadzone) {
-      d_enh = d * nr_keep;
-    } else {
-      float t = clamp((ad - deadzone) / deadzone, 0.0f, 1.0f);
-      float gain = nr_keep + t * (tex_gain - nr_keep);
-      d_enh = clamp(d * gain, -0.11f, 0.11f);
-    }
-    float val = ldci + d_enh;
-    if (enable_pseudo_phase) {
-      val += clamp(sample_f1_bilinear(relief_s, sw, sh, fx, fy), -0.06f, 0.06f);
-    }
-    l = clamp(val, 0.0f, 1.0f) * 255.0f;
+  if (use_chroma_nr) {
+    float fx = ((float)x + 0.5f) * ((float)sw / (float)w) - 0.5f;
+    float fy = ((float)y + 0.5f) * ((float)sh / (float)h) - 0.5f;
+    float y_bt = 0.0722f * b + 0.7152f * g + 0.2126f * r;
+    float dr_f = sample_f1_bilinear(q_dr_s, sw, sh, fx, fy);
+    float db_f = sample_f1_bilinear(q_db_s, sw, sh, fx, fy);
+    float dr_new = (1.0f - c_nr) * (r - y_bt) + c_nr * dr_f;
+    float db_new = (1.0f - c_nr) * (b - y_bt) + c_nr * db_f;
+    r = fmax(0.0f, y_bt + dr_new);
+    b = fmax(0.0f, y_bt + db_new);
+    g = fmax(0.0f, (y_bt - 0.2126f * r - 0.0722f * b) * (1.0f / 0.7152f));
   }
 
-  float cr_u8 = (float)px.y;
-  float cb_u8 = (float)px.z;
-  if (enable_chroma) {
-    if (use_chroma_nr) {
-      cr_u8 = clamp(sample_f1_bilinear(cr_out_s, sw, sh, fx, fy) * 255.0f, 0.0f, 255.0f);
-      cb_u8 = clamp(sample_f1_bilinear(cb_out_s, sw, sh, fx, fy) * 255.0f, 0.0f, 255.0f);
-    }
-    float cr = cr_u8 - 128.0f;
-    float cb = cb_u8 - 128.0f;
-    if (do_floor && l < floor_lim) {
-      float t = clamp(l / floor_lim, 0.0f, 1.0f);
+  if (do_floor) {
+    float y_bt = 0.0722f * b + 0.7152f * g + 0.2126f * r;
+    if (y_bt < floor_lin) {
+      float t = clamp(y_bt / floor_lin, 0.0f, 1.0f);
       float st = t * t * (3.0f - 2.0f * t);
-      l *= st;
-      cr *= st;
-      cb *= st;
+      r *= st;
+      g *= st;
+      b *= st;
     }
-    if (do_sat) {
-      float wt = clamp((l - 10.0f) * (1.0f / 20.0f), 0.0f, 1.0f) *
-                 clamp((250.0f - l) * (1.0f / 20.0f), 0.0f, 1.0f);
-      float eff_sat = 1.0f + wt * (sat_gain - 1.0f);
-      cr *= eff_sat;
-      cb *= eff_sat;
-    }
-    cr_u8 = 128.0f + cr;
-    cb_u8 = 128.0f + cb;
   }
 
-  float cr_d = cr_u8 - 128.0f;
-  float cb_d = cb_u8 - 128.0f;
-  float r = clamp(l + 1.403f * cr_d, 0.0f, 255.0f);
-  float g = clamp(l - 0.714f * cr_d - 0.344f * cb_d, 0.0f, 255.0f);
-  float b = clamp(l + 1.773f * cb_d, 0.0f, 255.0f);
+  if (do_color) {
+    float y_bt = 0.0722f * b + 0.7152f * g + 0.2126f * r;
+    float mx = fmax(r, fmax(g, b));
+    float mn = fmin(r, fmin(g, b));
+    float cur_sat = (mx > 1e-4f) ? clamp((mx - mn) / mx, 0.0f, 1.0f) : 0.0f;
+    float vib_sc = 1.0f + (vibrance * 0.01f) * (1.0f - cur_sat);
+    float sat_sc = fmax(0.0f, 1.0f + saturation * 0.01f);
+    float tot = fmax(0.0f, sat_sc * vib_sc);
+    r = fmax(0.0f, y_bt + tot * (r - y_bt));
+    g = fmax(0.0f, y_bt + tot * (g - y_bt));
+    b = fmax(0.0f, y_bt + tot * (b - y_bt));
+    if (tot > 1.0f) {
+      gamut_soft_clip_rgb(fmin(y_bt, 1.0f), &r, &g, &b);
+    }
+  }
+
+  uchar sb = lin_to_srgb_u8(b);
+  uchar sg = lin_to_srgb_u8(g);
+  uchar sr = lin_to_srgb_u8(r);
 
   if (stain_mode == 2) {
-    float v = (0.114f * b + 0.587f * g + 0.299f * r) * (1.0f / 255.0f);
+    float v = (0.114f * (float)sb + 0.587f * (float)sg + 0.299f * (float)sr) * (1.0f / 255.0f);
     if (!is_darkfield) v = clamp((0.82f - v) * 1.35f, 0.0f, 1.0f);
-    b = v * 0.18f * 255.0f;
-    g = pow(v, 0.85f) * 255.0f;
-    r = v * v * 0.35f * 255.0f;
+    sb = (uchar)clamp((int)(v * 0.18f * 255.0f + 0.5f), 0, 255);
+    sg = (uchar)clamp((int)(pow(v, 0.85f) * 255.0f + 0.5f), 0, 255);
+    sr = (uchar)clamp((int)(v * v * 0.35f * 255.0f + 0.5f), 0, 255);
   } else if (stain_mode == 3) {
-    float v = (0.114f * b + 0.587f * g + 0.299f * r) * (1.0f / 255.0f);
-    b = v * v * 0.45f * 255.0f;
-    g = pow(v, 1.1f) * 0.82f * 255.0f;
-    r = pow(v, 0.85f) * 255.0f;
+    float v = (0.114f * (float)sb + 0.587f * (float)sg + 0.299f * (float)sr) * (1.0f / 255.0f);
+    sb = (uchar)clamp((int)(v * v * 0.45f * 255.0f + 0.5f), 0, 255);
+    sg = (uchar)clamp((int)(pow(v, 1.1f) * 0.82f * 255.0f + 0.5f), 0, 255);
+    sr = (uchar)clamp((int)(pow(v, 0.85f) * 255.0f + 0.5f), 0, 255);
   }
 
   int o = idx * 3;
-  out_bgr[o]     = (uchar)clamp((int)(b + 0.5f), 0, 255);
-  out_bgr[o + 1] = (uchar)clamp((int)(g + 0.5f), 0, 255);
-  out_bgr[o + 2] = (uchar)clamp((int)(r + 0.5f), 0, 255);
+  out_bgr[o]     = sb;
+  out_bgr[o + 1] = sg;
+  out_bgr[o + 2] = sr;
 }
 
-// Standalone GPU warpAffine for LiveStabilizer & FocusStacker.
 __kernel void k_warp_affine_bgr(
     __global const uchar* src_bgr,
     __global uchar* dst_bgr,
@@ -852,7 +881,6 @@ __kernel void k_warp_affine_bgr(
   dst_bgr[o + 2] = (uchar)clamp((int)(bgr.z + 0.5f), 0, 255);
 }
 
-// FocusStacker: PCA gray projection -> raw energy (|Laplacian3x3| + 0.35*SobelMag) -> 5x5 Gaussian blur.
 __kernel void k_focus_pca_gray(
     __global const uchar* bgr,
     __global float* gray,
@@ -877,7 +905,6 @@ __kernel void k_focus_energy_raw(
   float tl = gray[ym * w + xm], tc = gray[ym * w + x], tr = gray[ym * w + xp];
   float ml = gray[y  * w + xm], mc = gray[y  * w + x], mr = gray[y  * w + xp];
   float bl = gray[yp * w + xm], bc = gray[yp * w + x], br = gray[yp * w + xp];
-  // OpenCV Laplacian ksize=3 uses [2,0,2; 0,-8,0; 2,0,2].
   float lap = 2.0f * (tl + tr + bl + br) - 8.0f * mc;
   float gx = -tl + tr - 2.0f * ml + 2.0f * mr - bl + br;
   float gy = -tl - 2.0f * tc - tr + bl + 2.0f * bc + br;
@@ -988,16 +1015,20 @@ struct GpuAccelerator::Impl {
   cl_kernel k_cac_radial_prep = nullptr;
   cl_kernel k_cac_g_half = nullptr;
   cl_kernel k_sobel_l1 = nullptr;
-  cl_kernel k_cac_ae_awb_ycrcb = nullptr;
-  cl_kernel k_downsample_ycrcb_half = nullptr;
+  cl_kernel k_cac_wb_gtm = nullptr;
+  cl_kernel k_downsample_lum_half = nullptr;
+  cl_kernel k_square_f = nullptr;
   cl_kernel k_box_h = nullptr;
   cl_kernel k_box_v = nullptr;
-  cl_kernel k_guided_ab = nullptr;
-  cl_kernel k_guided_apply = nullptr;
-  cl_kernel k_clahe_lut = nullptr;
-  cl_kernel k_clahe_apply_relief = nullptr;
-  cl_kernel k_mad_deadzone = nullptr;
-  cl_kernel k_recompose_output_bgr = nullptr;
+  cl_kernel k_guided_self_ab = nullptr;
+  cl_kernel k_guided_self_apply = nullptr;
+  cl_kernel k_sobel_relief = nullptr;
+  cl_kernel k_mad_deadzone_lin = nullptr;
+  cl_kernel k_apply_local_tone = nullptr;
+  cl_kernel k_downsample_chroma_half = nullptr;
+  cl_kernel k_guided_chroma_ab = nullptr;
+  cl_kernel k_guided_chroma_apply = nullptr;
+  cl_kernel k_color_output_bgr = nullptr;
   cl_kernel k_warp_affine_bgr = nullptr;
   cl_kernel k_focus_pca_gray = nullptr;
   cl_kernel k_focus_energy_raw = nullptr;
@@ -1008,7 +1039,6 @@ struct GpuAccelerator::Impl {
   cl_kernel k_focus_pmax_w8 = nullptr;
   cl_kernel k_focus_pmax_norm = nullptr;
 
-  // Persistent VRAM pool keyed by current (w, h) so streaming video does zero per-frame allocations.
   int pool_w = 0, pool_h = 0, pool_sw = 0, pool_sh = 0;
   cl_mem d_in_bgr = nullptr;
   cl_mem d_out_bgr = nullptr;
@@ -1016,7 +1046,6 @@ struct GpuAccelerator::Impl {
   cl_mem d_lin1 = nullptr;
   cl_mem d_lin2 = nullptr;
   cl_mem d_dbdr = nullptr;
-  cl_mem d_ycrcb = nullptr;
   cl_mem d_g_half = nullptr;
   cl_mem d_gmag_half = nullptr;
   cl_mem d_y_s = nullptr, d_yy_s = nullptr;
@@ -1032,16 +1061,14 @@ struct GpuAccelerator::Impl {
   cl_mem d_may = nullptr, d_mby = nullptr;
   cl_mem d_macr = nullptr, d_mbcr = nullptr;
   cl_mem d_macb = nullptr, d_mbcb = nullptr;
-  cl_mem d_y_base_s = nullptr, d_y_ldci_s = nullptr, d_relief_s = nullptr;
-  cl_mem d_cr_out_s = nullptr, d_cb_out_s = nullptr;
-  cl_mem d_clahe_luts = nullptr;
+  cl_mem d_lum_fine_s = nullptr, d_lum_base_s = nullptr, d_relief_s = nullptr;
+  cl_mem d_q_dr_s = nullptr, d_q_db_s = nullptr;
+  cl_mem d_gtm_lut = nullptr;
   cl_mem d_deadzone = nullptr;
 
-  // LSC grid cache.
   int lsc_w = 0, lsc_h = 0;
   cl_mem d_lsc = nullptr;
 
-  // FocusStacker scratch buffers keyed by (f_w, f_h).
   int f_w = 0, f_h = 0;
   cl_mem d_f_bgr = nullptr;
   cl_mem d_f_gray = nullptr;
@@ -1111,7 +1138,6 @@ struct GpuAccelerator::Impl {
     queue = cl.CreateCommandQueue(ctx, dev, 0, &err);
     if (!queue || err != CL_SUCCESS) return false;
 
-    // Try loading precompiled OpenCL binary from local cache (~30ms) before JIT compilation (~1.2s).
     char drv_buf[256] = {};
     cl.GetDeviceInfo(dev, CL_DRIVER_VERSION, sizeof(drv_buf), drv_buf, nullptr);
     const auto fnv1a = [](uint64_t h, const char* s, size_t n) {
@@ -1126,6 +1152,7 @@ struct GpuAccelerator::Impl {
     key = fnv1a(key, drv_buf, std::strlen(drv_buf));
     key = fnv1a(key, kOpenClKernelsPart1, std::strlen(kOpenClKernelsPart1));
     key = fnv1a(key, kOpenClKernelsPart2, std::strlen(kOpenClKernelsPart2));
+    key = fnv1a(key, kOpenClKernelsPart3, std::strlen(kOpenClKernelsPart3));
 
     std::filesystem::path cache_file;
     {
@@ -1161,9 +1188,11 @@ struct GpuAccelerator::Impl {
     }
 
     if (!built) {
-      const char* src_ptrs[2] = {kOpenClKernelsPart1, kOpenClKernelsPart2};
-      const size_t src_lens[2] = {std::strlen(kOpenClKernelsPart1), std::strlen(kOpenClKernelsPart2)};
-      prog = cl.CreateProgramWithSource(ctx, 2, src_ptrs, src_lens, &err);
+      const char* src_ptrs[3] = {kOpenClKernelsPart1, kOpenClKernelsPart2, kOpenClKernelsPart3};
+      const size_t src_lens[3] = {std::strlen(kOpenClKernelsPart1),
+                                  std::strlen(kOpenClKernelsPart2),
+                                  std::strlen(kOpenClKernelsPart3)};
+      prog = cl.CreateProgramWithSource(ctx, 3, src_ptrs, src_lens, &err);
       if (!prog || err != CL_SUCCESS) return false;
       if (cl.BuildProgram(prog, 1, &dev, "-cl-fast-relaxed-math", nullptr, nullptr) != CL_SUCCESS) {
         return false;
@@ -1195,16 +1224,20 @@ struct GpuAccelerator::Impl {
     k_cac_radial_prep = mk("k_cac_radial_prep");
     k_cac_g_half = mk("k_cac_g_half");
     k_sobel_l1 = mk("k_sobel_l1");
-    k_cac_ae_awb_ycrcb = mk("k_cac_ae_awb_ycrcb");
-    k_downsample_ycrcb_half = mk("k_downsample_ycrcb_half");
+    k_cac_wb_gtm = mk("k_cac_wb_gtm");
+    k_downsample_lum_half = mk("k_downsample_lum_half");
+    k_square_f = mk("k_square_f");
     k_box_h = mk("k_box_h");
     k_box_v = mk("k_box_v");
-    k_guided_ab = mk("k_guided_ab");
-    k_guided_apply = mk("k_guided_apply");
-    k_clahe_lut = mk("k_clahe_lut");
-    k_clahe_apply_relief = mk("k_clahe_apply_relief");
-    k_mad_deadzone = mk("k_mad_deadzone");
-    k_recompose_output_bgr = mk("k_recompose_output_bgr");
+    k_guided_self_ab = mk("k_guided_self_ab");
+    k_guided_self_apply = mk("k_guided_self_apply");
+    k_sobel_relief = mk("k_sobel_relief");
+    k_mad_deadzone_lin = mk("k_mad_deadzone_lin");
+    k_apply_local_tone = mk("k_apply_local_tone");
+    k_downsample_chroma_half = mk("k_downsample_chroma_half");
+    k_guided_chroma_ab = mk("k_guided_chroma_ab");
+    k_guided_chroma_apply = mk("k_guided_chroma_apply");
+    k_color_output_bgr = mk("k_color_output_bgr");
     k_warp_affine_bgr = mk("k_warp_affine_bgr");
     k_focus_pca_gray = mk("k_focus_pca_gray");
     k_focus_energy_raw = mk("k_focus_energy_raw");
@@ -1216,17 +1249,18 @@ struct GpuAccelerator::Impl {
     k_focus_pmax_norm = mk("k_focus_pmax_norm");
 
     if (!k_linearize_warp || !k_dpc_lsc || !k_cac_radial_prep || !k_cac_g_half || !k_sobel_l1 ||
-        !k_cac_ae_awb_ycrcb || !k_downsample_ycrcb_half || !k_box_h || !k_box_v || !k_guided_ab ||
-        !k_guided_apply || !k_clahe_lut || !k_clahe_apply_relief || !k_mad_deadzone ||
-        !k_recompose_output_bgr || !k_warp_affine_bgr || !k_focus_pca_gray || !k_focus_energy_raw ||
-        !k_gauss5_h || !k_gauss5_v || !k_focus_dmap_accum || !k_focus_dmap_finalize ||
-        !k_focus_pmax_w8 || !k_focus_pmax_norm) {
+        !k_cac_wb_gtm || !k_downsample_lum_half || !k_square_f || !k_box_h || !k_box_v ||
+        !k_guided_self_ab || !k_guided_self_apply || !k_sobel_relief || !k_mad_deadzone_lin ||
+        !k_apply_local_tone || !k_downsample_chroma_half || !k_guided_chroma_ab ||
+        !k_guided_chroma_apply || !k_color_output_bgr || !k_warp_affine_bgr || !k_focus_pca_gray ||
+        !k_focus_energy_raw || !k_gauss5_h || !k_gauss5_v || !k_focus_dmap_accum ||
+        !k_focus_dmap_finalize || !k_focus_pmax_w8 || !k_focus_pmax_norm) {
       return false;
     }
 
-    d_clahe_luts = cl.CreateBuffer(ctx, CL_MEM_READ_WRITE, 64 * 256, nullptr, &err);
+    d_gtm_lut = cl.CreateBuffer(ctx, CL_MEM_READ_ONLY, (kGtmLutSize + 1) * sizeof(float), nullptr, &err);
     d_deadzone = cl.CreateBuffer(ctx, CL_MEM_READ_WRITE, sizeof(float), nullptr, &err);
-    if (!d_clahe_luts || !d_deadzone) return false;
+    if (!d_gtm_lut || !d_deadzone) return false;
 
     ready = true;
     return true;
@@ -1241,11 +1275,11 @@ struct GpuAccelerator::Impl {
 
   bool EnsureIspPool(int w, int h) {
     if (pool_w == w && pool_h == h && d_in_bgr) return true;
-    for (cl_mem* p : {&d_in_bgr, &d_out_bgr, &d_lin0, &d_lin1, &d_lin2, &d_dbdr, &d_ycrcb,
+    for (cl_mem* p : {&d_in_bgr, &d_out_bgr, &d_lin0, &d_lin1, &d_lin2, &d_dbdr,
                       &d_g_half, &d_gmag_half, &d_y_s, &d_yy_s, &d_cr_s, &d_ycr_s, &d_cb_s, &d_ycb_s,
                       &d_tmp_s, &d_mi, &d_mii, &d_mcr, &d_micr, &d_mcb, &d_micb, &d_ay, &d_by,
                       &d_acr, &d_bcr, &d_acb, &d_bcb, &d_may, &d_mby, &d_macr, &d_mbcr, &d_macb,
-                      &d_mbcb, &d_y_base_s, &d_y_ldci_s, &d_relief_s, &d_cr_out_s, &d_cb_out_s}) {
+                      &d_mbcb, &d_lum_fine_s, &d_lum_base_s, &d_relief_s, &d_q_dr_s, &d_q_db_s}) {
       FreeBuf(*p);
     }
     pool_w = w;
@@ -1267,7 +1301,6 @@ struct GpuAccelerator::Impl {
     d_lin1 = mk(n * 16);
     d_lin2 = mk(n * 16);
     d_dbdr = mk(n * 2);
-    d_ycrcb = mk(n * 4);
     d_g_half = mk(ns * 4);
     d_gmag_half = mk(ns * 4);
     d_y_s = mk(ns * 4); d_yy_s = mk(ns * 4);
@@ -1283,10 +1316,10 @@ struct GpuAccelerator::Impl {
     d_may = mk(ns * 4); d_mby = mk(ns * 4);
     d_macr = mk(ns * 4); d_mbcr = mk(ns * 4);
     d_macb = mk(ns * 4); d_mbcb = mk(ns * 4);
-    d_y_base_s = mk(ns * 4); d_y_ldci_s = mk(ns * 4); d_relief_s = mk(ns * 4);
-    d_cr_out_s = mk(ns * 4); d_cb_out_s = mk(ns * 4);
-    return d_in_bgr && d_out_bgr && d_lin0 && d_lin1 && d_lin2 && d_dbdr && d_ycrcb &&
-           d_cb_out_s && d_relief_s;
+    d_lum_fine_s = mk(ns * 4); d_lum_base_s = mk(ns * 4); d_relief_s = mk(ns * 4);
+    d_q_dr_s = mk(ns * 4); d_q_db_s = mk(ns * 4);
+    return d_in_bgr && d_out_bgr && d_lin0 && d_lin1 && d_lin2 && d_dbdr &&
+           d_q_db_s && d_relief_s && d_lum_base_s;
   }
 
   bool EnsureFocusPool(int w, int h) {
@@ -1346,6 +1379,29 @@ struct GpuAccelerator::Impl {
     SetArg(k_box_v, 4, radius);
     return Run2D(k_box_v, sw, sh);
   }
+
+  bool EnqueueSelfGuidedFilter(cl_mem guide_s, cl_mem guide2_s, cl_mem q_out_s,
+                               int sw, int sh, int radius, float eps) {
+    const size_t ns = static_cast<size_t>(sw) * static_cast<size_t>(sh);
+    const int nsi = static_cast<int>(ns);
+    if (!EnqueueBoxFilter(guide_s, d_mi, sw, sh, radius)) return false;
+    if (!EnqueueBoxFilter(guide2_s, d_mii, sw, sh, radius)) return false;
+    SetArg(k_guided_self_ab, 0, d_mi);
+    SetArg(k_guided_self_ab, 1, d_mii);
+    SetArg(k_guided_self_ab, 2, d_ay);
+    SetArg(k_guided_self_ab, 3, d_by);
+    SetArg(k_guided_self_ab, 4, nsi);
+    SetArg(k_guided_self_ab, 5, eps);
+    if (!Run1D(k_guided_self_ab, ns)) return false;
+    if (!EnqueueBoxFilter(d_ay, d_may, sw, sh, radius)) return false;
+    if (!EnqueueBoxFilter(d_by, d_mby, sw, sh, radius)) return false;
+    SetArg(k_guided_self_apply, 0, guide_s);
+    SetArg(k_guided_self_apply, 1, d_may);
+    SetArg(k_guided_self_apply, 2, d_mby);
+    SetArg(k_guided_self_apply, 3, q_out_s);
+    SetArg(k_guided_self_apply, 4, nsi);
+    return Run1D(k_guided_self_apply, ns);
+  }
 };
 
 GpuAccelerator::GpuAccelerator() {
@@ -1375,12 +1431,11 @@ std::string GpuAccelerator::BackendLabel() const {
   return IsAvailable() ? ("OpenCL (" + impl_->device_name + ")") : "CPU";
 }
 
-bool GpuAccelerator::RunSimpleIsp(const cv::Mat& src_bgr,
-                                  const GpuIspParams& params,
-                                  const cv::Mat* lsc_gain_32fc3,
-                                  cv::Mat& out_bgr) {
+bool GpuAccelerator::RunMicroIsp(const cv::Mat& src_bgr,
+                                 const GpuIspParams& params,
+                                 const cv::Mat* lsc_gain_32fc3,
+                                 cv::Mat& out_bgr) {
   if (!IsAvailable() || src_bgr.empty() || src_bgr.type() != CV_8UC3) return false;
-  // Virtual Rheinberg & Focus Peaking stay on CPU fallback for minimal kernel footprint.
   if (params.virtual_stain_mode == 1 || params.enable_focus_peaking != 0) return false;
 
   const cv::Mat contig = src_bgr.isContinuous() ? src_bgr : src_bgr.clone();
@@ -1395,7 +1450,6 @@ bool GpuAccelerator::RunSimpleIsp(const cv::Mat& src_bgr,
   const size_t n = static_cast<size_t>(w) * static_cast<size_t>(h);
   const size_t ns = static_cast<size_t>(sw) * static_cast<size_t>(sh);
 
-  // Upload LSC gain grid (packed as float4) if enabled.
   int gw = 0, gh = 0;
   if (params.enable_lsc && params.has_lsc_grid && lsc_gain_32fc3 && !lsc_gain_32fc3->empty()) {
     gw = lsc_gain_32fc3->cols;
@@ -1431,13 +1485,20 @@ bool GpuAccelerator::RunSimpleIsp(const cv::Mat& src_bgr,
     impl_->lsc_h = 1;
   }
 
-  // 1. Single H2D upload of input BGR frame.
+  if (params.has_gtm_lut) {
+    if (impl_->cl.EnqueueWriteBuffer(impl_->queue, impl_->d_gtm_lut, CL_FALSE, 0,
+                                     params.gtm_lut.size() * sizeof(float), params.gtm_lut.data(),
+                                     0, nullptr, nullptr) != CL_SUCCESS) {
+      return false;
+    }
+  }
+
   if (impl_->cl.EnqueueWriteBuffer(impl_->queue, impl_->d_in_bgr, CL_FALSE, 0, n * 3, contig.data,
                                    0, nullptr, nullptr) != CL_SUCCESS) {
     return false;
   }
 
-  // 2. Pass 0: Linearize (+ optional fused stabilizer affine warp).
+  // Pass 0: Linearize (+ optional fused stabilizer affine warp) -> d_lin0.
   impl_->SetArg(impl_->k_linearize_warp, 0, impl_->d_in_bgr);
   impl_->SetArg(impl_->k_linearize_warp, 1, impl_->d_lin0);
   impl_->SetArg(impl_->k_linearize_warp, 2, w);
@@ -1451,7 +1512,7 @@ bool GpuAccelerator::RunSimpleIsp(const cv::Mat& src_bgr,
   impl_->SetArg(impl_->k_linearize_warp, 10, params.inv_m12);
   if (!impl_->Run2D(impl_->k_linearize_warp, w, h)) return false;
 
-  // 3. Pass 1: Fused Stage 1 (DPC) + Stage 2 (LSC).
+  // Pass 1: Fused Stage 1 (DPC) + Stage 2 (LSC) -> d_lin1.
   impl_->SetArg(impl_->k_dpc_lsc, 0, impl_->d_lin0);
   impl_->SetArg(impl_->k_dpc_lsc, 1, impl_->d_lsc);
   impl_->SetArg(impl_->k_dpc_lsc, 2, impl_->d_lin1);
@@ -1465,13 +1526,13 @@ bool GpuAccelerator::RunSimpleIsp(const cv::Mat& src_bgr,
   impl_->SetArg(impl_->k_dpc_lsc, 10, gh);
   if (!impl_->Run2D(impl_->k_dpc_lsc, w, h)) return false;
 
-  // 4. Pass 2: Stage 3 CAC prep + half-res G Sobel edge map.
+  // Pass 2: Stage 3 CAC prep.
   const float b_sc = params.enable_cac ? std::clamp(params.cac_b_scale, 0.990f, 1.010f) : 1.0f;
   const float r_sc = params.enable_cac ? std::clamp(params.cac_r_scale, 0.990f, 1.010f) : 1.0f;
   const float cac_str =
       params.enable_cac ? std::clamp(params.cac_fringe_strength, 0.0f, 1.0f) : 0.0f;
 
-  cl_mem lin_for_ae = impl_->d_lin1;
+  cl_mem lin_for_wb = impl_->d_lin1;
   if (params.enable_cac && (std::abs(b_sc - 1.0f) >= 0.0005f || std::abs(r_sc - 1.0f) >= 0.0005f ||
                             cac_str > 1e-3f)) {
     impl_->SetArg(impl_->k_cac_radial_prep, 0, impl_->d_lin1);
@@ -1482,7 +1543,7 @@ bool GpuAccelerator::RunSimpleIsp(const cv::Mat& src_bgr,
     impl_->SetArg(impl_->k_cac_radial_prep, 5, b_sc);
     impl_->SetArg(impl_->k_cac_radial_prep, 6, r_sc);
     if (!impl_->Run2D(impl_->k_cac_radial_prep, w, h)) return false;
-    lin_for_ae = impl_->d_lin2;
+    lin_for_wb = impl_->d_lin2;
 
     if (cac_str > 1e-3f) {
       impl_->SetArg(impl_->k_cac_g_half, 0, impl_->d_lin2);
@@ -1501,174 +1562,197 @@ bool GpuAccelerator::RunSimpleIsp(const cv::Mat& src_bgr,
     }
   }
 
-  // 5. Pass 3: Axial CAC 3x3 median + Stage 4 AE/AWB + Soft-Shoulder Gamma -> YCrCb.
-  impl_->SetArg(impl_->k_cac_ae_awb_ycrcb, 0, lin_for_ae);
-  impl_->SetArg(impl_->k_cac_ae_awb_ycrcb, 1, impl_->d_dbdr);
-  impl_->SetArg(impl_->k_cac_ae_awb_ycrcb, 2, impl_->d_gmag_half);
-  impl_->SetArg(impl_->k_cac_ae_awb_ycrcb, 3, impl_->d_ycrcb);
-  impl_->SetArg(impl_->k_cac_ae_awb_ycrcb, 4, w);
-  impl_->SetArg(impl_->k_cac_ae_awb_ycrcb, 5, h);
-  impl_->SetArg(impl_->k_cac_ae_awb_ycrcb, 6, sw);
-  impl_->SetArg(impl_->k_cac_ae_awb_ycrcb, 7, sh);
-  impl_->SetArg(impl_->k_cac_ae_awb_ycrcb, 8, cac_str);
-  impl_->SetArg(impl_->k_cac_ae_awb_ycrcb, 9, params.gain_b);
-  impl_->SetArg(impl_->k_cac_ae_awb_ycrcb, 10, params.gain_g);
-  impl_->SetArg(impl_->k_cac_ae_awb_ycrcb, 11, params.gain_r);
-  if (!impl_->Run2D(impl_->k_cac_ae_awb_ycrcb, w, h)) return false;
+  // Pass 3: Axial CAC + Stage 4 Planck/Bradford 3x3 WB + Exposure + dng_gtm 1D LUT -> d_lin0.
+  impl_->SetArg(impl_->k_cac_wb_gtm, 0, lin_for_wb);
+  impl_->SetArg(impl_->k_cac_wb_gtm, 1, impl_->d_dbdr);
+  impl_->SetArg(impl_->k_cac_wb_gtm, 2, impl_->d_gmag_half);
+  impl_->SetArg(impl_->k_cac_wb_gtm, 3, impl_->d_gtm_lut);
+  impl_->SetArg(impl_->k_cac_wb_gtm, 4, impl_->d_lin0);
+  impl_->SetArg(impl_->k_cac_wb_gtm, 5, w);
+  impl_->SetArg(impl_->k_cac_wb_gtm, 6, h);
+  impl_->SetArg(impl_->k_cac_wb_gtm, 7, sw);
+  impl_->SetArg(impl_->k_cac_wb_gtm, 8, sh);
+  impl_->SetArg(impl_->k_cac_wb_gtm, 9, cac_str);
+  impl_->SetArg(impl_->k_cac_wb_gtm, 10, params.wb_m[0]);
+  impl_->SetArg(impl_->k_cac_wb_gtm, 11, params.wb_m[1]);
+  impl_->SetArg(impl_->k_cac_wb_gtm, 12, params.wb_m[2]);
+  impl_->SetArg(impl_->k_cac_wb_gtm, 13, params.wb_m[3]);
+  impl_->SetArg(impl_->k_cac_wb_gtm, 14, params.wb_m[4]);
+  impl_->SetArg(impl_->k_cac_wb_gtm, 15, params.wb_m[5]);
+  impl_->SetArg(impl_->k_cac_wb_gtm, 16, params.wb_m[6]);
+  impl_->SetArg(impl_->k_cac_wb_gtm, 17, params.wb_m[7]);
+  impl_->SetArg(impl_->k_cac_wb_gtm, 18, params.wb_m[8]);
+  impl_->SetArg(impl_->k_cac_wb_gtm, 19, params.exp_gain);
+  impl_->SetArg(impl_->k_cac_wb_gtm, 20, params.has_gtm_lut);
+  if (!impl_->Run2D(impl_->k_cac_wb_gtm, w, h)) return false;
 
-  // 6. Pass 4: Half-scale Guided Filter (Y + Joint Cr/Cb) + 8x8 CLAHE + MAD deadzone.
-  const float c_nr =
-      params.enable_chroma_enhance ? std::clamp(params.chroma_denoise_strength, 0.0f, 1.0f) : 0.0f;
-  const int use_chroma_nr = (c_nr > 1e-3f) ? 1 : 0;
-  if (params.enable_contrast_texture || use_chroma_nr) {
-    impl_->SetArg(impl_->k_downsample_ycrcb_half, 0, impl_->d_ycrcb);
-    impl_->SetArg(impl_->k_downsample_ycrcb_half, 1, impl_->d_y_s);
-    impl_->SetArg(impl_->k_downsample_ycrcb_half, 2, impl_->d_yy_s);
-    impl_->SetArg(impl_->k_downsample_ycrcb_half, 3, impl_->d_cr_s);
-    impl_->SetArg(impl_->k_downsample_ycrcb_half, 4, impl_->d_ycr_s);
-    impl_->SetArg(impl_->k_downsample_ycrcb_half, 5, impl_->d_cb_s);
-    impl_->SetArg(impl_->k_downsample_ycrcb_half, 6, impl_->d_ycb_s);
-    impl_->SetArg(impl_->k_downsample_ycrcb_half, 7, w);
-    impl_->SetArg(impl_->k_downsample_ycrcb_half, 8, h);
-    impl_->SetArg(impl_->k_downsample_ycrcb_half, 9, sw);
-    impl_->SetArg(impl_->k_downsample_ycrcb_half, 10, sh);
-    if (!impl_->Run2D(impl_->k_downsample_ycrcb_half, sw, sh)) return false;
-
-    if (!impl_->EnqueueBoxFilter(impl_->d_y_s, impl_->d_mi, sw, sh, 5)) return false;
-    if (!impl_->EnqueueBoxFilter(impl_->d_yy_s, impl_->d_mii, sw, sh, 5)) return false;
-    if (use_chroma_nr) {
-      if (!impl_->EnqueueBoxFilter(impl_->d_cr_s, impl_->d_mcr, sw, sh, 5)) return false;
-      if (!impl_->EnqueueBoxFilter(impl_->d_ycr_s, impl_->d_micr, sw, sh, 5)) return false;
-      if (!impl_->EnqueueBoxFilter(impl_->d_cb_s, impl_->d_mcb, sw, sh, 5)) return false;
-      if (!impl_->EnqueueBoxFilter(impl_->d_ycb_s, impl_->d_micb, sw, sh, 5)) return false;
-    }
+  // Pass 4: Stage 5 Local Tone (Shadows/Highlights + Clarity + Luma NR + Pseudo-Phase) -> d_lin1.
+  cl_mem lin_for_color = impl_->d_lin0;
+  if (params.enable_local_tone) {
+    impl_->SetArg(impl_->k_downsample_lum_half, 0, impl_->d_lin0);
+    impl_->SetArg(impl_->k_downsample_lum_half, 1, impl_->d_y_s);
+    impl_->SetArg(impl_->k_downsample_lum_half, 2, impl_->d_yy_s);
+    impl_->SetArg(impl_->k_downsample_lum_half, 3, w);
+    impl_->SetArg(impl_->k_downsample_lum_half, 4, h);
+    impl_->SetArg(impl_->k_downsample_lum_half, 5, sw);
+    impl_->SetArg(impl_->k_downsample_lum_half, 6, sh);
+    if (!impl_->Run2D(impl_->k_downsample_lum_half, sw, sh)) return false;
 
     const float nr_str = std::clamp(params.luma_denoise_strength, 0.0f, 1.0f);
-    const float eps_y = 0.003f + 0.022f * nr_str * nr_str;
-    const float eps_c = 0.006f + 0.025f * c_nr;
-    const int nsi = static_cast<int>(ns);
-
-    impl_->SetArg(impl_->k_guided_ab, 0, impl_->d_mi);
-    impl_->SetArg(impl_->k_guided_ab, 1, impl_->d_mii);
-    impl_->SetArg(impl_->k_guided_ab, 2, impl_->d_mcr);
-    impl_->SetArg(impl_->k_guided_ab, 3, impl_->d_micr);
-    impl_->SetArg(impl_->k_guided_ab, 4, impl_->d_mcb);
-    impl_->SetArg(impl_->k_guided_ab, 5, impl_->d_micb);
-    impl_->SetArg(impl_->k_guided_ab, 6, impl_->d_ay);
-    impl_->SetArg(impl_->k_guided_ab, 7, impl_->d_by);
-    impl_->SetArg(impl_->k_guided_ab, 8, impl_->d_acr);
-    impl_->SetArg(impl_->k_guided_ab, 9, impl_->d_bcr);
-    impl_->SetArg(impl_->k_guided_ab, 10, impl_->d_acb);
-    impl_->SetArg(impl_->k_guided_ab, 11, impl_->d_bcb);
-    impl_->SetArg(impl_->k_guided_ab, 12, nsi);
-    impl_->SetArg(impl_->k_guided_ab, 13, eps_y);
-    impl_->SetArg(impl_->k_guided_ab, 14, eps_c);
-    if (!impl_->Run1D(impl_->k_guided_ab, ns)) return false;
-
-    if (!impl_->EnqueueBoxFilter(impl_->d_ay, impl_->d_may, sw, sh, 5)) return false;
-    if (!impl_->EnqueueBoxFilter(impl_->d_by, impl_->d_mby, sw, sh, 5)) return false;
-    if (use_chroma_nr) {
-      if (!impl_->EnqueueBoxFilter(impl_->d_acr, impl_->d_macr, sw, sh, 5)) return false;
-      if (!impl_->EnqueueBoxFilter(impl_->d_bcr, impl_->d_mbcr, sw, sh, 5)) return false;
-      if (!impl_->EnqueueBoxFilter(impl_->d_acb, impl_->d_macb, sw, sh, 5)) return false;
-      if (!impl_->EnqueueBoxFilter(impl_->d_bcb, impl_->d_mbcb, sw, sh, 5)) return false;
+    const float eps_fine = 0.0008f + 0.032f * nr_str * nr_str;
+    if (!impl_->EnqueueSelfGuidedFilter(impl_->d_y_s, impl_->d_yy_s, impl_->d_lum_fine_s, sw, sh, 3,
+                                        eps_fine)) {
+      return false;
     }
 
-    impl_->SetArg(impl_->k_guided_apply, 0, impl_->d_y_s);
-    impl_->SetArg(impl_->k_guided_apply, 1, impl_->d_cr_s);
-    impl_->SetArg(impl_->k_guided_apply, 2, impl_->d_cb_s);
-    impl_->SetArg(impl_->k_guided_apply, 3, impl_->d_may);
-    impl_->SetArg(impl_->k_guided_apply, 4, impl_->d_mby);
-    impl_->SetArg(impl_->k_guided_apply, 5, impl_->d_macr);
-    impl_->SetArg(impl_->k_guided_apply, 6, impl_->d_mbcr);
-    impl_->SetArg(impl_->k_guided_apply, 7, impl_->d_macb);
-    impl_->SetArg(impl_->k_guided_apply, 8, impl_->d_mbcb);
-    impl_->SetArg(impl_->k_guided_apply, 9, impl_->d_y_base_s);
-    impl_->SetArg(impl_->k_guided_apply, 10, impl_->d_cr_out_s);
-    impl_->SetArg(impl_->k_guided_apply, 11, impl_->d_cb_out_s);
-    impl_->SetArg(impl_->k_guided_apply, 12, nsi);
-    impl_->SetArg(impl_->k_guided_apply, 13, c_nr);
-    if (!impl_->Run1D(impl_->k_guided_apply, ns)) return false;
-
-    if (params.enable_contrast_texture) {
-      const float ldci_w = std::clamp(
-          params.ldci_strength + (params.enable_pseudo_phase ? 0.30f : 0.0f), 0.0f, 0.85f);
-      if (ldci_w > 1e-3f) {
-        const float clip_lim = params.enable_pseudo_phase ? 2.4f : (1.2f + 1.4f * ldci_w);
-        impl_->SetArg(impl_->k_clahe_lut, 0, impl_->d_y_base_s);
-        impl_->SetArg(impl_->k_clahe_lut, 1, impl_->d_clahe_luts);
-        impl_->SetArg(impl_->k_clahe_lut, 2, sw);
-        impl_->SetArg(impl_->k_clahe_lut, 3, sh);
-        impl_->SetArg(impl_->k_clahe_lut, 4, clip_lim);
-        const size_t g_cl[2] = {8 * 256, 8};
-        const size_t l_cl[2] = {256, 1};
-        if (impl_->cl.EnqueueNDRangeKernel(impl_->queue, impl_->k_clahe_lut, 2, nullptr, g_cl, l_cl,
-                                           0, nullptr, nullptr) != CL_SUCCESS) {
-          return false;
-        }
-      }
-
-      impl_->SetArg(impl_->k_clahe_apply_relief, 0, impl_->d_y_base_s);
-      impl_->SetArg(impl_->k_clahe_apply_relief, 1, impl_->d_clahe_luts);
-      impl_->SetArg(impl_->k_clahe_apply_relief, 2, impl_->d_y_ldci_s);
-      impl_->SetArg(impl_->k_clahe_apply_relief, 3, impl_->d_relief_s);
-      impl_->SetArg(impl_->k_clahe_apply_relief, 4, sw);
-      impl_->SetArg(impl_->k_clahe_apply_relief, 5, sh);
-      impl_->SetArg(impl_->k_clahe_apply_relief, 6, ldci_w);
-      impl_->SetArg(impl_->k_clahe_apply_relief, 7, params.enable_pseudo_phase);
-      if (!impl_->Run2D(impl_->k_clahe_apply_relief, sw, sh)) return false;
-
-      impl_->SetArg(impl_->k_mad_deadzone, 0, impl_->d_ycrcb);
-      impl_->SetArg(impl_->k_mad_deadzone, 1, impl_->d_y_base_s);
-      impl_->SetArg(impl_->k_mad_deadzone, 2, impl_->d_deadzone);
-      impl_->SetArg(impl_->k_mad_deadzone, 3, w);
-      impl_->SetArg(impl_->k_mad_deadzone, 4, h);
-      impl_->SetArg(impl_->k_mad_deadzone, 5, sw);
-      impl_->SetArg(impl_->k_mad_deadzone, 6, sh);
-      const size_t g_m = 256, l_m = 256;
-      if (impl_->cl.EnqueueNDRangeKernel(impl_->queue, impl_->k_mad_deadzone, 1, nullptr, &g_m, &l_m,
-                                         0, nullptr, nullptr) != CL_SUCCESS) {
+    const int has_sh = (std::abs(params.shadows) > 1e-3f || std::abs(params.highlights) > 1e-3f) ? 1 : 0;
+    const float clarity = std::clamp(params.clarity, -100.0f, 100.0f);
+    const int has_base = (has_sh || std::abs(clarity) > 1e-3f) ? 1 : 0;
+    if (has_base) {
+      const int nsi = static_cast<int>(ns);
+      impl_->SetArg(impl_->k_square_f, 0, impl_->d_lum_fine_s);
+      impl_->SetArg(impl_->k_square_f, 1, impl_->d_yy_s);
+      impl_->SetArg(impl_->k_square_f, 2, nsi);
+      if (!impl_->Run1D(impl_->k_square_f, ns)) return false;
+      if (!impl_->EnqueueSelfGuidedFilter(impl_->d_lum_fine_s, impl_->d_yy_s, impl_->d_lum_base_s,
+                                          sw, sh, 12, 0.035f)) {
         return false;
       }
     }
+
+    if (nr_str > 1e-3f || clarity > 1e-3f) {
+      impl_->SetArg(impl_->k_mad_deadzone_lin, 0, impl_->d_lin0);
+      impl_->SetArg(impl_->k_mad_deadzone_lin, 1, impl_->d_lum_fine_s);
+      impl_->SetArg(impl_->k_mad_deadzone_lin, 2, impl_->d_deadzone);
+      impl_->SetArg(impl_->k_mad_deadzone_lin, 3, w);
+      impl_->SetArg(impl_->k_mad_deadzone_lin, 4, h);
+      impl_->SetArg(impl_->k_mad_deadzone_lin, 5, sw);
+      impl_->SetArg(impl_->k_mad_deadzone_lin, 6, sh);
+      const size_t g_m = 256, l_m = 256;
+      if (impl_->cl.EnqueueNDRangeKernel(impl_->queue, impl_->k_mad_deadzone_lin, 1, nullptr, &g_m,
+                                         &l_m, 0, nullptr, nullptr) != CL_SUCCESS) {
+        return false;
+      }
+    } else {
+      const float def_dz = 0.006f;
+      if (impl_->cl.EnqueueWriteBuffer(impl_->queue, impl_->d_deadzone, CL_FALSE, 0, sizeof(float),
+                                       &def_dz, 0, nullptr, nullptr) != CL_SUCCESS) {
+        return false;
+      }
+    }
+
+    if (params.enable_pseudo_phase) {
+      impl_->SetArg(impl_->k_sobel_relief, 0, impl_->d_lum_fine_s);
+      impl_->SetArg(impl_->k_sobel_relief, 1, impl_->d_relief_s);
+      impl_->SetArg(impl_->k_sobel_relief, 2, sw);
+      impl_->SetArg(impl_->k_sobel_relief, 3, sh);
+      if (!impl_->Run2D(impl_->k_sobel_relief, sw, sh)) return false;
+    }
+
+    const float amp_s = std::clamp(params.shadows, -100.0f, 100.0f) * 0.01f;
+    const float amp_h = std::clamp(params.highlights, -100.0f, 100.0f) * 0.01f;
+
+    impl_->SetArg(impl_->k_apply_local_tone, 0, impl_->d_lin0);
+    impl_->SetArg(impl_->k_apply_local_tone, 1, impl_->d_lum_fine_s);
+    impl_->SetArg(impl_->k_apply_local_tone, 2, impl_->d_lum_base_s);
+    impl_->SetArg(impl_->k_apply_local_tone, 3, impl_->d_relief_s);
+    impl_->SetArg(impl_->k_apply_local_tone, 4, impl_->d_deadzone);
+    impl_->SetArg(impl_->k_apply_local_tone, 5, impl_->d_lin1);
+    impl_->SetArg(impl_->k_apply_local_tone, 6, w);
+    impl_->SetArg(impl_->k_apply_local_tone, 7, h);
+    impl_->SetArg(impl_->k_apply_local_tone, 8, sw);
+    impl_->SetArg(impl_->k_apply_local_tone, 9, sh);
+    impl_->SetArg(impl_->k_apply_local_tone, 10, has_base);
+    impl_->SetArg(impl_->k_apply_local_tone, 11, has_sh);
+    impl_->SetArg(impl_->k_apply_local_tone, 12, amp_s);
+    impl_->SetArg(impl_->k_apply_local_tone, 13, amp_h);
+    impl_->SetArg(impl_->k_apply_local_tone, 14, clarity);
+    impl_->SetArg(impl_->k_apply_local_tone, 15, nr_str);
+    impl_->SetArg(impl_->k_apply_local_tone, 16, params.enable_pseudo_phase);
+    if (!impl_->Run2D(impl_->k_apply_local_tone, w, h)) return false;
+    lin_for_color = impl_->d_lin1;
   }
 
-  // 7. Pass 5: Final detail recomposition + chroma + darkfield floor + saturation -> BGR.
-  const float nr_keep = 1.0f - std::clamp(params.luma_denoise_strength, 0.0f, 0.90f);
-  const float tex_gain =
-      1.0f + std::clamp(params.texture_strength + (params.enable_pseudo_phase ? 0.25f : 0.0f), 0.0f,
-                        1.4f);
-  const float floor_lim = std::clamp(params.darkfield_black_floor, 0.01f, 0.25f) * 255.0f * 2.2f;
-  const float sat = std::clamp(params.saturation_gain, 0.5f, 1.8f);
-  const int do_sat = (std::abs(sat - 1.0f) > 1e-3f) ? 1 : 0;
+  // Pass 5: Stage 6 Joint Chroma NR + Linear BT.709 Vibrance/Saturation -> 8-bit sRGB BGR.
+  const float c_nr = std::clamp(params.chroma_denoise_strength, 0.0f, 1.0f);
+  const int use_chroma_nr = (c_nr > 1e-3f) ? 1 : 0;
+  if (use_chroma_nr) {
+    impl_->SetArg(impl_->k_downsample_chroma_half, 0, lin_for_color);
+    impl_->SetArg(impl_->k_downsample_chroma_half, 1, impl_->d_y_s);
+    impl_->SetArg(impl_->k_downsample_chroma_half, 2, impl_->d_yy_s);
+    impl_->SetArg(impl_->k_downsample_chroma_half, 3, impl_->d_cr_s);
+    impl_->SetArg(impl_->k_downsample_chroma_half, 4, impl_->d_ycr_s);
+    impl_->SetArg(impl_->k_downsample_chroma_half, 5, impl_->d_cb_s);
+    impl_->SetArg(impl_->k_downsample_chroma_half, 6, impl_->d_ycb_s);
+    impl_->SetArg(impl_->k_downsample_chroma_half, 7, w);
+    impl_->SetArg(impl_->k_downsample_chroma_half, 8, h);
+    impl_->SetArg(impl_->k_downsample_chroma_half, 9, sw);
+    impl_->SetArg(impl_->k_downsample_chroma_half, 10, sh);
+    if (!impl_->Run2D(impl_->k_downsample_chroma_half, sw, sh)) return false;
 
-  impl_->SetArg(impl_->k_recompose_output_bgr, 0, impl_->d_ycrcb);
-  impl_->SetArg(impl_->k_recompose_output_bgr, 1, impl_->d_y_base_s);
-  impl_->SetArg(impl_->k_recompose_output_bgr, 2, impl_->d_y_ldci_s);
-  impl_->SetArg(impl_->k_recompose_output_bgr, 3, impl_->d_relief_s);
-  impl_->SetArg(impl_->k_recompose_output_bgr, 4, impl_->d_cr_out_s);
-  impl_->SetArg(impl_->k_recompose_output_bgr, 5, impl_->d_cb_out_s);
-  impl_->SetArg(impl_->k_recompose_output_bgr, 6, impl_->d_deadzone);
-  impl_->SetArg(impl_->k_recompose_output_bgr, 7, impl_->d_out_bgr);
-  impl_->SetArg(impl_->k_recompose_output_bgr, 8, w);
-  impl_->SetArg(impl_->k_recompose_output_bgr, 9, h);
-  impl_->SetArg(impl_->k_recompose_output_bgr, 10, sw);
-  impl_->SetArg(impl_->k_recompose_output_bgr, 11, sh);
-  impl_->SetArg(impl_->k_recompose_output_bgr, 12, params.enable_contrast_texture);
-  impl_->SetArg(impl_->k_recompose_output_bgr, 13, nr_keep);
-  impl_->SetArg(impl_->k_recompose_output_bgr, 14, tex_gain);
-  impl_->SetArg(impl_->k_recompose_output_bgr, 15, params.enable_pseudo_phase);
-  impl_->SetArg(impl_->k_recompose_output_bgr, 16, params.enable_chroma_enhance);
-  impl_->SetArg(impl_->k_recompose_output_bgr, 17, use_chroma_nr);
-  impl_->SetArg(impl_->k_recompose_output_bgr, 18, params.enable_darkfield_black_floor);
-  impl_->SetArg(impl_->k_recompose_output_bgr, 19, floor_lim);
-  impl_->SetArg(impl_->k_recompose_output_bgr, 20, do_sat);
-  impl_->SetArg(impl_->k_recompose_output_bgr, 21, sat);
-  impl_->SetArg(impl_->k_recompose_output_bgr, 22, params.virtual_stain_mode);
-  impl_->SetArg(impl_->k_recompose_output_bgr, 23, params.frame_is_darkfield);
-  if (!impl_->Run2D(impl_->k_recompose_output_bgr, w, h)) return false;
+    if (!impl_->EnqueueBoxFilter(impl_->d_y_s, impl_->d_mi, sw, sh, 3)) return false;
+    if (!impl_->EnqueueBoxFilter(impl_->d_yy_s, impl_->d_mii, sw, sh, 3)) return false;
+    if (!impl_->EnqueueBoxFilter(impl_->d_cr_s, impl_->d_mcr, sw, sh, 3)) return false;
+    if (!impl_->EnqueueBoxFilter(impl_->d_ycr_s, impl_->d_micr, sw, sh, 3)) return false;
+    if (!impl_->EnqueueBoxFilter(impl_->d_cb_s, impl_->d_mcb, sw, sh, 3)) return false;
+    if (!impl_->EnqueueBoxFilter(impl_->d_ycb_s, impl_->d_micb, sw, sh, 3)) return false;
 
-  // 8. Single blocking D2H readback into output cv::Mat.
+    const int nsi = static_cast<int>(ns);
+    const float eps_c = 0.003f + 0.024f * c_nr;
+    impl_->SetArg(impl_->k_guided_chroma_ab, 0, impl_->d_mi);
+    impl_->SetArg(impl_->k_guided_chroma_ab, 1, impl_->d_mii);
+    impl_->SetArg(impl_->k_guided_chroma_ab, 2, impl_->d_mcr);
+    impl_->SetArg(impl_->k_guided_chroma_ab, 3, impl_->d_micr);
+    impl_->SetArg(impl_->k_guided_chroma_ab, 4, impl_->d_mcb);
+    impl_->SetArg(impl_->k_guided_chroma_ab, 5, impl_->d_micb);
+    impl_->SetArg(impl_->k_guided_chroma_ab, 6, impl_->d_acr);
+    impl_->SetArg(impl_->k_guided_chroma_ab, 7, impl_->d_bcr);
+    impl_->SetArg(impl_->k_guided_chroma_ab, 8, impl_->d_acb);
+    impl_->SetArg(impl_->k_guided_chroma_ab, 9, impl_->d_bcb);
+    impl_->SetArg(impl_->k_guided_chroma_ab, 10, nsi);
+    impl_->SetArg(impl_->k_guided_chroma_ab, 11, eps_c);
+    if (!impl_->Run1D(impl_->k_guided_chroma_ab, ns)) return false;
+
+    if (!impl_->EnqueueBoxFilter(impl_->d_acr, impl_->d_macr, sw, sh, 3)) return false;
+    if (!impl_->EnqueueBoxFilter(impl_->d_bcr, impl_->d_mbcr, sw, sh, 3)) return false;
+    if (!impl_->EnqueueBoxFilter(impl_->d_acb, impl_->d_macb, sw, sh, 3)) return false;
+    if (!impl_->EnqueueBoxFilter(impl_->d_bcb, impl_->d_mbcb, sw, sh, 3)) return false;
+
+    impl_->SetArg(impl_->k_guided_chroma_apply, 0, impl_->d_y_s);
+    impl_->SetArg(impl_->k_guided_chroma_apply, 1, impl_->d_macr);
+    impl_->SetArg(impl_->k_guided_chroma_apply, 2, impl_->d_mbcr);
+    impl_->SetArg(impl_->k_guided_chroma_apply, 3, impl_->d_macb);
+    impl_->SetArg(impl_->k_guided_chroma_apply, 4, impl_->d_mbcb);
+    impl_->SetArg(impl_->k_guided_chroma_apply, 5, impl_->d_q_dr_s);
+    impl_->SetArg(impl_->k_guided_chroma_apply, 6, impl_->d_q_db_s);
+    impl_->SetArg(impl_->k_guided_chroma_apply, 7, nsi);
+    if (!impl_->Run1D(impl_->k_guided_chroma_apply, ns)) return false;
+  }
+
+  const float floor_lin = std::clamp(params.darkfield_black_floor, 0.002f, 0.20f) * 0.35f;
+  const float vib = std::clamp(params.vibrance, -100.0f, 100.0f);
+  const float sat = std::clamp(params.saturation, -100.0f, 100.0f);
+  const int do_color = (std::abs(vib) > 1e-3f || std::abs(sat) > 1e-3f) ? 1 : 0;
+
+  impl_->SetArg(impl_->k_color_output_bgr, 0, lin_for_color);
+  impl_->SetArg(impl_->k_color_output_bgr, 1, impl_->d_q_dr_s);
+  impl_->SetArg(impl_->k_color_output_bgr, 2, impl_->d_q_db_s);
+  impl_->SetArg(impl_->k_color_output_bgr, 3, impl_->d_out_bgr);
+  impl_->SetArg(impl_->k_color_output_bgr, 4, w);
+  impl_->SetArg(impl_->k_color_output_bgr, 5, h);
+  impl_->SetArg(impl_->k_color_output_bgr, 6, sw);
+  impl_->SetArg(impl_->k_color_output_bgr, 7, sh);
+  impl_->SetArg(impl_->k_color_output_bgr, 8, use_chroma_nr);
+  impl_->SetArg(impl_->k_color_output_bgr, 9, c_nr);
+  impl_->SetArg(impl_->k_color_output_bgr, 10, params.enable_darkfield_black_floor);
+  impl_->SetArg(impl_->k_color_output_bgr, 11, floor_lin);
+  impl_->SetArg(impl_->k_color_output_bgr, 12, do_color);
+  impl_->SetArg(impl_->k_color_output_bgr, 13, vib);
+  impl_->SetArg(impl_->k_color_output_bgr, 14, sat);
+  impl_->SetArg(impl_->k_color_output_bgr, 15, params.virtual_stain_mode);
+  impl_->SetArg(impl_->k_color_output_bgr, 16, params.frame_is_darkfield);
+  if (!impl_->Run2D(impl_->k_color_output_bgr, w, h)) return false;
+
   out_bgr.create(h, w, CV_8UC3);
   if (impl_->cl.EnqueueReadBuffer(impl_->queue, impl_->d_out_bgr, CL_TRUE, 0, n * 3, out_bgr.data,
                                   0, nullptr, nullptr) != CL_SUCCESS) {
@@ -1897,7 +1981,6 @@ bool GpuAccelerator::ComputeFocusPMaxWeights(const std::vector<cv::Mat>& energie
       const cv::Mat lm = lock_masks[i].isContinuous() ? lock_masks[i] : lock_masks[i].clone();
       if (impl_->cl.EnqueueWriteBuffer(impl_->queue, impl_->d_f_mask, CL_FALSE, 0, n, lm.data, 0,
                                        nullptr, nullptr) != CL_SUCCESS) {
-        cleanup();
         return false;
       }
       has_lock = 1;

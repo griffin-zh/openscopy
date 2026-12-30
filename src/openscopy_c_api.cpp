@@ -28,7 +28,6 @@
 #include "openscopy/micro_isp.h"
 #include "openscopy/micro_recognizer.h"
 #include "openscopy/scale_bar.h"
-#include "openscopy/simple_isp.h"
 #include "openscopy/timelapse_engine.h"
 
 namespace {
@@ -172,9 +171,8 @@ os_status_t os_enhance_video(const char* input_video_path,
 
   openscopy::MicroIsp isp;
   openscopy::IspConfig isp_cfg;
-  openscopy::SimpleMicroIsp simple_isp;
-  openscopy::SimpleIspConfig simple_cfg;
-  bool use_simple_isp = false;
+  openscopy::MicroIspConfig micro_cfg;
+  bool use_preset_isp = false;
   openscopy::CalibrationProfile cal;
   bool auto_crop = false;
   bool stabilize = false;
@@ -191,19 +189,18 @@ os_status_t os_enhance_video(const char* input_video_path,
     if (options->illumination_label) cal.illumination_label = options->illumination_label;
 
     if (options->isp_preset > 0) {
-      use_simple_isp = true;
-      simple_cfg = openscopy::SimpleIspConfig::FromPreset(
+      use_preset_isp = true;
+      micro_cfg = openscopy::MicroIspConfig::FromPreset(
           static_cast<openscopy::IspPreset>(options->isp_preset));
-      simple_cfg.global_3a_lock = options->enable_global_3a != 0;
+      micro_cfg.global_3a_lock = options->enable_global_3a != 0;
     }
 
     if (options->flat_ref_path && options->flat_ref_path[0] != '\0') {
       cv::Mat ref = cv::imread(options->flat_ref_path, cv::IMREAD_COLOR);
-      if (ref.empty() || !isp.SetFlatFieldReference(ref) ||
-          (use_simple_isp && !simple_isp.SetFlatFieldReference(ref))) {
+      if (ref.empty() || !isp.SetFlatFieldReference(ref)) {
         return OS_ERR_INVALID_FLAT_REF;
       }
-      if (use_simple_isp) simple_cfg.enable_lsc = true;
+      if (use_preset_isp) micro_cfg.enable_lsc = true;
     }
   }
 
@@ -226,16 +223,16 @@ os_status_t os_enhance_video(const char* input_video_path,
       if (auto_crop) {
         crop = openscopy::MicroIsp::DetectEyepieceCircle(frame);
       }
-      if (use_simple_isp && simple_cfg.global_3a_lock) {
-        simple_isp.SetGlobal3A(openscopy::SimpleMicroIsp::EstimateGlobal3A(
-            input_video_path, simple_cfg, 28, crop.valid ? crop.roi : cv::Rect{}));
+      if (use_preset_isp && micro_cfg.global_3a_lock) {
+        isp.SetGlobal3A(openscopy::MicroIsp::EstimateGlobal3A(
+            input_video_path, micro_cfg, 28, crop.valid ? crop.roi : cv::Rect{}));
       }
     }
     if (crop.valid) {
       frame = openscopy::MicroIsp::CropFrame(frame, crop);
     }
 
-    frame = use_simple_isp ? simple_isp.ProcessFrame(frame, simple_cfg) : isp.Process(frame, isp_cfg);
+    frame = use_preset_isp ? isp.ProcessFrame(frame, micro_cfg) : isp.Process(frame, isp_cfg);
 
     openscopy::CalibrationProfile frame_cal = cal;
     if (stabilize) {
@@ -696,36 +693,42 @@ openscopy::EyepieceCrop BuildManualFovCrop(const fs::path& in_path,
   return crop;
 }
 
-openscopy::SimpleIspConfig BuildSimpleIspConfig(int32_t fallback_preset,
-                                                int32_t fallback_global_3a,
-                                                const os_isp_params_t* p) {
+openscopy::MicroIspConfig BuildMicroIspConfig(int32_t fallback_preset,
+                                              int32_t fallback_global_3a,
+                                              const os_isp_params_t* p) {
   const int32_t raw_preset =
-      (p && p->use_custom_params != 0 && p->preset > 0) ? p->preset : fallback_preset;
+      (p && p->use_custom_params != 0) ? p->preset : fallback_preset;
   const auto preset_enum =
-      static_cast<openscopy::IspPreset>(std::clamp(raw_preset > 0 ? raw_preset : 1, 1, 5));
-  openscopy::SimpleIspConfig cfg = openscopy::SimpleIspConfig::FromPreset(preset_enum);
+      static_cast<openscopy::IspPreset>(std::clamp(raw_preset, 0, 5));
+  openscopy::MicroIspConfig cfg = openscopy::MicroIspConfig::FromPreset(preset_enum);
   cfg.global_3a_lock = fallback_global_3a != 0;
   if (!p || p->use_custom_params == 0) return cfg;
 
   cfg.enable_dpc = p->enable_dpc != 0;
   cfg.lsc_strength = std::clamp(p->lsc_strength, 0.0f, 1.0f);
   cfg.enable_lsc = cfg.lsc_strength > 1e-4f;
+  cfg.enable_blind_lsc = cfg.enable_lsc;
   cfg.cac_fringe_strength = std::clamp(p->cac_fringe_strength, 0.0f, 1.0f);
   cfg.enable_cac = cfg.cac_fringe_strength > 1e-4f;
   cfg.enable_ae = p->enable_ae != 0;
   cfg.enable_awb = p->enable_awb != 0;
   cfg.global_3a_lock = p->global_3a_lock != 0;
-  cfg.exposure_ev = std::clamp(p->exposure_ev, -2.0f, 2.0f);
+  cfg.exposure_ev = std::clamp(p->exposure_ev, -2.5f, 2.5f);
   cfg.wb_temperature = std::clamp(p->wb_temperature, -1.0f, 1.0f);
   cfg.wb_tint = std::clamp(p->wb_tint, -1.0f, 1.0f);
-  cfg.ldci_strength = std::clamp(p->ldci_strength, 0.0f, 1.0f);
-  cfg.texture_strength = std::clamp(p->texture_strength, 0.0f, 1.0f);
+  cfg.contrast = std::clamp(p->contrast, -100.0f, 100.0f);
+  cfg.highlights = std::clamp(p->highlights, -100.0f, 100.0f);
+  cfg.shadows = std::clamp(p->shadows, -100.0f, 100.0f);
+  cfg.whites = std::clamp(p->whites, -100.0f, 100.0f);
+  cfg.blacks = std::clamp(p->blacks, -100.0f, 100.0f);
+  cfg.clarity = std::clamp(p->clarity, -100.0f, 100.0f);
   cfg.enable_pseudo_phase = p->enable_pseudo_phase != 0;
   cfg.luma_denoise_strength = std::clamp(p->luma_denoise_strength, 0.0f, 1.0f);
   cfg.chroma_denoise_strength = std::clamp(p->chroma_denoise_strength, 0.0f, 1.0f);
-  cfg.saturation_gain = std::clamp(p->saturation_gain, 0.2f, 2.2f);
+  cfg.vibrance = std::clamp(p->vibrance, -100.0f, 100.0f);
+  cfg.saturation = std::clamp(p->saturation, -100.0f, 100.0f);
   cfg.enable_darkfield_black_floor = p->enable_darkfield_black_floor != 0;
-  cfg.darkfield_black_floor = std::clamp(p->darkfield_black_floor, 0.0f, 0.30f);
+  cfg.darkfield_black_floor = std::clamp(p->darkfield_black_floor, 0.0f, 0.20f);
   return cfg;
 }
 
@@ -810,9 +813,9 @@ os_status_t os_preview_frame_isp_ex(const char* input_path,
   cv::Mat after = frame;
   if (enable_visual_isp != 0) {
     const int32_t fallback_preset = (isp_params && isp_params->preset > 0) ? isp_params->preset : 1;
-    const auto cfg = BuildSimpleIspConfig(fallback_preset, 1, isp_params);
-    openscopy::SimpleMicroIsp isp;
-    isp.SetGlobal3A(openscopy::SimpleMicroIsp::EstimateGlobal3AFromFrames({frame}, cfg));
+    const auto cfg = BuildMicroIspConfig(fallback_preset, 1, isp_params);
+    openscopy::MicroIsp isp;
+    isp.SetGlobal3A(openscopy::MicroIsp::EstimateGlobal3AFromFrames({frame}, cfg));
     after = isp.ProcessFrame(frame, cfg);
   }
   openscopy::CalibrationProfile cal;
@@ -1095,8 +1098,8 @@ os_status_t os_run_pipeline(const char* input_path,
   };
   if (opt.auto_crop_eyepiece != 0 || manual_crop_applied) ++cur_step;
 
-  const openscopy::SimpleIspConfig isp_cfg =
-      BuildSimpleIspConfig(opt.isp_preset, opt.enable_global_3a, &opt.isp_params);
+  const openscopy::MicroIspConfig isp_cfg =
+      BuildMicroIspConfig(opt.isp_preset, opt.enable_global_3a, &opt.isp_params);
 
   std::string primary_out;
   std::string annotated_out;
@@ -1144,8 +1147,8 @@ os_status_t os_run_pipeline(const char* input_path,
     cv::Mat disp = sres.fused_bgr;
     if (opt.enable_visual_isp != 0) {
       notify(0.65, "显微画质显影");
-      openscopy::SimpleMicroIsp isp;
-      isp.SetGlobal3A(openscopy::SimpleMicroIsp::EstimateGlobal3AFromFrames({sres.fused_bgr}, isp_cfg));
+      openscopy::MicroIsp isp;
+      isp.SetGlobal3A(openscopy::MicroIsp::EstimateGlobal3AFromFrames({sres.fused_bgr}, isp_cfg));
       disp = isp.ProcessFrame(sres.fused_bgr, isp_cfg);
       ++cur_step;
     }
@@ -1230,9 +1233,9 @@ os_status_t os_run_pipeline(const char* input_path,
     openscopy::VideoFileSource tl_src(stage2_mp4);
     if (!tl_src.Open()) return OS_ERR_IO;
     const auto tl_meta = tl_src.Metadata();
-    openscopy::SimpleMicroIsp isp;
+    openscopy::MicroIsp isp;
     if (opt.enable_visual_isp != 0 && isp_cfg.global_3a_lock) {
-      isp.SetGlobal3A(openscopy::SimpleMicroIsp::EstimateGlobal3A(stage2_mp4, isp_cfg, 24));
+      isp.SetGlobal3A(openscopy::MicroIsp::EstimateGlobal3A(stage2_mp4, isp_cfg, 24));
     }
     primary_out = PathToU8(fs_out / "clean_output.mp4");
     cv::VideoWriter writer;
@@ -1281,8 +1284,8 @@ os_status_t os_run_pipeline(const char* input_path,
     cv::Mat disp = geom;
     if (opt.enable_visual_isp != 0) {
       notify(0.45, "显微画质显影");
-      openscopy::SimpleMicroIsp isp;
-      isp.SetGlobal3A(openscopy::SimpleMicroIsp::EstimateGlobal3AFromFrames({geom}, isp_cfg));
+      openscopy::MicroIsp isp;
+      isp.SetGlobal3A(openscopy::MicroIsp::EstimateGlobal3AFromFrames({geom}, isp_cfg));
       disp = isp.ProcessFrame(geom, isp_cfg);
       ++cur_step;
     }
@@ -1326,7 +1329,7 @@ os_status_t os_run_pipeline(const char* input_path,
     const double fps = meta.fps > 0.1 ? meta.fps : 30.0;
     const bool use_trim = (opt.trim_end_sec > opt.trim_start_sec && opt.trim_end_sec > 0.0);
 
-    openscopy::SimpleMicroIsp isp;
+    openscopy::MicroIsp isp;
     openscopy::Global3AStats global_3a_stats;
     std::unique_ptr<openscopy::MicroPipeline> ai_pipe;
     openscopy::IoUTracker tracker;
@@ -1347,7 +1350,7 @@ os_status_t os_run_pipeline(const char* input_path,
       });
     }
     if (opt.enable_visual_isp != 0 && isp_cfg.global_3a_lock) {
-      global_3a_stats = openscopy::SimpleMicroIsp::EstimateGlobal3A(
+      global_3a_stats = openscopy::MicroIsp::EstimateGlobal3A(
           input_path, isp_cfg, 8, crop.valid ? crop.roi : cv::Rect{});
       isp.SetGlobal3A(global_3a_stats);
     }
@@ -1479,7 +1482,7 @@ os_status_t os_run_pipeline(const char* input_path,
             if (bn == 0) return true;
             disps.resize(bn);
             cv::parallel_for_(cv::Range(0, bn), [&](const cv::Range& r) {
-              openscopy::SimpleMicroIsp local_isp;
+              openscopy::MicroIsp local_isp;
               local_isp.SetGlobal3A(global_3a_stats);
               for (int k = r.start; k < r.end; ++k) {
                 openscopy::CalibrationProfile fcal = cal;
@@ -1719,7 +1722,7 @@ os_status_t os_run_pipeline(const char* input_path,
      << "  \"flicker_before\": " << flicker_before << ",\n"
      << "  \"flicker_after\": " << flicker_after << ",\n"
      << "  \"eyepiece_cropped\": " << (crop.valid ? "true" : "false") << ",\n"
-     << "  \"isp_backend\": \"" << EscJsonStr(openscopy::SimpleMicroIsp::ActiveBackendName()) << "\",\n"
+     << "  \"isp_backend\": \"" << EscJsonStr(openscopy::MicroIsp::ActiveBackendName()) << "\",\n"
      << "  \"elapsed_ms\": " << std::setprecision(1) << elapsed_ms << ",\n"
      << "  \"metrics_summary_zh\": \"" << EscJsonStr(metrics_zh.str()) << "\",\n"
      << "  \"metrics_summary_en\": \"" << EscJsonStr(metrics_en.str()) << "\"\n"

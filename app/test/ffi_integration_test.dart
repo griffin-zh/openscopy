@@ -1,8 +1,11 @@
 import 'dart:io';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
 import 'package:openscopy_studio/ffi/openscopy_engine.dart';
+import 'package:openscopy_studio/state/isp_color_tone_math.dart';
 
 void main() {
   final engine = NativeOpenScopyEngine();
@@ -165,5 +168,119 @@ void main() {
     expect(snapSample, isNotNull);
     expect(snapSample!.rgbaPatch, isNotNull);
     expect(snapSample.rgbaPatch!.length, 21 * 21 * 4);
+
+    // 6. Cross-language Dart live shader math vs C++ FFI (os_preview_frame_isp_ex) pixel parity.
+    final patchPng = p.join(tmp.path, 'uniform_patch.png');
+    const rIn = 152, gIn = 134, bIn = 112;
+    File(patchPng).writeAsBytesSync(_encodeSolidRgbPng(64, 64, rIn, gIn, bIn));
+    final patchDiag = await engine.analyzeMedia(
+      inputPath: patchPng,
+      previewDir: p.join(tmp.path, 'prev_patch'),
+    );
+    expect(patchDiag.ok, isTrue);
+
+    const parityCases = <MicroIspParams>[
+      MicroIspParams.neutral(),
+      MicroIspParams.neutral(
+        wbTemperature: 0.55,
+        wbTint: -0.40,
+        exposureEv: 0.35,
+      ),
+      MicroIspParams.neutral(
+        contrast: 45.0,
+        whites: 25.0,
+        blacks: -22.0,
+      ),
+      MicroIspParams.neutral(
+        highlights: -60.0,
+        shadows: 50.0,
+        vibrance: 40.0,
+        saturation: -20.0,
+      ),
+    ];
+
+    for (var idx = 0; idx < parityCases.length; idx++) {
+      final cfg = parityCases[idx];
+      final outBefore = p.join(tmp.path, 'parity_b_$idx.png');
+      final outAfter = p.join(tmp.path, 'parity_a_$idx.png');
+      final prev = await engine.previewFrameIsp(
+        inputPath: patchPng,
+        normalizedPos: 0.0,
+        autoCropEyepiece: false,
+        ispPreset: cfg.preset,
+        ispParams: cfg,
+        umPerPixel: 0.0,
+        outBeforePng: outBefore,
+        outAfterPng: outAfter,
+      );
+      expect(prev, isNotNull);
+      final codec = await ui.instantiateImageCodec(File(outAfter).readAsBytesSync());
+      final frame = await codec.getNextFrame();
+      final rgba = await frame.image.toByteData(format: ui.ImageByteFormat.rawRgba);
+      expect(rgba, isNotNull);
+      final centerOff = (32 * 64 + 32) * 4;
+      final cppRgb = <int>[
+        rgba!.getUint8(centerOff),
+        rgba.getUint8(centerOff + 1),
+        rgba.getUint8(centerOff + 2),
+      ];
+      final dartRgb = evaluateUniformPatchIspRgb(
+        rIn,
+        gIn,
+        bIn,
+        cfg,
+        diagnostics: patchDiag.diagnostics,
+      );
+      for (var ch = 0; ch < 3; ch++) {
+        expect(
+          (cppRgb[ch] - dartRgb[ch]).abs(),
+          lessThanOrEqualTo(2),
+          reason: 'Case $idx ch $ch: C++=${cppRgb[ch]} vs Dart=${dartRgb[ch]}',
+        );
+      }
+    }
   }, timeout: const Timeout(Duration(minutes: 4)));
+}
+
+Uint8List _encodeSolidRgbPng(int w, int h, int r, int g, int b) {
+  final raw = BytesBuilder(copy: false);
+  for (var y = 0; y < h; y++) {
+    raw.addByte(0);
+    for (var x = 0; x < w; x++) {
+      raw.addByte(r);
+      raw.addByte(g);
+      raw.addByte(b);
+    }
+  }
+  final ihdr = ByteData(13)
+    ..setUint32(0, w)
+    ..setUint32(4, h)
+    ..setUint8(8, 8)
+    ..setUint8(9, 2);
+  Uint8List chunk(String tag, Uint8List body) {
+    final typeBytes = Uint8List.fromList(tag.codeUnits);
+    var crc = 0xFFFFFFFF;
+    for (final byte in <int>[...typeBytes, ...body]) {
+      crc ^= byte;
+      for (var k = 0; k < 8; k++) {
+        crc = (crc & 1) != 0 ? ((crc >>> 1) ^ 0xEDB88320) : (crc >>> 1);
+      }
+    }
+    crc = (~crc) & 0xFFFFFFFF;
+    final b = BytesBuilder(copy: false);
+    final lenBd = ByteData(4)..setUint32(0, body.length);
+    final crcBd = ByteData(4)..setUint32(0, crc);
+    b.add(lenBd.buffer.asUint8List());
+    b.add(typeBytes);
+    b.add(body);
+    b.add(crcBd.buffer.asUint8List());
+    return b.toBytes();
+  }
+
+  final out = BytesBuilder(copy: false)
+    ..add(const [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+    ..add(chunk('IHDR', ihdr.buffer.asUint8List()))
+    ..add(chunk('IDAT', Uint8List.fromList(zlib.encode(raw.toBytes()))))
+    ..add(chunk('IEND', Uint8List(0)));
+  return out.toBytes();
 }

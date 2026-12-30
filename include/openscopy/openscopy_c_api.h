@@ -247,17 +247,22 @@ typedef struct os_isp_params_t {
   int32_t enable_ae;
   int32_t enable_awb;
   int32_t global_3a_lock;
-  float exposure_ev;              // [-1.5, +1.5]
-  float wb_temperature;           // [-1.0, +1.0] (-1 cool, +1 warm)
-  float wb_tint;                  // [-1.0, +1.0] (-1 green, +1 magenta)
-  float ldci_strength;            // [0.0, 1.0]
-  float texture_strength;         // [0.0, 1.0]
+  float exposure_ev;              // [-2.0, +2.0] EV stops
+  float wb_temperature;           // [-1.0, +1.0] (-100 cool, +100 warm)
+  float wb_tint;                  // [-1.0, +1.0] (-100 green, +100 magenta)
+  float contrast;                 // [-100.0, +100.0] dng_gtm Contrast2012
+  float highlights;               // [-100.0, +100.0] dng_local_tone Highlights2012
+  float shadows;                  // [-100.0, +100.0] dng_local_tone Shadows2012
+  float whites;                   // [-100.0, +100.0] dng_gtm Whites2012
+  float blacks;                   // [-100.0, +100.0] dng_gtm Blacks2012
+  float clarity;                  // [-100.0, +100.0] Guided-Filter mid-frequency clarity
   int32_t enable_pseudo_phase;
   float luma_denoise_strength;    // [0.0, 1.0]
   float chroma_denoise_strength;  // [0.0, 1.0]
-  float saturation_gain;          // [0.2, 2.0]
+  float vibrance;                 // [-100.0, +100.0] saturation-adaptive color boost
+  float saturation;               // [-100.0, +100.0] (-100 = monochrome, 0 = neutral, +100 = 2x)
   int32_t enable_darkfield_black_floor;
-  float darkfield_black_floor;    // [0.0, 0.25]
+  float darkfield_black_floor;    // [0.0, 0.20]
 } os_isp_params_t;
 
 typedef struct os_pipeline_options_t {

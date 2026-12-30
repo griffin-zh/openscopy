@@ -8,7 +8,6 @@
 
 #include "openscopy/micro_isp.h"
 #include "openscopy/micro_recognizer.h"
-#include "openscopy/simple_isp.h"
 
 namespace openscopy {
 
@@ -95,6 +94,11 @@ struct MediaTriageReport {
   bool is_low_contrast = false;
   double g3a_ae_gain = 1.0;
   std::array<double, 3> g3a_awb_gains = {1.0, 1.0, 1.0};
+  double gtm_p98 = 0.50;
+  double gtm_mean = 0.25;
+  double gtm_p95_pre = 0.50;
+  double gtm_shadow10 = 0.0;
+  double gtm_stdev = 0.15;
   double color_cast_strength = 0.0;
   double vignette_drop = 0.0;
   double flicker_dl = 0.0;

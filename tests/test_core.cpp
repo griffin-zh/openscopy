@@ -22,7 +22,6 @@
 #include "openscopy/model_package.h"
 #include "openscopy/openscopy_c_api.h"
 #include "openscopy/scale_bar.h"
-#include "openscopy/simple_isp.h"
 #include "openscopy/timelapse_engine.h"
 
 namespace {
@@ -568,16 +567,26 @@ void TestTimelapseDeflickerDriftAndSampling() {
         "Active smooth zoom renders distinct progressive frames");
 }
 
-void TestSimpleMicroIspPipeline() {
-  std::cout << "\n--- Test: Simple Micro-ISP (DPC->LSC->CAC->AE/AWB->ContrastTexture->Chroma) ---\n";
-  openscopy::SimpleMicroIsp isp;
+void TestMicroIspPipeline() {
+  std::cout << "\n--- Test: Simple Micro-ISP (DPC->LSC->CAC->WB/GTM->LocalTone->ColorOutput) ---\n";
+  openscopy::MicroIsp isp;
 
-  // 1. Verify exact 6-stage canonical ordering and per-stage observability dump.
+  // 0. Exact 0-parameter identity roundtrip (bit-exact 0 LSB drift).
+  {
+    const cv::Mat rich = MakeRichTexture(240, 180);
+    openscopy::MicroIspConfig neutral_cfg;  // kCustom, all sliders 0, all optical/3A flags off.
+    const cv::Mat id_out = isp.ProcessFrame(rich, neutral_cfg);
+    const double max_diff = cv::norm(rich, id_out, cv::NORM_INF);
+    Check(max_diff == 0.0,
+          "Neutral MicroIspConfig (all sliders 0) is bit-exact 0-LSB identity roundtrip",
+          "max_diff=" + std::to_string(max_diff));
+  }
+
+  // 1. Verify exact 6-stage canonical ordering and Stage 1 DPC hot/dead pixel removal.
   cv::Mat clean(240, 320, CV_8UC3, cv::Scalar(160, 160, 160));
   cv::circle(clean, cv::Point(160, 120), 48, cv::Scalar(65, 85, 70), 3);
   cv::line(clean, cv::Point(40, 120), cv::Point(110, 120), cv::Scalar(30, 30, 30), 1);  // 1px flagellum
 
-  // Inject isolated hot/dead pixels while keeping the 1px line intact.
   cv::Mat corrupted = clean.clone();
   cv::RNG rng(7);
   std::vector<cv::Point> impulses;
@@ -589,25 +598,19 @@ void TestSimpleMicroIspPipeline() {
     impulses.emplace_back(x, y);
   }
 
-  openscopy::SimpleIspConfig dpc_cfg;
+  openscopy::MicroIspConfig dpc_cfg;
   dpc_cfg.enable_dpc = true;
   dpc_cfg.dpc_threshold = 0.06f;
-  dpc_cfg.enable_lsc = false;
-  dpc_cfg.enable_cac = false;
-  dpc_cfg.enable_ae = false;
-  dpc_cfg.enable_awb = false;
-  dpc_cfg.enable_contrast_texture = false;
-  dpc_cfg.enable_chroma_enhance = false;
   openscopy::IspRunReport dpc_rep;
   cv::Mat dpc_out = isp.ProcessFrame(corrupted, dpc_cfg, &dpc_rep);
   Check(dpc_rep.ok && dpc_rep.stage_timings.size() == 6 &&
             dpc_rep.stage_timings[0].name == "01_dpc" &&
             dpc_rep.stage_timings[1].name == "02_lsc" &&
             dpc_rep.stage_timings[2].name == "03_cac" &&
-            dpc_rep.stage_timings[3].name == "04_ae_awb" &&
-            dpc_rep.stage_timings[4].name == "05_contrast_texture" &&
-            dpc_rep.stage_timings[5].name == "06_chroma_enhance",
-        "SimpleMicroIsp executes canonical 6-stage order (DPC->LSC->CAC->AE-AWB->ContrastTexture->Chroma)");
+            dpc_rep.stage_timings[3].name == "04_wb_gtm" &&
+            dpc_rep.stage_timings[4].name == "05_local_tone" &&
+            dpc_rep.stage_timings[5].name == "06_color_output",
+        "MicroIsp executes canonical 6-stage order (DPC->LSC->CAC->WB/GTM->LocalTone->ColorOutput)");
 
   double err_before = 0.0, err_after = 0.0;
   for (const auto& pt : impulses) {
@@ -631,8 +634,7 @@ void TestSimpleMicroIspPipeline() {
       vig.at<cv::Vec3b>(y, x) = cv::Vec3b(v, v, v);
     }
   }
-  openscopy::SimpleIspConfig lsc_cfg = dpc_cfg;
-  lsc_cfg.enable_dpc = false;
+  openscopy::MicroIspConfig lsc_cfg;
   lsc_cfg.enable_lsc = true;
   lsc_cfg.enable_blind_lsc = true;
   lsc_cfg.lsc_strength = 1.0f;
@@ -655,7 +657,6 @@ void TestSimpleMicroIspPipeline() {
   }
   std::vector<cv::Mat> ca_ch(3);
   cv::split(ca_ref, ca_ch);
-  // Shift R outward (+0.5%) and B inward (-0.5%) + inject 1px purple fringe along edge.
   cv::Mat mr = (cv::Mat_<float>(2, 3) << 1.006f, 0.0f, 160.0f * (1.0f - 1.006f), 0.0f, 1.006f,
                 120.0f * (1.0f - 1.006f));
   cv::Mat mb = (cv::Mat_<float>(2, 3) << 0.994f, 0.0f, 160.0f * (1.0f - 0.994f), 0.0f, 0.994f,
@@ -665,8 +666,7 @@ void TestSimpleMicroIspPipeline() {
   cv::Mat ca_in;
   cv::merge(ca_ch, ca_in);
 
-  openscopy::SimpleIspConfig cac_cfg = dpc_cfg;
-  cac_cfg.enable_dpc = false;
+  openscopy::MicroIspConfig cac_cfg;
   cac_cfg.enable_cac = true;
   cac_cfg.cac_auto_lateral = true;
   cac_cfg.cac_fringe_strength = 0.85f;
@@ -686,21 +686,17 @@ void TestSimpleMicroIspPipeline() {
         "Stage 3 CAC suppresses lateral CA and axial edge fringing >= 50%",
         "before=" + std::to_string(ca_before) + " after=" + std::to_string(ca_after));
 
-  // 4. Stage 4 Global 3A: balances warm/dark sequence with zero frame-to-frame flicker.
+  // 4. Stage 4 Global 3A + Planck/Bradford WB luminance invariance + dng_gtm monotonicity.
   std::vector<cv::Mat> warm_seq;
   for (int i = 0; i < 6; ++i) {
     cv::Mat f(180, 240, CV_8UC3, cv::Scalar(82, 115, 145));  // Dim + warm yellow cast.
     cv::circle(f, cv::Point(90 + i * 10, 90), 22, cv::Scalar(40, 50, 55), cv::FILLED);
     warm_seq.push_back(std::move(f));
   }
-  openscopy::SimpleIspConfig g3a_cfg = openscopy::SimpleIspConfig::FromPreset(
-      openscopy::IspPreset::kBrightfieldClean);
-  g3a_cfg.enable_dpc = false;
-  g3a_cfg.enable_lsc = false;
-  g3a_cfg.enable_cac = false;
-  g3a_cfg.enable_contrast_texture = false;
-  g3a_cfg.enable_chroma_enhance = false;
-  const auto g3a = openscopy::SimpleMicroIsp::EstimateGlobal3AFromFrames(warm_seq, g3a_cfg);
+  openscopy::MicroIspConfig g3a_cfg;
+  g3a_cfg.enable_ae = true;
+  g3a_cfg.enable_awb = true;
+  const auto g3a = openscopy::MicroIsp::EstimateGlobal3AFromFrames(warm_seq, g3a_cfg);
   isp.SetGlobal3A(g3a);
   cv::Mat wb0 = isp.ProcessFrame(warm_seq[0], g3a_cfg);
   cv::Mat wb1 = isp.ProcessFrame(warm_seq[5], g3a_cfg);
@@ -711,6 +707,147 @@ void TestSimpleMicroIspPipeline() {
         "Stage 4 Global 3A neutralizes warm cast and keeps steady exposure across moving specimen",
         "spread=" + std::to_string(rg_spread));
   isp.ClearGlobal3A();
+
+  // 4b. Planckian + Bradford WB shifts Temp/Tint directionally while preserving neutral gray luminance.
+  {
+    cv::Mat mid_gray(64, 64, CV_8UC3, cv::Scalar(128, 128, 128));
+    auto luma_709 = [](const cv::Scalar& bgr) {
+      return 0.0722 * bgr[0] + 0.7152 * bgr[1] + 0.2126 * bgr[2];
+    };
+    const double y_ref = luma_709(cv::mean(mid_gray));
+
+    openscopy::MicroIspConfig warm_wb, cool_wb, mag_wb, grn_wb;
+    warm_wb.wb_temperature = 0.75f;
+    cool_wb.wb_temperature = -0.75f;
+    mag_wb.wb_tint = 0.75f;
+    grn_wb.wb_tint = -0.75f;
+
+    const cv::Scalar mw = cv::mean(isp.ProcessFrame(mid_gray, warm_wb));
+    const cv::Scalar mc = cv::mean(isp.ProcessFrame(mid_gray, cool_wb));
+    const cv::Scalar mm = cv::mean(isp.ProcessFrame(mid_gray, mag_wb));
+    const cv::Scalar mg = cv::mean(isp.ProcessFrame(mid_gray, grn_wb));
+
+    Check(mw[2] > mw[0] + 20.0 && mc[0] > mc[2] + 20.0 &&
+              std::abs(luma_709(mw) - y_ref) <= 2.5 && std::abs(luma_709(mc) - y_ref) <= 2.5,
+          "Planck+Bradford wb_temperature shifts R/B ratio and preserves neutral luminance",
+          "warm_y=" + std::to_string(luma_709(mw)) + " cool_y=" + std::to_string(luma_709(mc)));
+    Check((0.5 * (mm[0] + mm[2]) > mm[1] + 12.0) && (mg[1] > 0.5 * (mg[0] + mg[2]) + 10.0) &&
+              std::abs(luma_709(mm) - y_ref) <= 2.5 && std::abs(luma_709(mg) - y_ref) <= 2.5,
+          "Planck+Bradford wb_tint shifts magenta/green balance and preserves neutral luminance",
+          "mag_y=" + std::to_string(luma_709(mm)) + " grn_y=" + std::to_string(luma_709(mg)));
+  }
+
+  // 4c. dng_gtm Contrast, Whites, Blacks strict monotonicity on 0..255 ramp & directional response.
+  {
+    cv::Mat ramp(32, 256, CV_8UC3);
+    for (int x = 0; x < 256; ++x) {
+      ramp.col(x).setTo(cv::Scalar(x, x, x));
+    }
+    auto check_monotonic = [&](const openscopy::MicroIspConfig& c) {
+      const cv::Mat out = isp.ProcessFrame(ramp, c);
+      for (int x = 1; x < 256; ++x) {
+        if (out.at<cv::Vec3b>(16, x)[1] < out.at<cv::Vec3b>(16, x - 1)[1]) return false;
+      }
+      return true;
+    };
+
+    openscopy::MicroIspConfig c_pos, c_neg, w_pos, w_neg, b_pos, b_neg, h_pos, h_neg, s_pos, s_neg;
+    c_pos.contrast = 75.0f;
+    c_neg.contrast = -75.0f;
+    w_pos.whites = 75.0f;
+    w_neg.whites = -75.0f;
+    b_pos.blacks = 75.0f;
+    b_neg.blacks = -75.0f;
+    h_pos.highlights = 85.0f;
+    h_neg.highlights = -85.0f;
+    s_pos.shadows = 85.0f;
+    s_neg.shadows = -85.0f;
+
+    Check(check_monotonic(c_pos) && check_monotonic(c_neg) &&
+              check_monotonic(w_pos) && check_monotonic(w_neg) &&
+              check_monotonic(b_pos) && check_monotonic(b_neg) &&
+              check_monotonic(h_pos) && check_monotonic(h_neg) &&
+              check_monotonic(s_pos) && check_monotonic(s_neg),
+          "Contrast/Whites/Blacks/Highlights/Shadows transfer curves remain strictly monotonic across 0..255");
+
+    const cv::Mat out_cp = isp.ProcessFrame(ramp, c_pos);
+    const cv::Mat out_cn = isp.ProcessFrame(ramp, c_neg);
+    const int span_pos = int(out_cp.at<cv::Vec3b>(16, 192)[1]) - int(out_cp.at<cv::Vec3b>(16, 64)[1]);
+    const int span_neg = int(out_cn.at<cv::Vec3b>(16, 192)[1]) - int(out_cn.at<cv::Vec3b>(16, 64)[1]);
+    Check(span_pos > 128 + 18 && span_neg < 128 - 8,
+          "dng_gtm Contrast steepens (+75) and flattens (-75) midtone slope cleanly",
+          "span_pos=" + std::to_string(span_pos) + " span_neg=" + std::to_string(span_neg));
+
+    const cv::Mat out_wp = isp.ProcessFrame(ramp, w_pos);
+    const cv::Mat out_wn = isp.ProcessFrame(ramp, w_neg);
+    const cv::Mat out_bp = isp.ProcessFrame(ramp, b_pos);
+    const cv::Mat out_bn = isp.ProcessFrame(ramp, b_neg);
+    Check(out_wp.at<cv::Vec3b>(16, 210)[1] > 210 + 8 &&
+              out_wn.at<cv::Vec3b>(16, 210)[1] < 210 - 8 &&
+              out_bp.at<cv::Vec3b>(16, 45)[1] > 45 + 6 &&
+              out_bn.at<cv::Vec3b>(16, 45)[1] < 45 - 6,
+          "dng_gtm Whites and Blacks modulate upper and lower tone zones directionally");
+  }
+
+  // 4d. dng_local_tone Shadows & Highlights low-crosstalk local separation + Clarity + Vibrance/Sat.
+  {
+    cv::Mat two_zone(160, 240, CV_8UC3, cv::Scalar(225, 225, 225));
+    cv::rectangle(two_zone, cv::Rect(20, 20, 90, 120), cv::Scalar(38, 42, 46), cv::FILLED);
+    const cv::Rect dark_roi(40, 45, 50, 70);
+    const cv::Rect bright_roi(145, 45, 70, 70);
+
+    openscopy::MicroIspConfig sh_lift, hl_pull;
+    sh_lift.shadows = 85.0f;
+    hl_pull.highlights = -85.0f;
+    const cv::Mat sh_out = isp.ProcessFrame(two_zone, sh_lift);
+    const cv::Mat hl_out = isp.ProcessFrame(two_zone, hl_pull);
+
+    const double dark_sh_delta = cv::mean(sh_out(dark_roi))[1] - cv::mean(two_zone(dark_roi))[1];
+    const double bright_sh_delta = std::abs(cv::mean(sh_out(bright_roi))[1] - cv::mean(two_zone(bright_roi))[1]);
+    const double bright_hl_delta = cv::mean(hl_out(bright_roi))[1] - cv::mean(two_zone(bright_roi))[1];
+    const double dark_hl_delta = std::abs(cv::mean(hl_out(dark_roi))[1] - cv::mean(two_zone(dark_roi))[1]);
+    Check(dark_sh_delta >= 12.0 && bright_sh_delta <= 4.0,
+          "dng_local_tone Shadows (+85) lifts dark specimen patch without shifting bright background",
+          "dark_d=" + std::to_string(dark_sh_delta) + " bright_d=" + std::to_string(bright_sh_delta));
+    Check(bright_hl_delta <= -12.0 && dark_hl_delta <= 4.0,
+          "dng_local_tone Highlights (-85) pulls down bright zone without crushing dark patch",
+          "bright_d=" + std::to_string(bright_hl_delta) + " dark_d=" + std::to_string(dark_hl_delta));
+
+    const cv::Mat rich = MakeRichTexture(200, 150);
+    openscopy::MicroIspConfig cl_pos, cl_neg;
+    cl_pos.clarity = 75.0f;
+    cl_neg.clarity = -75.0f;
+    const double sh0 = openscopy::MicroIsp::ComputeSharpness(rich);
+    const double shp = openscopy::MicroIsp::ComputeSharpness(isp.ProcessFrame(rich, cl_pos));
+    const double shn = openscopy::MicroIsp::ComputeSharpness(isp.ProcessFrame(rich, cl_neg));
+    Check(shp > sh0 * 1.15 && shn < sh0 * 0.88,
+          "Bidirectional Clarity increases (+75) and softens (-75) mid-frequency structure sharpness",
+          "shn=" + std::to_string(shn) + " sh0=" + std::to_string(sh0) + " shp=" + std::to_string(shp));
+
+    cv::Mat color_patches(80, 160, CV_8UC3);
+    color_patches(cv::Rect(0, 0, 80, 80)).setTo(cv::Scalar(115, 130, 145));   // Muted tint
+    color_patches(cv::Rect(80, 0, 80, 80)).setTo(cv::Scalar(25, 120, 235));   // Vivid orange
+    openscopy::MicroIspConfig mono_cfg, vib_cfg;
+    mono_cfg.saturation = -100.0f;
+    vib_cfg.vibrance = 85.0f;
+    const cv::Mat mono_out = isp.ProcessFrame(color_patches, mono_cfg);
+    const cv::Vec3b mp0 = mono_out.at<cv::Vec3b>(40, 40);
+    const cv::Vec3b mp1 = mono_out.at<cv::Vec3b>(40, 120);
+    Check(mp0[0] == mp0[1] && mp0[1] == mp0[2] && mp1[0] == mp1[1] && mp1[1] == mp1[2],
+          "Saturation = -100 produces exact monochrome grayscale output");
+
+    const cv::Mat vib_out = isp.ProcessFrame(color_patches, vib_cfg);
+    auto spread = [](const cv::Vec3b& p) {
+      return double(std::max({p[0], p[1], p[2]}) - std::min({p[0], p[1], p[2]}));
+    };
+    const double muted_gain = spread(vib_out.at<cv::Vec3b>(40, 40)) /
+                              std::max(1.0, spread(color_patches.at<cv::Vec3b>(40, 40)));
+    const double vivid_gain = spread(vib_out.at<cv::Vec3b>(40, 120)) /
+                              std::max(1.0, spread(color_patches.at<cv::Vec3b>(40, 120)));
+    Check(muted_gain > 1.25 && muted_gain > vivid_gain * 1.12,
+          "Vibrance (+85) boosts muted specimen hues proportionally more than saturated hues",
+          "muted_gain=" + std::to_string(muted_gain) + " vivid_gain=" + std::to_string(vivid_gain));
+  }
 
   // 5. Stage 5 & 6: Flat-region luma + chroma denoise while boosting specimen edge sharpness.
   cv::Mat tex_img(240, 320, CV_8UC3, cv::Scalar(160, 160, 160));
@@ -723,8 +860,8 @@ void TestSimpleMicroIspPipeline() {
   cv::add(noisy_s16, noise, noisy_s16);
   noisy_s16.convertTo(noisy_u8, CV_8UC3);
 
-  openscopy::SimpleIspConfig nr_cfg =
-      openscopy::SimpleIspConfig::FromPreset(openscopy::IspPreset::kBrightfieldClean);
+  openscopy::MicroIspConfig nr_cfg =
+      openscopy::MicroIspConfig::FromPreset(openscopy::IspPreset::kBrightfieldClean);
   nr_cfg.enable_dpc = false;
   nr_cfg.enable_lsc = false;
   nr_cfg.enable_cac = false;
@@ -732,10 +869,9 @@ void TestSimpleMicroIspPipeline() {
   nr_cfg.enable_awb = false;
   nr_cfg.luma_denoise_strength = 0.65f;
   nr_cfg.chroma_denoise_strength = 0.80f;
-  nr_cfg.texture_strength = 0.65f;
+  nr_cfg.clarity = 35.0f;
   cv::Mat nr_out = isp.ProcessFrame(noisy_u8, nr_cfg);
 
-  // Measure flat top-left patch noise in YCrCb before vs after.
   cv::Mat ycc_in, ycc_out;
   cv::cvtColor(noisy_u8, ycc_in, cv::COLOR_BGR2YCrCb);
   cv::cvtColor(nr_out, ycc_out, cv::COLOR_BGR2YCrCb);
@@ -752,8 +888,8 @@ void TestSimpleMicroIspPipeline() {
   cv::Mat low_c(240, 320, CV_8UC3, cv::Scalar(175, 175, 175));
   cv::ellipse(low_c, cv::Point(160, 120), cv::Size(50, 30), 20.0, 0, 360, cv::Scalar(150, 152, 150), 3);
   cv::circle(low_c, cv::Point(150, 118), 8, cv::Scalar(142, 145, 142), 2);
-  openscopy::SimpleIspConfig pp_cfg =
-      openscopy::SimpleIspConfig::FromPreset(openscopy::IspPreset::kPseudoPhase);
+  openscopy::MicroIspConfig pp_cfg =
+      openscopy::MicroIspConfig::FromPreset(openscopy::IspPreset::kPseudoPhase);
   pp_cfg.enable_ae = false;
   pp_cfg.enable_awb = false;
   cv::Mat pp_out = isp.ProcessFrame(low_c, pp_cfg);
@@ -768,14 +904,16 @@ void TestSimpleMicroIspPipeline() {
   const fs::path dump_dir = fs::current_path() / "qa_tmp_isp_dump";
   std::error_code ec;
   fs::remove_all(dump_dir, ec);
-  openscopy::SimpleIspConfig dump_cfg =
-      openscopy::SimpleIspConfig::FromPreset(openscopy::IspPreset::kBrightfieldClean);
+  openscopy::MicroIspConfig dump_cfg =
+      openscopy::MicroIspConfig::FromPreset(openscopy::IspPreset::kBrightfieldClean);
   dump_cfg.debug_dump_dir = dump_dir.string();
   isp.ProcessFrame(clean, dump_cfg);
   Check(fs::exists(dump_dir / "01_dpc.png") && fs::exists(dump_dir / "03_cac.png") &&
-            fs::exists(dump_dir / "06_chroma_enhance.png") &&
+            fs::exists(dump_dir / "04_wb_gtm.png") &&
+            fs::exists(dump_dir / "05_local_tone.png") &&
+            fs::exists(dump_dir / "06_color_output.png") &&
             fs::exists(dump_dir / "stage_strip.png"),
-        "SimpleMicroIsp writes per-stage PNG dumps and stage_strip.png");
+        "MicroIsp writes per-stage PNG dumps and stage_strip.png");
   fs::remove_all(dump_dir, ec);
 }
 
@@ -1011,7 +1149,7 @@ void TestRecognizerPureLogicAndPackageGates() {
           "IoUTracker switches class only after sustained majority exceeds hysteresis");
   }
 
-  // 6. SceneObservation + SimpleMicroIsp roundtrip.
+  // 6. SceneObservation + MicroIsp roundtrip.
   {
     SpecimenDetection d;
     d.bbox_px = cv::Rect2d(10, 10, 40, 40);
@@ -1020,10 +1158,10 @@ void TestRecognizerPureLogicAndPackageGates() {
     Check(obs.valid && obs.foreground_rois.size() == 1 && obs.roi_class_ids[0] == 4 &&
               std::abs(obs.foreground_area_ratio - 0.04f) < 1e-4f,
           "SceneObservation captures specimen ROIs and area ratio");
-    openscopy::SimpleMicroIsp isp;
+    openscopy::MicroIsp isp;
     isp.SetSceneObservation(obs);
     Check(isp.GetSceneObservation().valid && isp.GetSceneObservation().frame_index == 7,
-          "SimpleMicroIsp stores and exposes SceneObservation for 3A");
+          "MicroIsp stores and exposes SceneObservation for 3A");
   }
 
   // 7. V5 DetectorPackage manifest load, SHA-256 tamper rejection, and commercial license gate.
@@ -1306,8 +1444,9 @@ void TestMediaAdvisorAndSharedCApi() {
                                           static_cast<int32_t>(buf.size()), &written);
   const std::string json_str(buf.data());
   Check(st == OS_OK && written > 100 && json_str.find("\"calibrated\": true") != std::string::npos &&
+            json_str.find("\"gtm_p98\":") != std::string::npos &&
             json_str.find("\"measure_scale\"") != std::string::npos,
-        "C ABI os_analyze_media returns valid JSON report from openscopy_c_api.dll");
+        "C ABI os_analyze_media returns valid JSON report with GTM stats from openscopy_c_api.dll");
 
   // 3. Buffer-too-small contract check.
   char tiny[8]{};
@@ -1392,18 +1531,23 @@ void TestMediaAdvisorAndSharedCApi() {
     dark_p.use_custom_params = 1;
     dark_p.preset = 1;
     dark_p.enable_dpc = 1;
-    dark_p.lsc_strength = 0.85f;
+    dark_p.lsc_strength = 0.75f;
     dark_p.cac_fringe_strength = 0.70f;
     dark_p.enable_ae = 1;
     dark_p.enable_awb = 1;
     dark_p.global_3a_lock = 1;
     dark_p.exposure_ev = -0.8f;
     dark_p.wb_temperature = -0.6f;  // cooler (more blue)
-    dark_p.ldci_strength = 0.30f;
-    dark_p.texture_strength = 0.45f;
-    dark_p.luma_denoise_strength = 0.45f;
-    dark_p.chroma_denoise_strength = 0.60f;
-    dark_p.saturation_gain = 1.08f;
+    dark_p.contrast = 18.0f;
+    dark_p.highlights = -25.0f;
+    dark_p.shadows = 20.0f;
+    dark_p.whites = 8.0f;
+    dark_p.blacks = -8.0f;
+    dark_p.clarity = 22.0f;
+    dark_p.luma_denoise_strength = 0.35f;
+    dark_p.chroma_denoise_strength = 0.55f;
+    dark_p.vibrance = 15.0f;
+    dark_p.saturation = 5.0f;
 
     os_isp_params_t warm_p = dark_p;
     warm_p.exposure_ev = 0.8f;
@@ -1622,7 +1766,7 @@ void TestGpuAcceleratorParityAndAsyncPipeline() {
   }
 
   const bool gpu_avail = openscopy::GpuAccelerator::Instance().IsAvailable();
-  std::cout << "[INFO] ISP Accelerator: " << openscopy::SimpleMicroIsp::ActiveBackendName() << "\n";
+  std::cout << "[INFO] ISP Accelerator: " << openscopy::MicroIsp::ActiveBackendName() << "\n";
 
   if (gpu_avail) {
     // 1. Verify deterministic OPENSCOPY_ISP_BACKEND=cpu toggle disables GPU cleanly.
@@ -1633,7 +1777,7 @@ void TestGpuAcceleratorParityAndAsyncPipeline() {
     Check(openscopy::GpuAccelerator::Instance().IsAvailable(),
           "Clearing OPENSCOPY_ISP_BACKEND restores OpenCL GPU backend");
 
-    // 2. GPU vs CPU SimpleMicroIsp pixel parity across presets and custom Camera-Raw controls.
+    // 2. GPU vs CPU MicroIsp pixel parity across presets and custom Camera-Raw controls.
     const std::vector<std::pair<std::string, openscopy::IspPreset>> presets = {
         {"brightfield", openscopy::IspPreset::kBrightfieldClean},
         {"pseudo_phase", openscopy::IspPreset::kPseudoPhase},
@@ -1641,9 +1785,9 @@ void TestGpuAcceleratorParityAndAsyncPipeline() {
         {"virtual_gfp", openscopy::IspPreset::kVirtualGfp},
     };
     for (const auto& [name, preset] : presets) {
-      auto cfg = openscopy::SimpleIspConfig::FromPreset(preset);
-      const auto g3a = openscopy::SimpleMicroIsp::EstimateGlobal3AFromFrames({img}, cfg);
-      openscopy::SimpleMicroIsp gpu_isp, cpu_isp;
+      auto cfg = openscopy::MicroIspConfig::FromPreset(preset);
+      const auto g3a = openscopy::MicroIsp::EstimateGlobal3AFromFrames({img}, cfg);
+      openscopy::MicroIsp gpu_isp, cpu_isp;
       gpu_isp.SetGlobal3A(g3a);
       cpu_isp.SetGlobal3A(g3a);
 
@@ -1653,17 +1797,50 @@ void TestGpuAcceleratorParityAndAsyncPipeline() {
       SetEnvVar("OPENSCOPY_ISP_BACKEND", "");
 
       const double mae = mean_abs_diff(out_gpu, out_cpu);
-      Check(mae <= 1.5, "GPU vs CPU SimpleMicroIsp parity (" + name + ") MAE <= 1.5/255",
+      Check(mae <= 1.5, "GPU vs CPU MicroIsp parity (" + name + ") MAE <= 1.5/255",
+            "MAE=" + std::to_string(mae));
+    }
+
+    // 2b. GPU vs CPU parity across extreme custom grading slider combinations.
+    {
+      auto cfg = openscopy::MicroIspConfig::FromPreset(openscopy::IspPreset::kBrightfieldClean);
+      cfg.wb_temperature = 0.45f;
+      cfg.wb_tint = -0.35f;
+      cfg.exposure_ev = 0.30f;
+      cfg.contrast = 38.0f;
+      cfg.highlights = -55.0f;
+      cfg.shadows = 50.0f;
+      cfg.whites = 22.0f;
+      cfg.blacks = -24.0f;
+      cfg.clarity = 45.0f;
+      cfg.vibrance = 35.0f;
+      cfg.saturation = -20.0f;
+      cfg.luma_denoise_strength = 0.50f;
+      cfg.chroma_denoise_strength = 0.65f;
+
+      const auto g3a = openscopy::MicroIsp::EstimateGlobal3AFromFrames({img}, cfg);
+      openscopy::MicroIsp gpu_isp, cpu_isp;
+      gpu_isp.SetGlobal3A(g3a);
+      cpu_isp.SetGlobal3A(g3a);
+
+      const cv::Mat out_gpu = gpu_isp.ProcessFrame(img, cfg);
+      SetEnvVar("OPENSCOPY_ISP_BACKEND", "cpu");
+      const cv::Mat out_cpu = cpu_isp.ProcessFrame(img, cfg);
+      SetEnvVar("OPENSCOPY_ISP_BACKEND", "");
+
+      const double mae = mean_abs_diff(out_gpu, out_cpu);
+      Check(mae <= 1.5,
+            "GPU vs CPU MicroIsp parity (full custom WB+GTM+LocalTone+Color) MAE <= 1.5/255",
             "MAE=" + std::to_string(mae));
     }
 
     // 3. Fused Stabilizer Warp + ISP parity vs separate CPU warp -> CPU ISP.
     {
-      auto cfg = openscopy::SimpleIspConfig::FromPreset(openscopy::IspPreset::kBrightfieldClean);
+      auto cfg = openscopy::MicroIspConfig::FromPreset(openscopy::IspPreset::kBrightfieldClean);
       cfg.exposure_ev = 0.35f;
       cfg.wb_temperature = -0.25f;
-      const auto g3a = openscopy::SimpleMicroIsp::EstimateGlobal3AFromFrames({img}, cfg);
-      openscopy::SimpleMicroIsp gpu_isp, cpu_isp;
+      const auto g3a = openscopy::MicroIsp::EstimateGlobal3AFromFrames({img}, cfg);
+      openscopy::MicroIsp gpu_isp, cpu_isp;
       gpu_isp.SetGlobal3A(g3a);
       cpu_isp.SetGlobal3A(g3a);
 
@@ -2104,7 +2281,7 @@ int main() {
   TestScaleBarInvariantAndCApi();
   TestLiveStabilizerSuppressesJitter();
   TestTimelapseDeflickerDriftAndSampling();
-  TestSimpleMicroIspPipeline();
+  TestMicroIspPipeline();
   TestRecognizerPureLogicAndPackageGates();
   TestOrtRecognizerEndToEndAndFallback();
   TestMediaAdvisorAndSharedCApi();

@@ -64,6 +64,8 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
 
   String _loadedRawPath = '';
   String _loadedEnhPath = '';
+  String _openedRawPath = '';
+  String _openedEnhPath = '';
   String _playerError = '';
   String _exportNotice = '';
   bool _reopenInFlight = false;
@@ -77,7 +79,13 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
   String? _lastEnhShaderSrc;
   bool _rawShaderApplied = false;
   bool _enhShaderApplied = false;
-  int _shaderSlot = 0;
+  MicroIspParams? _committedRawIspParams;
+  bool _committedRawEnableIsp = false;
+  MicroIspParams? _committedEnhIspParams;
+  bool _committedEnhEnableIsp = false;
+  int _shaderSeq = 0;
+  String? _activeRawShaderPath;
+  String? _activeEnhShaderPath;
 
   bool _playing = false;
   Duration _rawPos = Duration.zero;
@@ -94,27 +102,34 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
   void initState() {
     super.initState();
     if (widget.enableEmbeddedVideoPlayer) {
-      final rawPl = Player();
-      final enhPl = Player();
+      final rawPl = Player(
+        configuration: const PlayerConfiguration(logLevel: MPVLogLevel.warn),
+      );
+      final enhPl = Player(
+        configuration: const PlayerConfiguration(logLevel: MPVLogLevel.warn),
+      );
       _rawPlayer = rawPl;
       _enhPlayer = enhPl;
       _rawVideoCtrl = VideoController(rawPl);
       _enhVideoCtrl = VideoController(enhPl);
 
       _subs.addAll([
+        rawPl.stream.log.listen((log) => _onMpvLog(log, isEnh: false)),
+        enhPl.stream.log.listen((log) => _onMpvLog(log, isEnh: true)),
         rawPl.stream.position.listen((d) {
           _rawPos = d;
-          if (!widget.controller.canDualCompareVideos && mounted) {
+          if (!_useEnhAsMaster && mounted) {
             _lastPosSyncWall = DateTime.now();
             setState(() {});
             widget.controller.onPlaybackClockTick(d.inMilliseconds * 0.001);
+            if (_isDualActive) _guardDualSync();
           }
         }),
         rawPl.stream.duration.listen((d) {
           if (mounted) setState(() => _rawDur = d);
         }),
         rawPl.stream.playing.listen((p) {
-          if (!widget.controller.canDualCompareVideos && mounted) {
+          if (!_useEnhAsMaster && mounted) {
             _lastPosSyncWall = DateTime.now();
             setState(() => _playing = p);
           }
@@ -122,7 +137,7 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
         rawPl.stream.error.listen(_onMpvError),
         enhPl.stream.position.listen((d) {
           _enhPos = d;
-          if (widget.controller.canDualCompareVideos && mounted) {
+          if (_useEnhAsMaster && mounted) {
             _lastPosSyncWall = DateTime.now();
             setState(() {});
             widget.controller.onPlaybackClockTick(d.inMilliseconds * 0.001);
@@ -133,7 +148,7 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
           if (mounted) setState(() => _enhDur = d);
         }),
         enhPl.stream.playing.listen((p) {
-          if (widget.controller.canDualCompareVideos && mounted) {
+          if (_useEnhAsMaster && mounted) {
             _lastPosSyncWall = DateTime.now();
             setState(() => _playing = p);
           }
@@ -146,7 +161,7 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
         if (_disposed || !mounted || !_playing) return;
         final c = widget.controller;
         if (!c.showAiOverlay || c.busy) return;
-        final baseMs = (_isDualActive ? _enhPos : _rawPos).inMilliseconds;
+        final baseMs = (_useEnhAsMaster ? _enhPos : _rawPos).inMilliseconds;
         final elapsedMs = _lastPosSyncWall.millisecondsSinceEpoch > 0
             ? DateTime.now().difference(_lastPosSyncWall).inMilliseconds.clamp(0, 260)
             : 0;
@@ -244,13 +259,46 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
     }
   }
 
-  bool get _isDualActive => widget.controller.canDualCompareVideos;
+  void _onMpvLog(PlayerLog log, {required bool isEnh}) {
+    final lvl = log.level.toLowerCase();
+    if (lvl != 'error' && lvl != 'fatal') return;
+    final txt = log.text.toLowerCase();
+    final isShaderErr = txt.contains('shader') ||
+        txt.contains('glsl') ||
+        txt.contains('compile') ||
+        txt.contains('hook');
+    if (!isShaderErr) return;
+    stderr.writeln('media_kit GLSL error (${isEnh ? "enh" : "raw"}): [${log.prefix}] ${log.text}');
+    if (!mounted) return;
+    // Automatically fall back to Skia ColorFiltered if libmpv/ANGLE rejects a user shader.
+    if (isEnh && _enhShaderApplied) {
+      setState(() => _enhShaderApplied = false);
+    } else if (!isEnh && _rawShaderApplied) {
+      setState(() => _rawShaderApplied = false);
+    }
+  }
+
+  bool get _isDualActive => widget.controller.hasVideoAbCompare;
+  bool get _useEnhAsMaster => widget.controller.canDualCompareVideos;
 
   void _guardDualSync() {
     if (!_isDualActive || !_playing) return;
+    final sameSource = !_useEnhAsMaster;
     final now = DateTime.now();
-    if (now.difference(_lastSyncCheck).inMilliseconds < 280) return;
+    if (now.difference(_lastSyncCheck).inMilliseconds < (sameSource ? 200 : 280)) return;
     _lastSyncCheck = now;
+
+    if (sameSource) {
+      // Live A/B grading: _rawPlayer (original video) is master; _enhPlayer follows _rawPos.
+      final mDur = _rawDur.inMilliseconds;
+      final sDur = _enhDur.inMilliseconds;
+      if (mDur <= 100 || sDur <= 100) return;
+      final targetMs = _rawPos.inMilliseconds.clamp(0, sDur);
+      if ((_enhPos.inMilliseconds - targetMs).abs() > 45) {
+        _enhPlayer?.seek(Duration(milliseconds: targetMs));
+      }
+      return;
+    }
 
     final mDur = _enhDur.inMilliseconds;
     final sDur = _rawDur.inMilliseconds;
@@ -270,8 +318,11 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
   void _syncMediaSources() {
     if (_disposed || _rawPlayer == null || _enhPlayer == null) return;
 
-    final rawTarget = widget.controller.originalPlayableVideoPath;
-    final enhTarget = widget.controller.enhancedPlayableVideoPath;
+    final c = widget.controller;
+    final rawTarget = c.originalPlayableVideoPath;
+    final enhTarget = c.canDualCompareVideos
+        ? c.enhancedPlayableVideoPath
+        : (c.canLiveAbGradeVideo ? rawTarget : '');
     _scheduleLiveShaderSync();
     if (rawTarget == _loadedRawPath && enhTarget == _loadedEnhPath) return;
 
@@ -281,7 +332,9 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
     if (_exportNotice.isNotEmpty && mounted) {
       setState(() => _exportNotice = '');
     }
-    _resetZoom();
+    if (rawTarget != _loadedRawPath) {
+      _resetZoom();
+    }
 
     _loadedRawPath = rawTarget;
     _loadedEnhPath = enhTarget;
@@ -320,33 +373,81 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
     bool dual,
   ) async {
     try {
+      final mode = _loop ? PlaylistMode.single : PlaylistMode.none;
+      final keepRawOpen = rawTarget.isNotEmpty && _openedRawPath == rawTarget;
+
       if (dual) {
-        await rawPl.setVolume(0.0);
-        await enhPl.setVolume(100.0);
+        final enhIsMaster = widget.controller.canDualCompareVideos;
+        final resumePos = keepRawOpen ? _rawPos : Duration.zero;
+        final wasPlaying = !keepRawOpen || _playing;
+        await rawPl.setVolume(enhIsMaster ? 0.0 : 100.0);
+        await enhPl.setVolume(enhIsMaster ? 100.0 : 0.0);
         if (_disposed || _reopenPending) return;
-        await rawPl.open(Media(rawTarget), play: false);
+
+        if (keepRawOpen) {
+          await rawPl.pause();
+        } else {
+          await rawPl.open(Media(rawTarget), play: false);
+          _openedRawPath = rawTarget;
+        }
         if (_disposed || _reopenPending) return;
-        await enhPl.open(Media(enhTarget), play: false);
+
+        if (_openedEnhPath != enhTarget) {
+          await enhPl.open(Media(enhTarget), play: false);
+          _openedEnhPath = enhTarget;
+        } else {
+          await enhPl.pause();
+        }
         if (_disposed || _reopenPending) return;
-        final mode = _loop ? PlaylistMode.single : PlaylistMode.none;
+
         await Future.wait([
           rawPl.setPlaylistMode(mode),
           enhPl.setPlaylistMode(mode),
           rawPl.setRate(_speed),
           enhPl.setRate(_speed),
         ]);
+        if (resumePos > Duration.zero) {
+          await Future.wait([
+            rawPl.seek(resumePos),
+            enhPl.seek(resumePos),
+          ]);
+        }
         if (_disposed || _reopenPending) return;
-        await Future.wait([rawPl.play(), enhPl.play()]);
+        if (wasPlaying) {
+          await Future.wait([rawPl.play(), enhPl.play()]);
+        }
       } else if (rawTarget.isNotEmpty) {
+        final resumePos = keepRawOpen && _openedEnhPath.isNotEmpty ? _enhPos : Duration.zero;
+        final wasPlaying = !keepRawOpen || _playing;
         await enhPl.stop();
+        _openedEnhPath = '';
         if (_disposed || _reopenPending) return;
         await rawPl.setVolume(100.0);
-        await rawPl.open(Media(rawTarget), play: true);
+        if (!keepRawOpen) {
+          await rawPl.open(Media(rawTarget), play: true);
+          _openedRawPath = rawTarget;
+        } else {
+          if (resumePos > Duration.zero) {
+            await rawPl.seek(resumePos);
+          }
+          if (wasPlaying) {
+            await rawPl.play();
+          }
+        }
         if (_disposed || _reopenPending) return;
-        await rawPl.setPlaylistMode(_loop ? PlaylistMode.single : PlaylistMode.none);
+        await rawPl.setPlaylistMode(mode);
         await rawPl.setRate(_speed);
       } else {
         await Future.wait([rawPl.stop(), enhPl.stop()]);
+        _openedRawPath = '';
+        _openedEnhPath = '';
+      }
+      if (!_disposed && !_reopenPending) {
+        _lastRawShaderSrc = null;
+        _lastEnhShaderSrc = null;
+        _committedRawIspParams = null;
+        _committedEnhIspParams = null;
+        _scheduleLiveShaderSync(immediate: true);
       }
     } catch (e) {
       stderr.writeln('media_kit reopen failed: $e');
@@ -365,10 +466,14 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
     enhPl?.dispose();
   }
 
-  void _scheduleLiveShaderSync() {
+  void _scheduleLiveShaderSync({bool immediate = false}) {
     if (_disposed || _rawPlayer == null || _enhPlayer == null) return;
     _shaderDebounce?.cancel();
-    _shaderDebounce = Timer(const Duration(milliseconds: 40), () {
+    // Coalesce GLSL compilation while actively dragging sliders (instant 0.01ms GPU ColorFiltered
+    // delta handles live 60fps feedback mid-drag; GLSL commits once finger settles for 160ms).
+    final hasActiveShader = _enhShaderApplied || _rawShaderApplied;
+    final delayMs = (immediate || !hasActiveShader) ? 16 : 160;
+    _shaderDebounce = Timer(Duration(milliseconds: delayMs), () {
       if (_disposed) return;
       _shaderSyncPending = true;
       if (!_shaderSyncInFlight) {
@@ -386,29 +491,29 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
         final enhPl = _enhPlayer;
         if (rawPl == null || enhPl == null) break;
         final c = widget.controller;
-        final dual = c.canDualCompareVideos;
+        final dual = c.hasVideoAbCompare;
+        final snapParams = c.ispParams;
+        final snapEnable = c.stage3aEnableIsp;
         final wantRawSrc = dual ? null : c.liveRawMpvIspShader;
-        final wantEnhSrc = dual ? c.liveEnhancedMpvIspDeltaShader : null;
+        final wantEnhSrc = dual ? c.activeEnhPlayerMpvShader : null;
 
         if (wantRawSrc != _lastRawShaderSrc) {
           final ok = await _applyMpvShader(rawPl, wantRawSrc, 'raw');
           _lastRawShaderSrc = wantRawSrc;
           final nextApplied = ok && wantRawSrc != null;
-          if (nextApplied != _rawShaderApplied && mounted) {
-            setState(() => _rawShaderApplied = nextApplied);
-          } else {
-            _rawShaderApplied = nextApplied;
-          }
+          _committedRawIspParams = nextApplied ? snapParams : null;
+          _committedRawEnableIsp = nextApplied && snapEnable;
+          _rawShaderApplied = nextApplied;
+          if (mounted) setState(() {});
         }
         if (wantEnhSrc != _lastEnhShaderSrc) {
           final ok = await _applyMpvShader(enhPl, wantEnhSrc, 'enh');
           _lastEnhShaderSrc = wantEnhSrc;
           final nextApplied = ok && wantEnhSrc != null;
-          if (nextApplied != _enhShaderApplied && mounted) {
-            setState(() => _enhShaderApplied = nextApplied);
-          } else {
-            _enhShaderApplied = nextApplied;
-          }
+          _committedEnhIspParams = nextApplied ? snapParams : null;
+          _committedEnhEnableIsp = nextApplied && snapEnable;
+          _enhShaderApplied = nextApplied;
+          if (mounted) setState(() {});
         }
       }
     } finally {
@@ -416,21 +521,45 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
     }
   }
 
+  void _deleteShaderFileBestEffort(String? path) {
+    if (path == null || path.isEmpty) return;
+    try {
+      final f = File(path);
+      if (f.existsSync()) f.deleteSync();
+    } catch (_) {}
+  }
+
   Future<bool> _applyMpvShader(Player player, String? glslSource, String tag) async {
     final platform = player.platform;
     if (platform is! NativePlayer) return false;
+    final prevPath = tag == 'enh' ? _activeEnhShaderPath : _activeRawShaderPath;
     try {
       if (glslSource == null) {
         await platform.setProperty('glsl-shaders', '');
-        return true;
+        if (tag == 'enh') {
+          _activeEnhShaderPath = null;
+        } else {
+          _activeRawShaderPath = null;
+        }
+        _deleteShaderFileBestEffort(prevPath);
+      } else {
+        final dir = Directory(p.join(widget.controller.workRootDir, 'shaders'));
+        dir.createSync(recursive: true);
+        // libmpv caches user GLSL shaders in memory by file path; every update MUST use a unique filename.
+        final seq = ++_shaderSeq;
+        final file = File(p.join(dir.path, 'live_isp_${tag}_$seq.glsl'));
+        file.writeAsStringSync(glslSource, flush: true);
+        final mpvPath = file.path.replaceAll('\\', '/');
+        await platform.command(['change-list', 'glsl-shaders', 'set', mpvPath]);
+        if (tag == 'enh') {
+          _activeEnhShaderPath = file.path;
+        } else {
+          _activeRawShaderPath = file.path;
+        }
+        if (prevPath != file.path) {
+          _deleteShaderFileBestEffort(prevPath);
+        }
       }
-      final dir = Directory(p.join(widget.controller.workRootDir, 'shaders'));
-      dir.createSync(recursive: true);
-      final slot = _shaderSlot++ & 1;
-      final file = File(p.join(dir.path, 'live_isp_${tag}_$slot.glsl'));
-      file.writeAsStringSync(glslSource, flush: true);
-      final mpvPath = file.path.replaceAll('\\', '/');
-      await platform.command(['change-list', 'glsl-shaders', 'set', mpvPath]);
       return true;
     } catch (e) {
       stderr.writeln('media_kit live Micro-ISP shader failed ($tag): $e');
@@ -456,6 +585,8 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
     if (!_reopenInFlight) {
       _disposePlayersNow();
     }
+    _deleteShaderFileBestEffort(_activeRawShaderPath);
+    _deleteShaderFileBestEffort(_activeEnhShaderPath);
     super.dispose();
   }
 
@@ -469,6 +600,10 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
       _rawPlayer!.pause(),
       if (_enhPlayer != null) _enhPlayer!.pause(),
     ]);
+    // Snap B slave to A (original raw master) on pause so live A/B wipe frames align cleanly.
+    if (widget.controller.canLiveAbGradeVideo && _rawPos > Duration.zero) {
+      await _enhPlayer?.seek(_rawPos);
+    }
   }
 
   Future<void> _playAll() async {
@@ -500,11 +635,6 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
     } else {
       await _playAll();
     }
-  }
-
-  Future<void> _enterFrameTuningPreview() async {
-    await _pauseAll();
-    await widget.controller.refreshPausedFramePreview(switchToFrameCompare: true);
   }
 
   void _seekSharedProgress(double norm01) {
@@ -540,12 +670,19 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
       c.setDisplayMode(ViewportDisplayMode.videoPlayer);
     }
 
-    // Reuse libmpv native frame-step commands for single-stream playback.
-    if (!_isDualActive && _rawPlayer?.platform is NativePlayer) {
-      final native = _rawPlayer!.platform! as NativePlayer;
+    // Reuse libmpv native frame-step commands for single-stream or same-source live A/B playback.
+    if ((!_isDualActive || c.canLiveAbGradeVideo) && _rawPlayer?.platform is NativePlayer) {
+      final rawNative = _rawPlayer!.platform! as NativePlayer;
+      final enhNative = c.canLiveAbGradeVideo && _enhPlayer?.platform is NativePlayer
+          ? _enhPlayer!.platform! as NativePlayer
+          : null;
+      final stepCmd = deltaFrames > 0 ? 'frame-step' : 'frame-back-step';
       try {
-        await _rawPlayer!.pause();
-        await native.command([deltaFrames > 0 ? 'frame-step' : 'frame-back-step']);
+        await _pauseAll();
+        await Future.wait([
+          rawNative.command([stepCmd]),
+          if (enhNative != null) enhNative.command([stepCmd]),
+        ]);
         return;
       } catch (_) {
         // Fallback to timestamp seek below if mpv rejects frame stepping.
@@ -722,7 +859,7 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
   }
 
   int get _masterDurationMs {
-    if (_isDualActive && _enhDur.inMilliseconds > 0) return _enhDur.inMilliseconds;
+    if (_useEnhAsMaster && _enhDur.inMilliseconds > 0) return _enhDur.inMilliseconds;
     if (_rawDur.inMilliseconds > 0) return _rawDur.inMilliseconds;
     final seq = widget.controller.activeSequencePreview;
     if (seq != null && seq.durationSec > 0.0) return (seq.durationSec * 1000).round();
@@ -732,7 +869,7 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
 
   int get _masterPositionMs {
     if (_rawPlayer == null) return (widget.controller.playbackPositionSec * 1000).round();
-    final raw = _isDualActive ? _enhPos.inMilliseconds : _rawPos.inMilliseconds;
+    final raw = _useEnhAsMaster ? _enhPos.inMilliseconds : _rawPos.inMilliseconds;
     final maxMs = _masterDurationMs;
     return raw.clamp(0, maxMs > 0 ? maxMs : 3600000);
   }
@@ -751,7 +888,8 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
 
     final rawVideo = c.originalPlayableVideoPath;
     final canPlayVideo = rawVideo.isNotEmpty || c.hasEnhancedVideoOutput;
-    final dualVideoReady = c.canDualCompareVideos;
+    final dualVideoReady = c.hasVideoAbCompare;
+    final isRenderedDual = c.canDualCompareVideos;
 
     var mode = c.displayMode;
     if (mode == ViewportDisplayMode.videoPlayer && !canPlayVideo) {
@@ -792,32 +930,37 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                         children: [
                           if (canPlayVideo && dualVideoReady) ...[
                             SegmentedButton<VideoCompareLayout>(
+                              key: const Key('video_ab_compare_switcher'),
                               showSelectedIcon: false,
                               segments: [
+                                ButtonSegment(
+                                  value: VideoCompareLayout.splitWipe,
+                                  label: Text(
+                                    compactBar
+                                        ? (zh ? 'A/B分割' : 'Wipe')
+                                        : (zh ? 'A/B 滑动分割' : 'A/B Split-Wipe'),
+                                    style: const TextStyle(fontSize: UiTokens.fsXs),
+                                  ),
+                                ),
                                 ButtonSegment(
                                   value: VideoCompareLayout.sideBySide,
                                   label: Text(
                                     compactSegments
                                         ? (zh ? '并排' : '2-Up')
-                                        : (zh ? '双视频并排同步' : 'Side-by-Side Sync'),
-                                    style: const TextStyle(fontSize: UiTokens.fsXs),
-                                  ),
-                                ),
-                                ButtonSegment(
-                                  value: VideoCompareLayout.splitWipe,
-                                  label: Text(
-                                    compactBar
-                                        ? (zh ? '分割' : 'Wipe')
-                                        : (zh ? '滑动分割同步' : 'Split-Wipe Sync'),
+                                        : (zh ? '双屏并排' : 'Side-by-Side'),
                                     style: const TextStyle(fontSize: UiTokens.fsXs),
                                   ),
                                 ),
                                 ButtonSegment(
                                   value: VideoCompareLayout.singleEnhanced,
                                   label: Text(
-                                    compactBar
-                                        ? (zh ? '成片' : 'Result')
-                                        : (zh ? '仅播成片' : 'Result Only'),
+                                    isRenderedDual
+                                        ? (compactBar
+                                            ? (zh ? '成片' : 'Result')
+                                            : (zh ? '仅播成片' : 'Result Only'))
+                                        : (compactBar
+                                            ? (zh ? '调色' : 'Graded')
+                                            : (zh ? '仅播调色' : 'Graded Only')),
                                     style: const TextStyle(fontSize: UiTokens.fsXs),
                                   ),
                                 ),
@@ -862,6 +1005,7 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                                           : (zh ? '单帧 Micro-ISP 对比' : 'Single-Frame A/B')));
                               final accent = seq != null;
                               return Container(
+                                key: const Key('viewport_live_status_badge'),
                                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                                 decoration: BoxDecoration(
                                   color: accent ? UiTokens.bgAccentSubtle : UiTokens.bgElevated,
@@ -880,33 +1024,21 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                             }),
                             const SizedBox(width: 8),
                           ],
-                          if (canPlayVideo)
-                            mode == ViewportDisplayMode.splitCompare
-                                ? FilledButton.tonalIcon(
-                                    key: const Key('btn_return_video'),
-                                    onPressed: () {
-                                      c.setDisplayMode(ViewportDisplayMode.videoPlayer);
-                                      _playAll();
-                                    },
-                                    icon: const Icon(Icons.play_circle_outline, size: 15),
-                                    label: Text(
-                                      compactBar
-                                          ? (zh ? '回视频' : 'Video')
-                                          : (zh ? '返回视频播放' : 'Back to Video'),
-                                      style: const TextStyle(fontSize: UiTokens.fsXs),
-                                    ),
-                                  )
-                                : OutlinedButton.icon(
-                                    key: const Key('btn_frame_ab_preview'),
-                                    onPressed: _enterFrameTuningPreview,
-                                    icon: const Icon(Icons.tune, size: 14),
-                                    label: Text(
-                                      compactBar
-                                          ? (zh ? '调色 A/B' : 'A/B')
-                                          : (zh ? '当前帧调色 A/B 预览' : 'Frame Grading A/B'),
-                                      style: const TextStyle(fontSize: UiTokens.fsXs),
-                                    ),
-                                  ),
+                          if (canPlayVideo && mode == ViewportDisplayMode.splitCompare)
+                            FilledButton.tonalIcon(
+                              key: const Key('btn_return_video'),
+                              onPressed: () {
+                                c.setDisplayMode(ViewportDisplayMode.videoPlayer);
+                                _playAll();
+                              },
+                              icon: const Icon(Icons.play_circle_outline, size: 15),
+                              label: Text(
+                                compactBar
+                                    ? (zh ? '回视频' : 'Video')
+                                    : (zh ? '返回视频播放' : 'Back to Video'),
+                                style: const TextStyle(fontSize: UiTokens.fsXs),
+                              ),
+                            ),
                         ],
                       ),
                       const SizedBox(width: 8),
@@ -1136,15 +1268,22 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
       }
 
       final label = dualVideoReady
-          ? (zh
-              ? '双视频共享进度条同步对比就绪 (${c.videoCompareLayout.name})'
-              : 'Dual-video synchronized comparison ready (${c.videoCompareLayout.name})')
+          ? (c.canDualCompareVideos
+              ? (zh
+                  ? '双视频共享进度条同步对比就绪 (${c.videoCompareLayout.name})'
+                  : 'Dual-video synchronized comparison ready (${c.videoCompareLayout.name})')
+              : (zh
+                  ? 'A/B 实时调色同步播放 (${c.videoCompareLayout.name})：${p.basename(c.originalPlayableVideoPath)}'
+                  : 'Live A/B grading playback (${c.videoCompareLayout.name}): ${p.basename(c.originalPlayableVideoPath)}'))
           : (zh
               ? '视频源已就绪：${p.basename(c.originalPlayableVideoPath)}'
               : 'Video ready: ${p.basename(c.originalPlayableVideoPath)}');
-      final testMatrix =
-          (dualVideoReady ? c.liveEnhancedVideoDeltaMatrix : c.liveRawVideoColorMatrix) ??
-              kIdentityColorMatrix;
+      final testMatrix = (dualVideoReady
+              ? (c.videoCompareLayout == VideoCompareLayout.singleOriginal
+                  ? null
+                  : c.activeEnhPlayerColorMatrix)
+              : c.liveRawVideoColorMatrix) ??
+          kIdentityColorMatrix;
       return wrapVideoZoom(Stack(
         fit: StackFit.expand,
         children: [
@@ -1254,11 +1393,42 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
       );
     }
 
-    final rawMatrix =
-        (!dualVideoReady && !_rawShaderApplied ? c.liveRawVideoColorMatrix : null) ??
-            kIdentityColorMatrix;
-    final enhMatrix =
-        (!_enhShaderApplied ? c.liveEnhancedVideoDeltaMatrix : null) ?? kIdentityColorMatrix;
+    final rawMatrix = (!dualVideoReady
+            ? (!_rawShaderApplied
+                ? c.liveRawVideoColorMatrix
+                : (_committedRawIspParams != null
+                    ? buildLiveVideoColorMatrix(
+                        enableIsp: c.stage3aEnableIsp,
+                        params: c.ispParams,
+                        diagnostics: c.triage?.diagnostics,
+                        renderedEnableIsp: _committedRawEnableIsp,
+                        renderedParams: _committedRawIspParams,
+                      )
+                    : null))
+            : null) ??
+        kIdentityColorMatrix;
+    final enhMatrix = (!_enhShaderApplied
+            ? c.activeEnhPlayerColorMatrix
+            : (_committedEnhIspParams != null
+                ? buildLiveVideoColorMatrix(
+                    enableIsp: c.stage3aEnableIsp,
+                    params: c.ispParams,
+                    diagnostics: c.triage?.diagnostics,
+                    renderedEnableIsp: _committedEnhEnableIsp,
+                    renderedParams: _committedEnhIspParams,
+                  )
+                : null)) ??
+        kIdentityColorMatrix;
+    final isRenderedDual = c.canDualCompareVideos;
+    final bSingleTag = isRenderedDual
+        ? (zh ? '增强成片视频' : 'Enhanced Video')
+        : (zh ? 'Micro-ISP 实时调色' : 'Live Micro-ISP Grading');
+    final bSyncTag = isRenderedDual
+        ? (zh ? 'B · 增强成片（同步播放）' : 'B · Enhanced Result (Synced)')
+        : (zh ? 'B · Micro-ISP 实时调色（同步）' : 'B · Live Micro-ISP Grading (Synced)');
+    final bSbsTag = isRenderedDual
+        ? (zh ? 'B · 增强成片视频' : 'B · Enhanced Video')
+        : (zh ? 'B · Micro-ISP 实时调色' : 'B · Live Micro-ISP');
 
     Widget rawView({bool showLiveRoi = true}) => Stack(
           fit: StackFit.expand,
@@ -1278,7 +1448,7 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
           ],
         );
 
-    Widget enhViewWithBoxes() => Stack(
+    Widget enhViewWithBoxes({bool showBoxes = true}) => Stack(
           fit: StackFit.expand,
           children: [
             ColorFiltered(
@@ -1292,7 +1462,7 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                 pauseUponEnteringBackgroundMode: false,
               ),
             ),
-            if (activeBoxes.isNotEmpty)
+            if (showBoxes && activeBoxes.isNotEmpty)
               IgnorePointer(
                 child: CustomPaint(
                   painter: AiBoxesOverlayPainter(
@@ -1305,7 +1475,7 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                   ),
                 ),
               )
-            else if (!(c.lastOutput?.eyepieceCropped ?? false))
+            else if (showBoxes && !(c.lastOutput?.eyepieceCropped ?? false))
               rawLiveOverlay(),
           ],
         );
@@ -1323,7 +1493,7 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
             Positioned(
               right: 12,
               top: 12,
-              child: StageCornerTag(zh ? '增强成片视频' : 'Enhanced Video', accent: true),
+              child: StageCornerTag(bSingleTag, accent: true),
             ),
           ],
         );
@@ -1360,11 +1530,12 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  enhViewWithBoxes(),
+                  enhViewWithBoxes(showBoxes: isRenderedDual),
                   ClipRect(
                     clipper: LeftFractionClipper(_split),
-                    child: rawView(),
+                    child: rawView(showLiveRoi: isRenderedDual),
                   ),
+                  if (!isRenderedDual) rawLiveOverlay(),
                   Positioned(
                     left: 12,
                     top: 12,
@@ -1377,10 +1548,7 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                   Positioned(
                     right: 12,
                     top: 12,
-                    child: StageCornerTag(
-                      zh ? 'B · 增强成片（同步播放）' : 'B · Enhanced Result (Synced)',
-                      accent: true,
-                    ),
+                    child: StageCornerTag(bSyncTag, accent: true),
                   ),
                   Positioned(
                     left: dividerX - 1,
@@ -1437,10 +1605,7 @@ class _ComparisonViewerState extends State<ComparisonViewer> {
                   Positioned(
                     left: 12,
                     top: 12,
-                    child: StageCornerTag(
-                      zh ? 'B · 增强成片视频' : 'B · Enhanced Video',
-                      accent: true,
-                    ),
+                    child: StageCornerTag(bSbsTag, accent: true),
                   ),
                 ],
               ),

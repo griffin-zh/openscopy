@@ -201,9 +201,17 @@ final class OsIspParams extends Struct {
   @Float()
   external double wbTint;
   @Float()
-  external double ldciStrength;
+  external double contrast;
   @Float()
-  external double textureStrength;
+  external double highlights;
+  @Float()
+  external double shadows;
+  @Float()
+  external double whites;
+  @Float()
+  external double blacks;
+  @Float()
+  external double clarity;
   @Int32()
   external int enablePseudoPhase;
   @Float()
@@ -211,7 +219,9 @@ final class OsIspParams extends Struct {
   @Float()
   external double chromaDenoiseStrength;
   @Float()
-  external double saturationGain;
+  external double vibrance;
+  @Float()
+  external double saturation;
   @Int32()
   external int enableDarkfieldBlackFloor;
   @Float()

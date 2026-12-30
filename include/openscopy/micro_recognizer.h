@@ -14,7 +14,7 @@
 
 #include "openscopy/infer_session.h"
 #include "openscopy/model_package.h"
-#include "openscopy/simple_isp.h"
+#include "openscopy/micro_isp.h"
 
 namespace openscopy {
 

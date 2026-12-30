@@ -16,8 +16,8 @@ find_package(OpenCV REQUIRED COMPONENTS core imgproc imgcodecs videoio video)
 add_library(openscopy_core STATIC
     src/frame_source.cpp
     src/gpu_accelerator.cpp
+    src/isp_color_tone.cpp
     src/micro_isp.cpp
-    src/simple_isp.cpp
     src/focus_stacker.cpp
     src/live_stabilizer.cpp
     src/timelapse_engine.cpp
@@ -26,6 +26,9 @@ add_library(openscopy_core STATIC
     src/model_package.cpp
     src/micro_recognizer.cpp
     src/media_advisor.cpp
+    third_party/dng_gtm/gtm_auto_tune.cpp
+    third_party/dng_gtm/gtm_base_function.cpp
+    third_party/dng_gtm/gtm_brightness.cpp
 )
 
 add_library(openscopy_c_api SHARED
@@ -41,6 +44,9 @@ endif()
 
 target_include_directories(openscopy_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+target_include_directories(openscopy_core PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/dng_gtm
 )
 
 target_link_libraries(openscopy_core PUBLIC

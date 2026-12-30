@@ -391,6 +391,11 @@ class MediaDiagnostics {
     this.g3aAwbB = 1.0,
     this.g3aAwbG = 1.0,
     this.g3aAwbR = 1.0,
+    this.gtmP98 = 0.50,
+    this.gtmMean = 0.25,
+    this.gtmP95Pre = 0.50,
+    this.gtmShadow10 = 0.05,
+    this.gtmStdev = 0.15,
     required this.colorCastStrength,
     required this.vignetteDrop,
     required this.flickerDl,
@@ -416,6 +421,11 @@ class MediaDiagnostics {
   final double g3aAwbB;
   final double g3aAwbG;
   final double g3aAwbR;
+  final double gtmP98;
+  final double gtmMean;
+  final double gtmP95Pre;
+  final double gtmShadow10;
+  final double gtmStdev;
   final double colorCastStrength;
   final double vignetteDrop;
   final double flickerDl;
@@ -451,6 +461,11 @@ class MediaDiagnostics {
       g3aAwbB: awb.isNotEmpty ? (awb[0] as num).toDouble() : 1.0,
       g3aAwbG: awb.length > 1 ? (awb[1] as num).toDouble() : 1.0,
       g3aAwbR: awb.length > 2 ? (awb[2] as num).toDouble() : 1.0,
+      gtmP98: (j['gtm_p98'] as num?)?.toDouble() ?? 0.50,
+      gtmMean: (j['gtm_mean'] as num?)?.toDouble() ?? 0.25,
+      gtmP95Pre: (j['gtm_p95_pre'] as num?)?.toDouble() ?? 0.50,
+      gtmShadow10: (j['gtm_shadow10'] as num?)?.toDouble() ?? 0.05,
+      gtmStdev: (j['gtm_stdev'] as num?)?.toDouble() ?? 0.15,
       colorCastStrength: (j['color_cast_strength'] as num?)?.toDouble() ?? 0.0,
       vignetteDrop: (j['vignette_drop'] as num?)?.toDouble() ?? 0.0,
       flickerDl: (j['flicker_dl'] as num?)?.toDouble() ?? 0.0,

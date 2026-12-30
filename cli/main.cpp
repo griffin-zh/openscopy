@@ -22,7 +22,6 @@
 #include "openscopy/micro_recognizer.h"
 #include "openscopy/openscopy_c_api.h"
 #include "openscopy/scale_bar.h"
-#include "openscopy/simple_isp.h"
 #include "openscopy/timelapse_engine.h"
 
 namespace {
@@ -334,7 +333,7 @@ int CmdEnhance(int argc, char** argv) {
   const std::string preset_str = GetArg(argc, argv, "--preset");
   const std::string dump_stages_dir = GetArg(argc, argv, "--dump-stages");
   const int dump_frame_idx = std::stoi(GetArg(argc, argv, "--dump-frame", "15"));
-  const bool use_simple_isp = !preset_str.empty() || !dump_stages_dir.empty();
+  const bool use_preset_isp = !preset_str.empty() || !dump_stages_dir.empty();
 
   openscopy::MicroIsp isp;
   openscopy::IspConfig isp_cfg;
@@ -343,32 +342,41 @@ int CmdEnhance(int argc, char** argv) {
   isp_cfg.enable_darkfield_denoise = HasFlag(argc, argv, "--darkfield");
   isp_cfg.enable_focus_peaking = HasFlag(argc, argv, "--peaking");
 
-  openscopy::SimpleMicroIsp simple_isp;
-  openscopy::SimpleIspConfig simple_cfg = openscopy::SimpleIspConfig::FromPreset(
+  openscopy::MicroIspConfig micro_cfg = openscopy::MicroIspConfig::FromPreset(
       preset_str.empty() ? openscopy::IspPreset::kBrightfieldClean
-                         : openscopy::SimpleIspConfig::ParsePreset(preset_str));
-  if (use_simple_isp) {
-    if (HasFlag(argc, argv, "--no-dpc")) simple_cfg.enable_dpc = false;
-    if (HasFlag(argc, argv, "--no-lsc")) simple_cfg.enable_lsc = false;
-    if (HasFlag(argc, argv, "--no-cac")) simple_cfg.enable_cac = false;
-    if (HasFlag(argc, argv, "--no-ae")) simple_cfg.enable_ae = false;
-    if (HasFlag(argc, argv, "--no-awb")) simple_cfg.enable_awb = false;
-    if (HasFlag(argc, argv, "--no-texture")) simple_cfg.enable_contrast_texture = false;
-    if (HasFlag(argc, argv, "--no-chroma")) simple_cfg.enable_chroma_enhance = false;
-    if (HasFlag(argc, argv, "--no-global-3a")) simple_cfg.global_3a_lock = false;
-    if (HasFlag(argc, argv, "--peaking")) simple_cfg.enable_focus_peaking = true;
+                         : openscopy::MicroIspConfig::ParsePreset(preset_str));
+  if (use_preset_isp) {
+    if (HasFlag(argc, argv, "--no-dpc")) micro_cfg.enable_dpc = false;
+    if (HasFlag(argc, argv, "--no-lsc")) micro_cfg.enable_lsc = false;
+    if (HasFlag(argc, argv, "--no-cac")) micro_cfg.enable_cac = false;
+    if (HasFlag(argc, argv, "--no-ae")) micro_cfg.enable_ae = false;
+    if (HasFlag(argc, argv, "--no-awb")) micro_cfg.enable_awb = false;
+    if (HasFlag(argc, argv, "--no-texture")) {
+      micro_cfg.highlights = 0.0f;
+      micro_cfg.shadows = 0.0f;
+      micro_cfg.clarity = 0.0f;
+      micro_cfg.luma_denoise_strength = 0.0f;
+      micro_cfg.enable_pseudo_phase = false;
+    }
+    if (HasFlag(argc, argv, "--no-chroma")) {
+      micro_cfg.vibrance = 0.0f;
+      micro_cfg.saturation = 0.0f;
+      micro_cfg.chroma_denoise_strength = 0.0f;
+      micro_cfg.enable_darkfield_black_floor = false;
+    }
+    if (HasFlag(argc, argv, "--no-global-3a")) micro_cfg.global_3a_lock = false;
+    if (HasFlag(argc, argv, "--peaking")) micro_cfg.enable_focus_peaking = true;
   }
 
   const std::string flat_ref = GetArg(argc, argv, "--flat-ref");
   if (!flat_ref.empty()) {
     cv::Mat ref = cv::imread(flat_ref, cv::IMREAD_COLOR);
     std::string err;
-    if (ref.empty() || !isp.SetFlatFieldReference(ref, &err) ||
-        (use_simple_isp && !simple_isp.SetFlatFieldReference(ref, &err))) {
+    if (ref.empty() || !isp.SetFlatFieldReference(ref, &err)) {
       std::cerr << "Invalid flat reference: " << err << "\n";
       return 1;
     }
-    if (use_simple_isp) simple_cfg.enable_lsc = true;
+    if (use_preset_isp) micro_cfg.enable_lsc = true;
   }
 
   const bool auto_crop = HasFlag(argc, argv, "--auto-crop");
@@ -387,10 +395,10 @@ int CmdEnhance(int argc, char** argv) {
     probe_src.Close();
   }
 
-  if (use_simple_isp && simple_cfg.global_3a_lock) {
-    const auto g3a = openscopy::SimpleMicroIsp::EstimateGlobal3A(
-        input, simple_cfg, 28, crop.valid ? crop.roi : cv::Rect{});
-    simple_isp.SetGlobal3A(g3a);
+  if (use_preset_isp && micro_cfg.global_3a_lock) {
+    const auto g3a = openscopy::MicroIsp::EstimateGlobal3A(
+        input, micro_cfg, 28, crop.valid ? crop.roi : cv::Rect{});
+    isp.SetGlobal3A(g3a);
   }
 
   openscopy::CalibrationProfile cal;
@@ -424,8 +432,8 @@ int CmdEnhance(int argc, char** argv) {
     if (crop.valid) frame = openscopy::MicroIsp::CropFrame(frame, crop);
     const cv::Mat pre_isp = frame;
 
-    if (use_simple_isp) {
-      openscopy::SimpleIspConfig fcfg = simple_cfg;
+    if (use_preset_isp) {
+      openscopy::MicroIspConfig fcfg = micro_cfg;
       const bool dump_now =
           !dump_stages_dir.empty() && !dumped_stages &&
           processed >= std::min(dump_frame_idx, std::max(0, max_frames > 0 ? max_frames - 1 : dump_frame_idx));
@@ -434,7 +442,7 @@ int CmdEnhance(int argc, char** argv) {
         dumped_stages = true;
       }
       openscopy::IspRunReport rep;
-      frame = simple_isp.ProcessFrame(frame, fcfg, &rep);
+      frame = isp.ProcessFrame(frame, fcfg, &rep);
       if (stage_sum_ms.empty()) {
         stage_sum_ms.assign(rep.stage_timings.size(), 0.0);
         for (const auto& st : rep.stage_timings) stage_names.push_back(st.name);
@@ -458,7 +466,7 @@ int CmdEnhance(int argc, char** argv) {
 
     const double dt =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    if (!(use_simple_isp && !dump_stages_dir.empty() && processed == dump_frame_idx)) {
+    if (!(use_preset_isp && !dump_stages_dir.empty() && processed == dump_frame_idx)) {
       proc_ms.push_back(dt);
     }
 
@@ -474,7 +482,7 @@ int CmdEnhance(int argc, char** argv) {
         (max_frames > 0) ? std::min(dump_frame_idx, max_frames - 1) : dump_frame_idx;
     if (!preview.empty() && !preview_saved && processed >= preview_target) {
       const std::string rlabel =
-          use_simple_isp ? ("SimpleISP (" + (preset_str.empty() ? "brightfield" : preset_str) + ")")
+          use_preset_isp ? ("MicroISP (" + (preset_str.empty() ? "brightfield" : preset_str) + ")")
                          : "Enhanced Frame";
       cv::imwrite(preview, MakeSideBySide(crop.valid ? pre_isp : raw_orig, frame, "Original Frame", rlabel));
       preview_saved = true;
@@ -486,7 +494,7 @@ int CmdEnhance(int argc, char** argv) {
 
   double sum_ms = 0.0;
   for (double v : proc_ms) sum_ms += v;
-  std::cout << "Enhance Complete (" << (use_simple_isp ? ("SimpleISP:" + (preset_str.empty() ? "brightfield" : preset_str)) : "Legacy") << "):\n"
+  std::cout << "Enhance Complete (" << (use_preset_isp ? ("MicroISP:" + (preset_str.empty() ? "brightfield" : preset_str)) : "Legacy") << "):\n"
             << "  Frames processed : " << processed << "\n"
             << "  Eyepiece crop    : " << (crop.valid ? "YES" : "NO") << "\n"
             << "  Frame time P50   : " << std::fixed << std::setprecision(2)
@@ -494,8 +502,8 @@ int CmdEnhance(int argc, char** argv) {
             << "  Frame time P95   : " << Percentile(proc_ms, 0.95) << " ms\n"
             << "  Compute FPS      : " << (sum_ms > 0.0 ? (proc_ms.size() * 1000.0 / sum_ms) : 0.0)
             << " fps\n";
-  if (use_simple_isp) {
-    const auto& g3a = simple_isp.GetGlobal3A();
+  if (use_preset_isp) {
+    const auto& g3a = isp.GetGlobal3A();
     if (g3a.valid) {
       std::cout << "  Global 3A        : darkfield=" << (g3a.is_darkfield ? "YES" : "NO")
                 << " ae=" << std::setprecision(2) << g3a.ae_gain
@@ -649,8 +657,8 @@ int CmdRecognize(int argc, char** argv) {
     cv::VideoWriter writer(mp4, cv::VideoWriter::fourcc('m', 'p', '4', 'v'), fps,
                            cv::Size(meta.width, meta.height));
 
-    openscopy::SimpleMicroIsp isp;
-    const auto isp_cfg = openscopy::SimpleIspConfig::FromPreset(openscopy::IspPreset::kBrightfieldClean);
+    openscopy::MicroIsp isp;
+    const auto isp_cfg = openscopy::MicroIspConfig::FromPreset(openscopy::IspPreset::kBrightfieldClean);
     openscopy::LiveRecognizeWorker worker;
     worker.Start(pipe, opts.um_per_pixel);
 
@@ -776,7 +784,7 @@ int CmdPipeline(int argc, char** argv) {
       else if (rep.pipeline_plan.recon_mode == "timelapse") opt.recon_mode = 3;
       opt.stack_fusion_mode = rep.pipeline_plan.stack_fusion_mode;
       opt.isp_preset = static_cast<int32_t>(
-          openscopy::SimpleIspConfig::ParsePreset(rep.pipeline_plan.isp_preset));
+          openscopy::MicroIspConfig::ParsePreset(rep.pipeline_plan.isp_preset));
       opt.enable_ai_recognize = rep.pipeline_plan.enable_ai_recognize ? 1 : 0;
     }
   }
@@ -790,7 +798,7 @@ int CmdPipeline(int argc, char** argv) {
 
   const std::string preset = GetArg(argc, argv, "--preset");
   if (!preset.empty()) {
-    opt.isp_preset = static_cast<int32_t>(openscopy::SimpleIspConfig::ParsePreset(preset));
+    opt.isp_preset = static_cast<int32_t>(openscopy::MicroIspConfig::ParsePreset(preset));
   }
 
   // Optional Camera-Raw fine-grained Micro-ISP parameter overrides.
@@ -799,24 +807,34 @@ int CmdPipeline(int argc, char** argv) {
   const std::string ev_s = GetArg(argc, argv, "--exposure-ev");
   const std::string temp_s = GetArg(argc, argv, "--wb-temp");
   const std::string tint_s = GetArg(argc, argv, "--wb-tint");
-  const std::string ldci_s = GetArg(argc, argv, "--contrast");
-  const std::string tex_s = GetArg(argc, argv, "--texture");
+  const std::string contrast_s = GetArg(argc, argv, "--contrast");
+  const std::string highlights_s = GetArg(argc, argv, "--highlights");
+  const std::string shadows_s = GetArg(argc, argv, "--shadows");
+  const std::string whites_s = GetArg(argc, argv, "--whites");
+  const std::string blacks_s = GetArg(argc, argv, "--blacks");
+  const std::string clarity_s = GetArg(argc, argv, "--clarity", GetArg(argc, argv, "--texture"));
   const std::string lnr_s = GetArg(argc, argv, "--luma-nr");
   const std::string cnr_s = GetArg(argc, argv, "--chroma-nr");
+  const std::string vib_s = GetArg(argc, argv, "--vibrance");
   const std::string sat_s = GetArg(argc, argv, "--saturation");
   const std::string bf_s = GetArg(argc, argv, "--black-floor");
   const bool has_custom_isp =
       !lsc_s.empty() || !cac_s.empty() || !ev_s.empty() || !temp_s.empty() || !tint_s.empty() ||
-      !ldci_s.empty() || !tex_s.empty() || !lnr_s.empty() || !cnr_s.empty() || !sat_s.empty() ||
-      !bf_s.empty() || HasFlag(argc, argv, "--pseudo-phase") || HasFlag(argc, argv, "--no-dpc") ||
+      !contrast_s.empty() || !highlights_s.empty() || !shadows_s.empty() || !whites_s.empty() ||
+      !blacks_s.empty() || !clarity_s.empty() || !lnr_s.empty() || !cnr_s.empty() ||
+      !vib_s.empty() || !sat_s.empty() || !bf_s.empty() ||
+      HasFlag(argc, argv, "--pseudo-phase") || HasFlag(argc, argv, "--no-dpc") ||
       HasFlag(argc, argv, "--no-ae") || HasFlag(argc, argv, "--no-awb") ||
-      HasFlag(argc, argv, "--no-global-3a");
+      HasFlag(argc, argv, "--no-global-3a") || HasFlag(argc, argv, "--neutral-isp");
   if (has_custom_isp) {
-    const auto base = openscopy::SimpleIspConfig::FromPreset(
-        static_cast<openscopy::IspPreset>(std::clamp(opt.isp_preset > 0 ? opt.isp_preset : 1, 1, 5)));
+    const int32_t base_preset_id = HasFlag(argc, argv, "--neutral-isp")
+                                       ? 0
+                                       : std::clamp(opt.isp_preset > 0 ? opt.isp_preset : 1, 1, 5);
+    const auto base = openscopy::MicroIspConfig::FromPreset(
+        static_cast<openscopy::IspPreset>(base_preset_id));
     os_isp_params_t& ip = opt.isp_params;
     ip.use_custom_params = 1;
-    ip.preset = opt.isp_preset;
+    ip.preset = base_preset_id;
     ip.enable_dpc = HasFlag(argc, argv, "--no-dpc") ? 0 : (base.enable_dpc ? 1 : 0);
     ip.lsc_strength = lsc_s.empty() ? base.lsc_strength : std::stof(lsc_s);
     ip.cac_fringe_strength = cac_s.empty() ? base.cac_fringe_strength : std::stof(cac_s);
@@ -826,13 +844,18 @@ int CmdPipeline(int argc, char** argv) {
     ip.exposure_ev = ev_s.empty() ? 0.0f : std::stof(ev_s);
     ip.wb_temperature = temp_s.empty() ? 0.0f : std::stof(temp_s);
     ip.wb_tint = tint_s.empty() ? 0.0f : std::stof(tint_s);
-    ip.ldci_strength = ldci_s.empty() ? base.ldci_strength : std::stof(ldci_s);
-    ip.texture_strength = tex_s.empty() ? base.texture_strength : std::stof(tex_s);
+    ip.contrast = contrast_s.empty() ? base.contrast : std::stof(contrast_s);
+    ip.highlights = highlights_s.empty() ? base.highlights : std::stof(highlights_s);
+    ip.shadows = shadows_s.empty() ? base.shadows : std::stof(shadows_s);
+    ip.whites = whites_s.empty() ? base.whites : std::stof(whites_s);
+    ip.blacks = blacks_s.empty() ? base.blacks : std::stof(blacks_s);
+    ip.clarity = clarity_s.empty() ? base.clarity : std::stof(clarity_s);
     ip.enable_pseudo_phase =
         HasFlag(argc, argv, "--pseudo-phase") ? 1 : (base.enable_pseudo_phase ? 1 : 0);
     ip.luma_denoise_strength = lnr_s.empty() ? base.luma_denoise_strength : std::stof(lnr_s);
     ip.chroma_denoise_strength = cnr_s.empty() ? base.chroma_denoise_strength : std::stof(cnr_s);
-    ip.saturation_gain = sat_s.empty() ? base.saturation_gain : std::stof(sat_s);
+    ip.vibrance = vib_s.empty() ? base.vibrance : std::stof(vib_s);
+    ip.saturation = sat_s.empty() ? base.saturation : std::stof(sat_s);
     ip.enable_darkfield_black_floor =
         !bf_s.empty() ? 1 : (base.enable_darkfield_black_floor ? 1 : 0);
     ip.darkfield_black_floor = bf_s.empty() ? base.darkfield_black_floor : std::stof(bf_s);
@@ -906,13 +929,12 @@ int CmdBench(int argc, char** argv) {
   cfg.enable_auto_white_balance = true;
   cfg.enable_focus_peaking = HasFlag(argc, argv, "--peaking");
 
-  openscopy::SimpleMicroIsp simple_isp;
-  openscopy::SimpleIspConfig simple_cfg;
+  openscopy::MicroIspConfig micro_cfg;
   if (use_simple) {
-    simple_cfg = openscopy::SimpleIspConfig::FromPreset(
-        openscopy::SimpleIspConfig::ParsePreset(preset_str));
-    if (HasFlag(argc, argv, "--peaking")) simple_cfg.enable_focus_peaking = true;
-    simple_isp.SetGlobal3A(openscopy::SimpleMicroIsp::EstimateGlobal3A(input, simple_cfg));
+    micro_cfg = openscopy::MicroIspConfig::FromPreset(
+        openscopy::MicroIspConfig::ParsePreset(preset_str));
+    if (HasFlag(argc, argv, "--peaking")) micro_cfg.enable_focus_peaking = true;
+    isp.SetGlobal3A(openscopy::MicroIsp::EstimateGlobal3A(input, micro_cfg));
   }
   const bool stabilize = HasFlag(argc, argv, "--stabilize");
 
@@ -931,12 +953,12 @@ int CmdBench(int argc, char** argv) {
     const auto t0 = std::chrono::steady_clock::now();
     if (with_recognize && use_simple) {
       const auto obs = worker.LatestSceneObservation();
-      if (obs.valid) simple_isp.SetSceneObservation(obs);
+      if (obs.valid) isp.SetSceneObservation(obs);
     }
     cv::Mat out;
     if (use_simple) {
       openscopy::IspRunReport rep;
-      out = simple_isp.ProcessFrame(pkt.bgr, simple_cfg, &rep);
+      out = isp.ProcessFrame(pkt.bgr, micro_cfg, &rep);
       if (stage_sum_ms.empty()) {
         stage_sum_ms.assign(rep.stage_timings.size(), 0.0);
         for (const auto& st : rep.stage_timings) stage_names.push_back(st.name);
@@ -972,9 +994,9 @@ int CmdBench(int argc, char** argv) {
   const double p95 = Percentile(times_ms, 0.95);
   const double fps = sum_ms > 0.0 ? (count * 1000.0 / sum_ms) : 0.0;
   std::cout << "Benchmark (" << meta.width << "x" << meta.height << ", " << count << " frames"
-            << (use_simple ? (", SimpleISP:" + preset_str) : "")
+            << (use_simple ? (", MicroISP:" + preset_str) : "")
             << (with_recognize ? ", +AsyncRecognize" : "") << "):\n"
-            << "  ISP Backend    : " << openscopy::SimpleMicroIsp::ActiveBackendName() << "\n"
+            << "  ISP Backend    : " << openscopy::MicroIsp::ActiveBackendName() << "\n"
             << "  P50 frame time : " << std::fixed << std::setprecision(2) << p50 << " ms\n"
             << "  P95 frame time : " << p95 << " ms (budget <= 16.67 ms for 60fps)\n"
             << "  Throughput     : " << fps << " fps\n"

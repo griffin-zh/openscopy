@@ -19,6 +19,11 @@ const List<Color> _kWbTintGradient = [
   Color(0xFFE879F9),
 ];
 
+String _fmtSignedInt(double v) {
+  final r = v.round();
+  return r > 0 ? '+$r' : '$r';
+}
+
 class ProPipelineNodeStrip extends StatelessWidget {
   const ProPipelineNodeStrip({super.key, required this.controller});
 
@@ -203,6 +208,7 @@ class ProPipelineNodeStrip extends StatelessWidget {
 }
 
 String _shortPresetName(int preset, bool zh) => switch (preset) {
+      0 => zh ? '原片' : 'Neutral',
       2 => zh ? '浮雕' : 'Relief',
       3 => zh ? '暗场' : 'Dark',
       4 => zh ? '莱因' : 'Rhein',
@@ -342,12 +348,18 @@ class _ProCameraRawPanelState extends State<ProCameraRawPanel> {
   final GlobalKey _keyMicroIsp = GlobalKey();
   final GlobalKey _keyAiMetrology = GlobalKey();
   int _lastScrollSeq = -1;
+  bool _opticsExpanded = false;
 
   @override
   void initState() {
     super.initState();
     _lastScrollSeq = widget.controller.proNodeScrollSeq;
     widget.controller.addListener(_onControllerChanged);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && widget.controller.activeProNode == ProPipelineNode.microIsp) {
+        _scrollToNode(ProPipelineNode.microIsp, animate: false);
+      }
+    });
   }
 
   @override
@@ -375,7 +387,7 @@ class _ProCameraRawPanelState extends State<ProCameraRawPanel> {
     WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToNode(targetNode));
   }
 
-  void _scrollToNode(ProPipelineNode node) {
+  void _scrollToNode(ProPipelineNode node, {bool animate = true}) {
     if (!mounted) return;
     final key = switch (node) {
       ProPipelineNode.cropTrim => _keyCropTrim,
@@ -387,7 +399,7 @@ class _ProCameraRawPanelState extends State<ProCameraRawPanel> {
     if (ctx == null) return;
     Scrollable.ensureVisible(
       ctx,
-      duration: const Duration(milliseconds: 220),
+      duration: animate ? const Duration(milliseconds: 220) : Duration.zero,
       curve: Curves.easeOutCubic,
       alignment: node == ProPipelineNode.aiMetrology ? 1.0 : 0.0,
     );
@@ -702,18 +714,19 @@ class _ProCameraRawPanelState extends State<ProCameraRawPanel> {
                         : Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              // Visual Optical Preset Swatch Strip
+                              // Visual Optical Preset Swatch Strip (includes 0=Neutral raw baseline)
                               Wrap(
                                 key: const Key('pro_preset_dropdown'),
                                 spacing: 6,
                                 runSpacing: 6,
                                 children: [
                                   for (final item in const [
-                                    (1, Color(0xFFE2E8F0), Icons.wb_sunny_outlined),
-                                    (2, Color(0xFF7DD3FC), Icons.blur_circular),
-                                    (3, Color(0xFF38BDF8), Icons.dark_mode_outlined),
-                                    (4, Color(0xFFF59E0B), Icons.lens_blur),
-                                    (5, Color(0xFF4ADE80), Icons.auto_fix_high),
+                                    (0, Color(0xFF94A3B8)),
+                                    (1, Color(0xFFE2E8F0)),
+                                    (2, Color(0xFF7DD3FC)),
+                                    (3, Color(0xFF38BDF8)),
+                                    (4, Color(0xFFF59E0B)),
+                                    (5, Color(0xFF4ADE80)),
                                   ])
                                     _PresetSwatchChip(
                                       label: _shortPresetName(item.$1, zh),
@@ -727,94 +740,29 @@ class _ProCameraRawPanelState extends State<ProCameraRawPanel> {
                                 ],
                               ),
                               const SizedBox(height: 10),
-                              Wrap(
-                                spacing: 6,
-                                runSpacing: 6,
-                                children: [
-                                  FilterChip(
-                                    selected: p.enableDpc,
-                                    label: Text(
-                                      zh ? '去坏点' : 'DPC',
-                                      style: const TextStyle(fontSize: UiTokens.fsXs),
-                                    ),
-                                    visualDensity: VisualDensity.compact,
-                                    onSelected: (v) => c.updateCameraRawParams(
-                                      p.copyWith(enableDpc: v),
-                                      switchToFrameCompare: liveColorSwitchToFrame,
-                                    ),
-                                  ),
-                                  FilterChip(
-                                    selected: p.enableAwb,
-                                    label: Text(
-                                      zh ? '锁白平衡' : 'AWB Lock',
-                                      style: const TextStyle(fontSize: UiTokens.fsXs),
-                                    ),
-                                    visualDensity: VisualDensity.compact,
-                                    onSelected: (v) => c.updateCameraRawParams(
-                                      p.copyWith(enableAwb: v, global3aLock: true),
-                                      switchToFrameCompare: liveColorSwitchToFrame,
-                                    ),
-                                  ),
-                                  FilterChip(
-                                    selected: p.enablePseudoPhase,
-                                    label: Text(
-                                      zh ? '浮雕' : 'Relief',
-                                      style: const TextStyle(fontSize: UiTokens.fsXs),
-                                    ),
-                                    visualDensity: VisualDensity.compact,
-                                    onSelected: (v) => c.updateCameraRawParams(
-                                      p.copyWith(enablePseudoPhase: v),
-                                      switchToFrameCompare: liveColorSwitchToFrame,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 10),
 
-                              _GroupHeader(Icons.blur_on, zh ? '光学' : 'Optics'),
-                              CompactParamSlider(
-                                sliderKey: const Key('slider_lsc'),
-                                label: zh ? '平场' : 'Vignette',
-                                valueText: '${(p.lscStrength * 100).round()}%',
-                                value: p.lscStrength,
-                                min: 0.0,
-                                max: 1.0,
-                                onDoubleTapReset: () => c.updateCameraRawParams(
-                                  p.copyWith(lscStrength: defaults.lscStrength),
-                                  switchToFrameCompare: liveColorSwitchToFrame,
-                                ),
-                                onChanged: (v) => c.updateCameraRawParams(
-                                  p.copyWith(lscStrength: v),
-                                  switchToFrameCompare: liveColorSwitchToFrame,
+                              // 1. Brightness & Tone (亮色 · 光影) — primary grading controls first
+                              _GroupHeader(
+                                Icons.wb_twilight,
+                                zh ? '亮色 · 光影' : 'Light & Tone',
+                                trailing: _InlineTogglePill(
+                                  key: const Key('chip_isp_ae'),
+                                  label: zh ? '自动曝光' : 'Auto AE',
+                                  selected: p.enableAe,
+                                  onTap: () => c.updateCameraRawParams(
+                                    p.copyWith(enableAe: !p.enableAe, global3aLock: true),
+                                    switchToFrameCompare: liveColorSwitchToFrame,
+                                  ),
                                 ),
                               ),
-                              CompactParamSlider(
-                                sliderKey: const Key('slider_cac'),
-                                label: zh ? '去色差' : 'Defringe',
-                                valueText: '${(p.cacFringeStrength * 100).round()}%',
-                                value: p.cacFringeStrength,
-                                min: 0.0,
-                                max: 1.0,
-                                onDoubleTapReset: () => c.updateCameraRawParams(
-                                  p.copyWith(cacFringeStrength: defaults.cacFringeStrength),
-                                  switchToFrameCompare: liveColorSwitchToFrame,
-                                ),
-                                onChanged: (v) => c.updateCameraRawParams(
-                                  p.copyWith(cacFringeStrength: v),
-                                  switchToFrameCompare: liveColorSwitchToFrame,
-                                ),
-                              ),
-                              const SizedBox(height: 6),
-
-                              _GroupHeader(Icons.wb_twilight, zh ? '光影' : 'Light & WB'),
                               CompactParamSlider(
                                 sliderKey: const Key('slider_exposure_ev'),
                                 label: zh ? '曝光' : 'Exposure',
                                 valueText:
                                     '${p.exposureEv >= 0 ? "+" : ""}${p.exposureEv.toStringAsFixed(2)} EV',
                                 value: p.exposureEv,
-                                min: -1.5,
-                                max: 1.5,
+                                min: -2.0,
+                                max: 2.0,
                                 onDoubleTapReset: () => c.updateCameraRawParams(
                                   p.copyWith(exposureEv: 0.0),
                                   switchToFrameCompare: liveColorSwitchToFrame,
@@ -825,10 +773,105 @@ class _ProCameraRawPanelState extends State<ProCameraRawPanel> {
                                 ),
                               ),
                               CompactParamSlider(
+                                sliderKey: const Key('slider_contrast'),
+                                label: zh ? '对比度' : 'Contrast',
+                                valueText: _fmtSignedInt(p.contrast),
+                                value: p.contrast,
+                                min: -100.0,
+                                max: 100.0,
+                                onDoubleTapReset: () => c.updateCameraRawParams(
+                                  p.copyWith(contrast: defaults.contrast),
+                                  switchToFrameCompare: liveColorSwitchToFrame,
+                                ),
+                                onChanged: (v) => c.updateCameraRawParams(
+                                  p.copyWith(contrast: v),
+                                  switchToFrameCompare: liveColorSwitchToFrame,
+                                ),
+                              ),
+                              CompactParamSlider(
+                                sliderKey: const Key('slider_highlights'),
+                                label: zh ? '高光' : 'Highlights',
+                                valueText: _fmtSignedInt(p.highlights),
+                                value: p.highlights,
+                                min: -100.0,
+                                max: 100.0,
+                                onDoubleTapReset: () => c.updateCameraRawParams(
+                                  p.copyWith(highlights: defaults.highlights),
+                                  switchToFrameCompare: liveColorSwitchToFrame,
+                                ),
+                                onChanged: (v) => c.updateCameraRawParams(
+                                  p.copyWith(highlights: v),
+                                  switchToFrameCompare: liveColorSwitchToFrame,
+                                ),
+                              ),
+                              CompactParamSlider(
+                                sliderKey: const Key('slider_shadows'),
+                                label: zh ? '阴影' : 'Shadows',
+                                valueText: _fmtSignedInt(p.shadows),
+                                value: p.shadows,
+                                min: -100.0,
+                                max: 100.0,
+                                onDoubleTapReset: () => c.updateCameraRawParams(
+                                  p.copyWith(shadows: defaults.shadows),
+                                  switchToFrameCompare: liveColorSwitchToFrame,
+                                ),
+                                onChanged: (v) => c.updateCameraRawParams(
+                                  p.copyWith(shadows: v),
+                                  switchToFrameCompare: liveColorSwitchToFrame,
+                                ),
+                              ),
+                              CompactParamSlider(
+                                sliderKey: const Key('slider_whites'),
+                                label: zh ? '白阶' : 'Whites',
+                                valueText: _fmtSignedInt(p.whites),
+                                value: p.whites,
+                                min: -100.0,
+                                max: 100.0,
+                                onDoubleTapReset: () => c.updateCameraRawParams(
+                                  p.copyWith(whites: defaults.whites),
+                                  switchToFrameCompare: liveColorSwitchToFrame,
+                                ),
+                                onChanged: (v) => c.updateCameraRawParams(
+                                  p.copyWith(whites: v),
+                                  switchToFrameCompare: liveColorSwitchToFrame,
+                                ),
+                              ),
+                              CompactParamSlider(
+                                sliderKey: const Key('slider_blacks'),
+                                label: zh ? '黑阶' : 'Blacks',
+                                valueText: _fmtSignedInt(p.blacks),
+                                value: p.blacks,
+                                min: -100.0,
+                                max: 100.0,
+                                onDoubleTapReset: () => c.updateCameraRawParams(
+                                  p.copyWith(blacks: defaults.blacks),
+                                  switchToFrameCompare: liveColorSwitchToFrame,
+                                ),
+                                onChanged: (v) => c.updateCameraRawParams(
+                                  p.copyWith(blacks: v),
+                                  switchToFrameCompare: liveColorSwitchToFrame,
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+
+                              // 2. Color & White Balance (亮色 · 色彩)
+                              _GroupHeader(
+                                Icons.palette_outlined,
+                                zh ? '亮色 · 色彩' : 'Color & WB',
+                                trailing: _InlineTogglePill(
+                                  key: const Key('chip_isp_awb'),
+                                  label: zh ? '自动白平衡' : 'AWB',
+                                  selected: p.enableAwb,
+                                  onTap: () => c.updateCameraRawParams(
+                                    p.copyWith(enableAwb: !p.enableAwb, global3aLock: true),
+                                    switchToFrameCompare: liveColorSwitchToFrame,
+                                  ),
+                                ),
+                              ),
+                              CompactParamSlider(
                                 sliderKey: const Key('slider_wb_temp'),
                                 label: zh ? '色温' : 'Temp',
-                                valueText:
-                                    '${p.wbTemperature > 0 ? "+" : ""}${(p.wbTemperature * 50).round()}',
+                                valueText: _fmtSignedInt(p.wbTemperature * 100),
                                 value: p.wbTemperature,
                                 min: -1.0,
                                 max: 1.0,
@@ -845,8 +888,7 @@ class _ProCameraRawPanelState extends State<ProCameraRawPanel> {
                               CompactParamSlider(
                                 sliderKey: const Key('slider_wb_tint'),
                                 label: zh ? '色调' : 'Tint',
-                                valueText:
-                                    '${p.wbTint > 0 ? "+" : ""}${(p.wbTint * 50).round()}',
+                                valueText: _fmtSignedInt(p.wbTint * 100),
                                 value: p.wbTint,
                                 min: -1.0,
                                 max: 1.0,
@@ -860,38 +902,67 @@ class _ProCameraRawPanelState extends State<ProCameraRawPanel> {
                                   switchToFrameCompare: liveColorSwitchToFrame,
                                 ),
                               ),
-                              const SizedBox(height: 6),
-
-                              _GroupHeader(Icons.grain, zh ? '细节' : 'Detail'),
                               CompactParamSlider(
-                                sliderKey: const Key('slider_contrast'),
-                                label: zh ? '对比度' : 'Contrast',
-                                valueText: '${(p.ldciStrength * 100).round()}%',
-                                value: p.ldciStrength,
-                                min: 0.0,
-                                max: 0.85,
+                                sliderKey: const Key('slider_vibrance'),
+                                label: zh ? '自然饱和' : 'Vibrance',
+                                valueText: _fmtSignedInt(p.vibrance),
+                                value: p.vibrance,
+                                min: -100.0,
+                                max: 100.0,
                                 onDoubleTapReset: () => c.updateCameraRawParams(
-                                  p.copyWith(ldciStrength: defaults.ldciStrength),
+                                  p.copyWith(vibrance: defaults.vibrance),
                                   switchToFrameCompare: liveColorSwitchToFrame,
                                 ),
                                 onChanged: (v) => c.updateCameraRawParams(
-                                  p.copyWith(ldciStrength: v),
+                                  p.copyWith(vibrance: v),
                                   switchToFrameCompare: liveColorSwitchToFrame,
                                 ),
                               ),
                               CompactParamSlider(
-                                sliderKey: const Key('slider_texture'),
-                                label: zh ? '清晰度' : 'Clarity',
-                                valueText: '${(p.textureStrength * 100).round()}%',
-                                value: p.textureStrength,
-                                min: 0.0,
-                                max: 1.0,
+                                sliderKey: const Key('slider_saturation'),
+                                label: zh ? '饱和度' : 'Saturation',
+                                valueText: _fmtSignedInt(p.saturation),
+                                value: p.saturation,
+                                min: -100.0,
+                                max: 100.0,
                                 onDoubleTapReset: () => c.updateCameraRawParams(
-                                  p.copyWith(textureStrength: defaults.textureStrength),
+                                  p.copyWith(saturation: defaults.saturation),
                                   switchToFrameCompare: liveColorSwitchToFrame,
                                 ),
                                 onChanged: (v) => c.updateCameraRawParams(
-                                  p.copyWith(textureStrength: v),
+                                  p.copyWith(saturation: v),
+                                  switchToFrameCompare: liveColorSwitchToFrame,
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+
+                              // 3. Detail & Texture (细节纹理) — cleanly decoupled after Light & Color
+                              _GroupHeader(
+                                Icons.grain,
+                                zh ? '细节纹理' : 'Detail & Texture',
+                                trailing: _InlineTogglePill(
+                                  key: const Key('chip_isp_relief'),
+                                  label: zh ? '浮雕' : 'Relief',
+                                  selected: p.enablePseudoPhase,
+                                  onTap: () => c.updateCameraRawParams(
+                                    p.copyWith(enablePseudoPhase: !p.enablePseudoPhase),
+                                    switchToFrameCompare: liveColorSwitchToFrame,
+                                  ),
+                                ),
+                              ),
+                              CompactParamSlider(
+                                sliderKey: const Key('slider_clarity'),
+                                label: zh ? '清晰度' : 'Clarity',
+                                valueText: _fmtSignedInt(p.clarity),
+                                value: p.clarity,
+                                min: -100.0,
+                                max: 100.0,
+                                onDoubleTapReset: () => c.updateCameraRawParams(
+                                  p.copyWith(clarity: defaults.clarity),
+                                  switchToFrameCompare: liveColorSwitchToFrame,
+                                ),
+                                onChanged: (v) => c.updateCameraRawParams(
+                                  p.copyWith(clarity: v),
                                   switchToFrameCompare: liveColorSwitchToFrame,
                                 ),
                               ),
@@ -908,26 +979,6 @@ class _ProCameraRawPanelState extends State<ProCameraRawPanel> {
                                 ),
                                 onChanged: (v) => c.updateCameraRawParams(
                                   p.copyWith(lumaDenoiseStrength: v),
-                                  switchToFrameCompare: liveColorSwitchToFrame,
-                                ),
-                              ),
-                              const SizedBox(height: 6),
-
-                              _GroupHeader(Icons.palette_outlined, zh ? '色彩' : 'Color'),
-                              CompactParamSlider(
-                                sliderKey: const Key('slider_saturation'),
-                                label: zh ? '饱和度' : 'Saturation',
-                                valueText:
-                                    '${p.saturationGain >= 1.0 ? "+" : ""}${((p.saturationGain - 1.0) * 100).round()}%',
-                                value: p.saturationGain,
-                                min: 0.50,
-                                max: 1.80,
-                                onDoubleTapReset: () => c.updateCameraRawParams(
-                                  p.copyWith(saturationGain: defaults.saturationGain),
-                                  switchToFrameCompare: liveColorSwitchToFrame,
-                                ),
-                                onChanged: (v) => c.updateCameraRawParams(
-                                  p.copyWith(saturationGain: v),
                                   switchToFrameCompare: liveColorSwitchToFrame,
                                 ),
                               ),
@@ -949,31 +1000,119 @@ class _ProCameraRawPanelState extends State<ProCameraRawPanel> {
                                   switchToFrameCompare: liveColorSwitchToFrame,
                                 ),
                               ),
-                              CompactParamSlider(
-                                label: zh ? '黑位' : 'Blacks',
-                                valueText: p.enableDarkfieldBlackFloor
-                                    ? '${(p.darkfieldBlackFloor * 100).toStringAsFixed(1)}%'
-                                    : (zh ? '关' : 'Off'),
-                                value:
-                                    p.enableDarkfieldBlackFloor ? p.darkfieldBlackFloor : 0.0,
-                                min: 0.0,
-                                max: 0.20,
-                                onDoubleTapReset: () => c.updateCameraRawParams(
-                                  p.copyWith(
-                                    enableDarkfieldBlackFloor:
-                                        defaults.enableDarkfieldBlackFloor,
-                                    darkfieldBlackFloor: defaults.darkfieldBlackFloor,
+                              const SizedBox(height: 8),
+
+                              // 4. Optics & Darkfield Preprocessing (collapsible, decoupled from grading)
+                              InkWell(
+                                key: const Key('btn_toggle_optics_group'),
+                                borderRadius: BorderRadius.circular(UiTokens.rSm),
+                                onTap: () => setState(() => _opticsExpanded = !_opticsExpanded),
+                                child: Container(
+                                  constraints: const BoxConstraints(minHeight: 28),
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    color: UiTokens.bgPanel,
+                                    borderRadius: BorderRadius.circular(UiTokens.rSm),
                                   ),
-                                  switchToFrameCompare: liveColorSwitchToFrame,
-                                ),
-                                onChanged: (v) => c.updateCameraRawParams(
-                                  p.copyWith(
-                                    enableDarkfieldBlackFloor: v >= 0.005,
-                                    darkfieldBlackFloor: v,
+                                  child: Row(
+                                    children: [
+                                      const Icon(
+                                        Icons.blur_on,
+                                        size: 13,
+                                        color: UiTokens.textSecondary,
+                                      ),
+                                      const SizedBox(width: 5),
+                                      Expanded(
+                                        child: Text(
+                                          zh ? '光学预处理（平场 · 色差 · 暗场）' : 'Optics & Darkfield',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            fontSize: UiTokens.fsXs,
+                                            fontWeight: FontWeight.w600,
+                                            color: UiTokens.textSecondary,
+                                          ),
+                                        ),
+                                      ),
+                                      Icon(
+                                        _opticsExpanded
+                                            ? Icons.expand_less_rounded
+                                            : Icons.expand_more_rounded,
+                                        size: 16,
+                                        color: UiTokens.textMuted,
+                                      ),
+                                    ],
                                   ),
-                                  switchToFrameCompare: liveColorSwitchToFrame,
                                 ),
                               ),
+                              if (_opticsExpanded) ...[
+                                const SizedBox(height: 6),
+                                Wrap(
+                                  spacing: 6,
+                                  runSpacing: 6,
+                                  children: [
+                                    FilterChip(
+                                      key: const Key('chip_isp_dpc'),
+                                      selected: p.enableDpc,
+                                      label: Text(
+                                        zh ? '去坏点' : 'DPC',
+                                        style: const TextStyle(fontSize: UiTokens.fsXs),
+                                      ),
+                                      visualDensity: VisualDensity.compact,
+                                      onSelected: (v) => c.updateCameraRawParams(
+                                        p.copyWith(enableDpc: v),
+                                        switchToFrameCompare: liveColorSwitchToFrame,
+                                      ),
+                                    ),
+                                    FilterChip(
+                                      key: const Key('chip_isp_dark_floor'),
+                                      selected: p.enableDarkfieldBlackFloor,
+                                      label: Text(
+                                        zh ? '暗场护黑' : 'Dark Gate',
+                                        style: const TextStyle(fontSize: UiTokens.fsXs),
+                                      ),
+                                      visualDensity: VisualDensity.compact,
+                                      onSelected: (v) => c.updateCameraRawParams(
+                                        p.copyWith(enableDarkfieldBlackFloor: v),
+                                        switchToFrameCompare: liveColorSwitchToFrame,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 6),
+                                CompactParamSlider(
+                                  sliderKey: const Key('slider_lsc'),
+                                  label: zh ? '平场' : 'Vignette',
+                                  valueText: '${(p.lscStrength * 100).round()}%',
+                                  value: p.lscStrength,
+                                  min: 0.0,
+                                  max: 1.0,
+                                  onDoubleTapReset: () => c.updateCameraRawParams(
+                                    p.copyWith(lscStrength: defaults.lscStrength),
+                                    switchToFrameCompare: liveColorSwitchToFrame,
+                                  ),
+                                  onChanged: (v) => c.updateCameraRawParams(
+                                    p.copyWith(lscStrength: v),
+                                    switchToFrameCompare: liveColorSwitchToFrame,
+                                  ),
+                                ),
+                                CompactParamSlider(
+                                  sliderKey: const Key('slider_cac'),
+                                  label: zh ? '去色差' : 'Defringe',
+                                  valueText: '${(p.cacFringeStrength * 100).round()}%',
+                                  value: p.cacFringeStrength,
+                                  min: 0.0,
+                                  max: 1.0,
+                                  onDoubleTapReset: () => c.updateCameraRawParams(
+                                    p.copyWith(cacFringeStrength: defaults.cacFringeStrength),
+                                    switchToFrameCompare: liveColorSwitchToFrame,
+                                  ),
+                                  onChanged: (v) => c.updateCameraRawParams(
+                                    p.copyWith(cacFringeStrength: v),
+                                    switchToFrameCompare: liveColorSwitchToFrame,
+                                  ),
+                                ),
+                              ],
                             ],
                           ),
                   ),
@@ -1354,7 +1493,7 @@ class _PresetSwatchChip extends StatelessWidget {
       onTap: onTap,
       borderRadius: BorderRadius.circular(UiTokens.rMd),
       child: Container(
-        constraints: const BoxConstraints(minHeight: 28, minWidth: 52),
+        constraints: const BoxConstraints(minHeight: 28, minWidth: 44),
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
         decoration: BoxDecoration(
           color: selected ? UiTokens.bgAccentSubtle : UiTokens.bgPanel,
@@ -1364,17 +1503,19 @@ class _PresetSwatchChip extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            CustomPaint(
-              size: const Size(8, 8),
-              painter: _DotSwatchPainter(swatchColor),
+            ExcludeSemantics(
+              child: CustomPaint(
+                size: const Size(8, 8),
+                painter: _DotSwatchPainter(swatchColor),
+              ),
             ),
             const SizedBox(width: 5),
             Text(
               label,
               style: TextStyle(
                 fontSize: UiTokens.fsXs,
-                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                color: selected ? UiTokens.accentBright : UiTokens.textSecondary,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+                color: selected ? UiTokens.accentBright : UiTokens.textPrimary,
               ),
             ),
           ],
@@ -1544,10 +1685,11 @@ class _ProSectionCard extends StatelessWidget {
 }
 
 class _GroupHeader extends StatelessWidget {
-  const _GroupHeader(this.icon, this.title);
+  const _GroupHeader(this.icon, this.title, {this.trailing});
 
   final IconData icon;
   final String title;
+  final Widget? trailing;
 
   @override
   Widget build(BuildContext context) {
@@ -1557,15 +1699,79 @@ class _GroupHeader extends StatelessWidget {
         children: [
           Icon(icon, size: 13, color: UiTokens.accentBright),
           const SizedBox(width: 4),
-          Text(
-            title,
-            style: const TextStyle(
-              fontSize: UiTokens.fsXs,
-              fontWeight: FontWeight.w700,
-              color: UiTokens.accentBright,
+          Expanded(
+            child: Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: UiTokens.fsXs,
+                fontWeight: FontWeight.w700,
+                color: UiTokens.accentBright,
+              ),
             ),
           ),
+          if (trailing != null) ...[
+            const SizedBox(width: 6),
+            trailing!,
+          ],
         ],
+      ),
+    );
+  }
+}
+
+class _InlineTogglePill extends StatelessWidget {
+  const _InlineTogglePill({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      toggled: selected,
+      label: label,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(UiTokens.rSm),
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 28, minWidth: 48),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          decoration: BoxDecoration(
+            color: selected ? UiTokens.bgAccentSubtle : UiTokens.bgPanel,
+            borderRadius: BorderRadius.circular(UiTokens.rSm),
+            border: Border.all(
+              color: selected ? UiTokens.borderActive : UiTokens.borderSubtle,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                selected ? Icons.check_circle_rounded : Icons.circle_outlined,
+                size: 12,
+                color: selected ? UiTokens.accentBright : UiTokens.textMuted,
+              ),
+              const SizedBox(width: 4),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: UiTokens.fsXs,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  color: selected ? UiTokens.accentBright : UiTokens.textSecondary,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

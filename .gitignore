@@ -10,8 +10,9 @@
 /models/*
 !/models/README.md
 
-# Prebuilt third-party SDKs (vcpkg, ONNX Runtime, DirectML, CUDA)
-/third_party/
+# Prebuilt third-party SDKs (vcpkg, ONNX Runtime, DirectML, CUDA); keep vendored dng_gtm leaf sources
+/third_party/*
+!/third_party/dng_gtm/
 
 # C++ CMake build, release archives & test output directories
 /build/

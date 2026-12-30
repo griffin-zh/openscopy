@@ -78,7 +78,7 @@ flowchart LR
 | 维度 | 核心指标 | 底层复用来源 | 典型判定阈值（初版，经 27 视频评测集标定） |
 |---|---|---|---|
 | **1. 视野黑圈** | `eyepiece_crop.valid`、圆视野占比 | `MicroIsp::DetectEyepieceCircle` | `valid == true` → 默认勾选目镜去黑圈 |
-| **2. 光学模式与画质病症** | `is_darkfield`、色偏幅值、径向暗角差、透明低对比标志、帧间亮度抖动 `dL*`、高光死白占比 | `SimpleMicroIsp::EstimateGlobal3AFromFrames` + 亮度直方图 | `is_darkfield` → 暗场预设；低对比亮底 → `pseudo_phase` 伪相衬；偏色/暗角显著 → `brightfield` + 盲平场 |
+| **2. 光学模式与画质病症** | `is_darkfield`、色偏幅值、径向暗角差、透明低对比标志、帧间亮度抖动 `dL*`、高光死白占比 | `MicroIsp::EstimateGlobal3AFromFrames` + 亮度直方图 | `is_darkfield` → 暗场预设；低对比亮底 → `pseudo_phase` 伪相衬；偏色/暗角显著 → `brightfield` + 盲平场 |
 | **3. 扫焦信号（Z 轴）** | 低通分块最大漂移 `lp_drift`、4×4 分块峰值锐度增益 `z_gain` | 现有 `CmdInspect` 逻辑下沉至 `openscopy_core` | `lp_drift < 0.065 && z_gain >= 1.30 && !fast_moving_bio` → 推荐焦点堆叠 |
 | **4. 晃动与载物台漂移** | 相邻抽样帧相位相关位移中位数 `jitter_px` 与累计单向漂移 `drift_px` | `LiveStabilizer` / `TimelapseEngine` 相位相关工具 | `jitter_px >= 2.5 px` → 建议开启防抖稳像；慢速单向漂移 → 延时开启 `lock` |
 | **5. 时长与变化节奏** | `duration_sec`、是否为图像序列目录、相邻帧变化率 | `VideoMetadata` / `ImageSequenceSource` | 图像序列目录，或 `duration_sec >= 30s` 且低速演化 → 推荐延时加速 |
@@ -94,7 +94,7 @@ flowchart LR
 
 | 动作 ID | 新手展示名称 | `recommended` 触发条件 | 一键自动组合的底层能力 | `locked` / 不可用时的引导策略 |
 |---|---|---|---|---|
-| `quick_enhance` | **一键画质拯救** | 检测到黑圈、偏色、暗角、手抖、暗场噪点或透明低对比时置顶；其余素材保底 `available` | `EyepieceCrop` + `SimpleMicroIsp`（按光学探针自动选预设 + Global 3A）+ 按抖动自动决定是否启用 `LiveStabilizer` | 永不锁定；若全片失焦/过曝则附健康提醒 |
+| `quick_enhance` | **一键画质拯救** | 检测到黑圈、偏色、暗角、手抖、暗场噪点或透明低对比时置顶；其余素材保底 `available` | `EyepieceCrop` + `MicroIsp`（按光学探针自动选预设 + Global 3A）+ 按抖动自动决定是否启用 `LiveStabilizer` | 永不锁定；若全片失焦/过曝则附健康提醒 |
 | `focus_stack` | **一键全焦面大图** | 视频且帧数 `≥ 6`、`lp_drift < 0.065`、`z_gain ≥ 1.30`，且未检出高速游动生物 | `FocusStacker v3`（自动裁边 + 前后对比图 + 可选 3D 伪彩深度图；连续表面默认 DMap，细丝/花粉刺默认 PMax） | 单图、单焦面或高速活体视频置为 `locked`：“这段未录到调焦过程——下次对花粉/叶片缓慢拧一圈微调焦录 3 秒即可合成全焦面大图” |
 | `timelapse` | **一键延时大片** | 图像序列目录，或视频 `duration_sec ≥ 30s`（如细胞分裂、盐糖结晶、慢速活体） | `TimelapseEngine`（自动选 `window_avg` / `adaptive` + 去闪烁 + 色彩平滑 + 按场景选 `lock` 或 `smooth_path` + 时间码） | 单图或 `< 15s` 短视频置为 `locked`：“适合录 2 分钟以上的结晶生长或细胞分裂过程” |
 | `bio_recognize` | **一键认生物 & 观察报告** | 模型可用且内容探针检出前景目标 | 两阶段 ORT 离线识别 + 跟踪去重计数 + 中文物种名 + 运动速度 + 观察小结 | 全为纤维/气泡 → 推荐查看「常见伪影排雷图鉴」；无模型包 → 引导下载可选识别插件；高风险医疗疑似样本触发既有免责拦截 |
@@ -162,7 +162,7 @@ flowchart LR
 flowchart LR
     IN["输入视频 / 序列 / 单图"] --> G1["阶段 01 · 几何底座与入出点裁剪<br/>自动裁去目镜圆黑圈（不改色度）"]
     G1 --> G2["阶段 02 · 时空重建（4 选 1，在原始色度帧流上执行）<br/>无 / 相位防抖稳像 / 扫焦焦点堆叠 / 去闪烁延时浓缩"]
-    G2 --> B3A["支路 03A · 人眼画质显影<br/>SimpleMicroIsp（平场 / 白平衡 / 伪相衬 / 暗场）"]
+    G2 --> B3A["支路 03A · 人眼画质显影<br/>MicroIsp（平场 / 白平衡 / 伪相衬 / 暗场）"]
     G2 --> B3B["支路 03B · 原始色度 V5 物种识别<br/>DirectML / CPU 推理输出时间戳对齐矢量框 JSON"]
     B3A --> OUT["阶段 04 · 像素与时间戳严格对齐合成<br/>桌面播放器实时矢量叠加 + 诚实物理比例尺导出"]
     B3B --> OUT

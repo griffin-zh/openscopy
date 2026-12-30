@@ -50,7 +50,7 @@ OpenScopy 在运行时动态加载系统原生 OpenCL 1.2 驱动（跨平台显�
 
 | 实测项目 | 原单线程 CPU 基线 | OpenCL GPU 融合核 + 4 级异步流水线 | 提速倍数 |
 | --- | ---: | ---: | ---: |
-| **6 阶段 `SimpleMicroIsp` 单帧耗时（`720x1280`）** | `26.83 ms` (中位数 P50) / `31.56 ms` (P95) | **`1.32 ms` (P50) / `1.43 ms` (P95)** | **20.3x – 22.1x** |
+| **6 阶段 `MicroIsp` 单帧耗时（`720x1280`）** | `26.83 ms` (中位数 P50) / `31.56 ms` (P95) | **`1.32 ms` (P50) / `1.43 ms` (P95)** | **20.3x – 22.1x** |
 | **1,246 帧全片导出（`41.5 秒`，稳像 + Micro-ISP + H.264）** | `~49.0 s` | **`12.79 s`**（端到端约 `97 fps`） | **~3.8x – 4.0x** |
 
 全部 GPU 计算核均通过与 C++20 参考实现的像素级一致性门控测试（全预设平均绝对误差 `MAE <= 1.5 / 255`）。
@@ -143,7 +143,7 @@ pwsh -NoProfile -File scripts/verify_installer_win64.ps1 -InstallerPath dist/Ope
 
 - [产品与功能设计说明](docs/functional-design.md)
 - [系统分层架构与 C ABI 边界](docs/architecture.md)
-- [Simple Micro-ISP 6 阶段轻量显微显影管线设计](docs/simple-isp-design.md)
+- [Micro-ISP 6 阶段线性亮色显微显影管线设计](docs/micro-isp-design.md)
 - [视频扫焦全焦面合成 v3 算法设计](docs/focus-stacking-v3-design.md)
 - [显微延时摄影去闪烁与防漂移算法设计](docs/timelapse-design.md)
 - [可选本地 ONNX 模型包接入规范](models/README.md)
