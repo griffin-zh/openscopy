@@ -34,6 +34,9 @@ Remove-Item -Recurse -Force $stageModel
 
 # Package required FFI/golden fixtures + 1 representative clip per category for GitHub CI real-media testing.
 $dataSrc = Join-Path $openscopyDir 'data'
+if (-not (Test-Path $dataSrc)) {
+  $dataSrc = Join-Path (Split-Path -Parent $openscopyDir) 'data\openscopy\data'
+}
 $dataZip = Join-Path $OutDir 'openscopy_ci_mini_data.zip'
 if (Test-Path $dataZip) { Remove-Item -Force $dataZip }
 

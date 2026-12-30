@@ -10,7 +10,9 @@ import 'package:openscopy_studio/state/isp_color_tone_math.dart';
 void main() {
   final engine = NativeOpenScopyEngine();
   final repoOpenscopy = p.normalize(p.join(Directory.current.path, '..'));
-  final dataDir = p.join(repoOpenscopy, 'data');
+  final localDataDir = p.join(repoOpenscopy, 'data');
+  final sharedDataDir = p.normalize(p.join(repoOpenscopy, '..', 'data', 'openscopy', 'data'));
+  final dataDir = Directory(localDataDir).existsSync() ? localDataDir : sharedDataDir;
   final modelDir = p.join(repoOpenscopy, 'models', 'v5_acc_1024');
 
   test(

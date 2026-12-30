@@ -941,6 +941,21 @@ std::filesystem::path FindModelsDir() {
   return {};
 }
 
+std::filesystem::path FindDataDir(const std::filesystem::path& models_dir) {
+  namespace fs = std::filesystem;
+  const fs::path repo_root = models_dir.empty() ? fs::current_path() : models_dir.parent_path();
+  const std::vector<fs::path> candidates = {
+      repo_root / "data",
+      repo_root.parent_path() / "data" / "openscopy" / "data",
+      fs::current_path() / "data",
+      fs::current_path() / ".." / "data" / "openscopy" / "data",
+  };
+  for (const auto& p : candidates) {
+    if (fs::is_directory(p)) return fs::weakly_canonical(p);
+  }
+  return repo_root / "data";
+}
+
 void TestRecognizerPureLogicAndPackageGates() {
   using openscopy::DetectorPackage;
   using openscopy::IoUTracker;
@@ -1235,7 +1250,7 @@ void TestOrtRecognizerEndToEndAndFallback() {
   }
   const std::string model_dir = (models_dir / "v5_acc_1024").string();
   const auto gold_img =
-      models_dir.parent_path() / "data" / "golden_v5" / "inputs" / "01_tardigrade.png";
+      FindDataDir(models_dir) / "golden_v5" / "inputs" / "01_tardigrade.png";
   if (!std::filesystem::is_regular_file(gold_img)) {
     std::cout << "[SKIP] ORT golden test image not found: " << gold_img.string() << "\n";
     return;
@@ -1752,7 +1767,7 @@ void TestGpuAcceleratorParityAndAsyncPipeline() {
   cv::Mat img;
   const auto models_dir = FindModelsDir();
   if (!models_dir.empty()) {
-    const fs::path gold = models_dir.parent_path() / "data" / "golden_v5" / "inputs" / "01_tardigrade.png";
+    const fs::path gold = FindDataDir(models_dir) / "golden_v5" / "inputs" / "01_tardigrade.png";
     if (fs::is_regular_file(gold)) img = cv::imread(gold.string(), cv::IMREAD_COLOR);
   }
   if (img.empty()) {
@@ -2183,7 +2198,7 @@ void TestMetrologyTiffEdgeSnapAndMorphometry() {
 
   // 4. Live session v2 morphometry + trail + kinematics on real golden frame when V5 package exists.
   const fs::path models_dir = FindModelsDir();
-  const fs::path golden_img = fs::current_path() / "data" / "golden" / "v5_tardigrade_frame.jpg";
+  const fs::path golden_img = FindDataDir(models_dir) / "golden" / "v5_tardigrade_frame.jpg";
   if (!models_dir.empty() && fs::exists(golden_img) && openscopy::InferSession::IsOrtEnabled()) {
     os_live_video_session_t* sess = nullptr;
     const std::string pkg = (models_dir / "v5_acc_1024").string();

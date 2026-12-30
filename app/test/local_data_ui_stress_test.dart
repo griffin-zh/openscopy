@@ -23,7 +23,9 @@ void main() {
 
     final env = Platform.environment;
     final repoOpenscopy = p.normalize(p.join(Directory.current.path, '..'));
-    final defaultDataDir = p.join(repoOpenscopy, 'data');
+    final localDataDir = p.join(repoOpenscopy, 'data');
+    final sharedDataDir = p.normalize(p.join(repoOpenscopy, '..', 'data', 'openscopy', 'data'));
+    final defaultDataDir = Directory(localDataDir).existsSync() ? localDataDir : sharedDataDir;
     final modelDir = env['OPENSCOPY_STRESS_MODEL_DIR'] ??
         p.join(repoOpenscopy, 'models', 'v5_acc_1024');
 

@@ -106,9 +106,9 @@ class WorkbenchController extends ChangeNotifier {
   })  : _workRootDir = workRootDir,
         _modelDir = defaultModelDir ?? _autoFindDir(['models/v5_acc_1024', '../models/v5_acc_1024']),
         _sampleDataDir =
-            sampleDataDir ?? _autoFindDir(['samples', '../samples', 'data', '../data']),
+            sampleDataDir ?? _autoFindDir(['samples', '../samples', 'data', '../data', '../data/openscopy/data', '../../data/openscopy/data']),
         _demoSampleDir = sampleDataDir ?? _autoFindDir(['samples', '../samples']),
-        _extraDataDir = sampleDataDir ?? _autoFindDir(['data', '../data']),
+        _extraDataDir = sampleDataDir ?? _autoFindDir(['data', '../data', '../data/openscopy/data', '../../data/openscopy/data']),
         _calStore = calibrationStore ??
             CalibrationStore(p.join(workRootDir, 'calibration_profiles.json')) {
     _locale = locale;
